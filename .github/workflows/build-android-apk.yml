@@ -225,7 +225,7 @@ jobs:
               encoding="utf-8",
           )
 
-          # 2. AndroidManifest.xml: hardware GPU, OpenGL ES 3.0, Game category & zero WebGL context loss
+          # 2. AndroidManifest.xml: hardware GPU, OpenGL ES 3.0, Game category & Android Game Mode meta-data
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest_path.read_text(encoding="utf-8")
 
@@ -239,7 +239,14 @@ jobs:
           if "android:hardwareAccelerated=" not in text:
               text = text.replace(
                   "<application",
-                  '<application\n        android:hardwareAccelerated="true"\n        android:largeHeap="true"\n        android:extractNativeLibs="false"\n        android:isGame="true"\n        android:appCategory="game"\n        android:gameModeConfig="@xml/game_mode_config"',
+                  '<application\n        android:hardwareAccelerated="true"\n        android:largeHeap="true"\n        android:isGame="true"\n        android:appCategory="game"',
+                  1,
+              )
+
+          if "android.game_mode_config" not in text:
+              text = text.replace(
+                  "</application>",
+                  '        <meta-data\n            android:name="android.game_mode_config"\n            android:resource="@xml/game_mode_config" />\n    </application>',
                   1,
               )
 
