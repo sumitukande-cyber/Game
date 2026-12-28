@@ -1,11 +1,11 @@
-<div align="center">
+# Kashmir Rally
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Run locally: `npm install` then `npm run dev`.
+No API key is needed.
+Main game code: `src/main.js`.
 
-  <h1>Built with AI Studio</h2>
+## Build Android APK (GitHub Actions)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+1. Push/sync this repository to GitHub (main or master branch).
+2. Open the **Actions** tab → **Build Android APK** workflow (runs automatically on push or manually via **Run workflow**).
+3. Download the **`kashmir-rally-android-apk`** artifact (`kashmir-rally-debug.apk`) and install it on your Android device.

@@ -1,0 +1,114 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Kashmir Rally APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package.json', 'capacitor.config.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install web dependencies
+        run: npm install
+
+      - name: Build Vite web app (dist/)
+        run: npm run build
+
+      - name: Run physics & shader math tests
+        run: npx --yes tsx --test src/vehiclePhysics.test.js src/noise.test.js src/motionBlur.test.js
+
+      - name: Install Capacitor Android tooling
+        run: npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+
+      - name: Initialize Android project & sync dist/
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure landscape fullscreen & WebGL hardware acceleration
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+
+          # Enable hardware acceleration on <application> for smooth Three.js WebGL FPS
+          if "android:hardwareAccelerated=" not in text:
+              text = text.replace(
+                  "<application",
+                  '<application\n        android:hardwareAccelerated="true"',
+                  1,
+              )
+
+          # Lock game activity to landscape sensor orientation for comfortable driving controls
+          if "android:screenOrientation=" not in text:
+              text = re.sub(
+                  r'(<activity[^>]*android:name="\.MainActivity")',
+                  r'\1\n            android:screenOrientation="sensorLandscape"',
+                  text,
+                  count=1,
+              )
+
+          manifest_path.write_text(text, encoding="utf-8")
+          print("Updated AndroidManifest.xml:")
+          print(text)
+          PY
+
+      - name: Assemble debug APK (Gradle)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK artifact
+        run: |
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/kashmir-rally-debug.apk
+          ls -lh artifacts/kashmir-rally-debug.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kashmir-rally-android-apk
+          path: artifacts/kashmir-rally-debug.apk
+          retention-days: 30

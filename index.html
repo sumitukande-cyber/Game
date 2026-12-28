@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Kashmir Rally</title>
+</head>
+<body>
+<div id="stage">
+<div id="hud"><span id="pos">P4</span><span id="dist">1500 m</span><span id="spd">0 km/h</span></div>
+<div id="zone"></div>
+<svg id="wheel" viewBox="0 0 100 100" role="img" aria-label="Steering wheel" fill="none" stroke="#241a17" stroke-width="10"><circle cx="50" cy="50" r="43"/><path d="M8 50H92M50 50V93" stroke-width="8"/><circle cx="50" cy="50" r="12" fill="#b8321f" stroke-width="4"/><path d="M50 3v10" stroke="#f2b92e" stroke-width="7"/></svg>
+<button class="p" id="brk" style="right:148px;height:80px">BRAKE</button>
+<button class="p" id="gas" style="right:48px;height:124px">RACE</button>
+<canvas id="map" width="130" height="130" style="position:absolute;right:12px;top:48px;border-radius:12px"></canvas>
+<div id="over"><h1 id="t">KASHMIR RALLY</h1><p id="m">Circle your thumb around the wheel to steer. Go off-road through jungle, rivers and mountains and find all 8 flags. Hold BRAKE when stopped to reverse.</p><button id="go">Start</button></div>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

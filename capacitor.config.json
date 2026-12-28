@@ -1,0 +1,14 @@
+{
+  "appId": "com.kashmirrally.game",
+  "appName": "Kashmir Rally",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#e2ccb0",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  }
+}
