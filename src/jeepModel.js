@@ -51,62 +51,62 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   body.position.y = bodyRestY;
   root.add(body);
 
-  // Calibrated PBR materials reflecting the HDRI sky environment
+  // Calibrated clearcoat PBR materials gleaming under 5:30 PM golden-hour rays
   const paintMat = new THREE.MeshStandardMaterial({
     color: bodyColor,
     normalMap: metalTex.normalMap,
-    normalScale: new THREE.Vector2(0.14, 0.14),
+    normalScale: new THREE.Vector2(0.11, 0.11),
     roughnessMap: metalTex.roughnessMap,
     aoMap: metalTex.aoMap,
-    aoMapIntensity: 0.55,
-    roughness: 0.56,
-    metalness: 0.52,
-    envMapIntensity: 1.4,
+    aoMapIntensity: 0.45,
+    roughness: 0.34,
+    metalness: 0.64,
+    envMapIntensity: 2.15,
   });
   const roofMat = new THREE.MeshStandardMaterial({
     color: 0xf1e8d6,
     normalMap: metalTex.normalMap,
-    normalScale: new THREE.Vector2(0.2, 0.2),
+    normalScale: new THREE.Vector2(0.18, 0.18),
     roughnessMap: metalTex.roughnessMap,
     aoMap: metalTex.aoMap,
-    aoMapIntensity: 0.55,
-    roughness: 0.85,
-    metalness: 0.08,
-    envMapIntensity: 0.8,
+    aoMapIntensity: 0.5,
+    roughness: 0.68,
+    metalness: 0.14,
+    envMapIntensity: 1.15,
   });
   const matteBlackMat = new THREE.MeshStandardMaterial({
     color: 0x1d1f23,
     normalMap: metalTex.normalMap,
     normalScale: new THREE.Vector2(0.25, 0.25),
     roughnessMap: metalTex.roughnessMap,
-    roughness: 0.9,
-    metalness: 0.18,
-    envMapIntensity: 0.55,
+    roughness: 0.86,
+    metalness: 0.22,
+    envMapIntensity: 0.65,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xd9dde2,
-    roughness: 0.14,
-    metalness: 0.95,
-    envMapIntensity: 1.4,
+    color: 0xe4e8ed,
+    roughness: 0.08,
+    metalness: 0.98,
+    envMapIntensity: 2.2,
   });
   const gunmetalMat = new THREE.MeshStandardMaterial({
-    color: 0x565c66,
-    roughness: 0.3,
-    metalness: 0.86,
-    envMapIntensity: 1.2,
+    color: 0x5c636e,
+    roughness: 0.20,
+    metalness: 0.92,
+    envMapIntensity: 1.85,
   });
   const brakeDiscMat = new THREE.MeshStandardMaterial({
     color: 0x8b8e93,
-    roughness: 0.35,
-    metalness: 0.82,
+    roughness: 0.32,
+    metalness: 0.85,
   });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x1b2b36,
-    roughness: 0.05,
-    metalness: 0.92,
+    color: 0x16242f,
+    roughness: 0.03,
+    metalness: 0.96,
     transparent: true,
-    opacity: 0.72,
-    envMapIntensity: 1.5,
+    opacity: 0.74,
+    envMapIntensity: 2.3,
     side: THREE.DoubleSide,
   });
   const interiorMat = new THREE.MeshStandardMaterial({
@@ -131,10 +131,10 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xfff8df,
-    emissive: 0xffe4a8,
-    emissiveIntensity: 0.95,
-    roughness: 0.12,
-    metalness: 0.3,
+    emissive: 0xffd27a,
+    emissiveIntensity: 1.65,
+    roughness: 0.1,
+    metalness: 0.35,
   });
   const brakeLightMat = new THREE.MeshStandardMaterial({
     color: 0x991812,

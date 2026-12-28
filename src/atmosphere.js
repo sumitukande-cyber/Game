@@ -13,10 +13,10 @@ function createMistTexture() {
   c.height = size;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.04, size / 2, size / 2, size * 0.49);
-  g.addColorStop(0.0, 'rgba(246,232,212,0.52)');
-  g.addColorStop(0.38, 'rgba(238,220,196,0.28)');
-  g.addColorStop(0.75, 'rgba(232,212,188,0.08)');
-  g.addColorStop(1.0, 'rgba(232,212,188,0.0)');
+  g.addColorStop(0.0, 'rgba(242,198,158,0.48)');
+  g.addColorStop(0.38, 'rgba(232,182,140,0.26)');
+  g.addColorStop(0.75, 'rgba(220,168,128,0.08)');
+  g.addColorStop(1.0, 'rgba(220,168,128,0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(c);
@@ -49,9 +49,9 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   // 1) Volumetric crepuscular sun shafts (soft tapered additive cones streaming diagonally from the sun)
   const rayMat = new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: new THREE.Color(0xffe0a0) },
+      uColor: { value: new THREE.Color(0xffb85a) },
       uTime: { value: 0 },
-      uIntensity: { value: 0.19 },
+      uIntensity: { value: 0.23 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -92,18 +92,18 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   const shafts = [];
   const up = new THREE.Vector3(0, 1, 0);
   const rayOffsets = [
-    [-26, 26, 52, 11, 82],
-    [18, 28, 36, 13, 88],
-    [-48, 30, 8, 16, 98],
-    [-10, 32, -28, 18, 108],
-    [34, 30, -56, 20, 112],
-    [-68, 34, -44, 22, 118],
-    [82, 36, -135, 28, 132],
-    [-98, 34, 42, 24, 115],
+    [-6, 11, 2, 7.5, 58],
+    [-22, 16, -24, 11, 78],
+    [14, 18, -12, 12, 82],
+    [-42, 22, -46, 16, 98],
+    [28, 22, -52, 18, 102],
+    [-58, 26, -18, 20, 108],
+    [62, 28, -96, 24, 118],
+    [-72, 24, 34, 18, 96],
   ];
   for (let i = 0; i < rayOffsets.length; i++) {
     const [ox, oy, oz, rad, len] = rayOffsets[i];
-    const geo = new THREE.CylinderGeometry(rad * 0.22, rad, len, 14, 1, true);
+    const geo = new THREE.CylinderGeometry(rad * 0.20, rad, len, 12, 1, true);
     const mesh = new THREE.Mesh(geo, rayMat);
     mesh.position.set(ox, oy, oz);
     mesh.quaternion.setFromUnitVectors(up, sDir);
@@ -151,15 +151,15 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   const haloTex = createSunHaloTexture();
   const haloMat = new THREE.SpriteMaterial({
     map: haloTex,
-    color: 0xffebb8,
+    color: 0xffc97a,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.85,
     depthWrite: false,
     fog: false,
     blending: THREE.AdditiveBlending,
   });
   const sunHalo = new THREE.Sprite(haloMat);
-  sunHalo.scale.set(170, 170, 1);
+  sunHalo.scale.set(96, 96, 1);
   sunHalo.renderOrder = 0;
   group.add(sunHalo);
 
@@ -167,8 +167,8 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
 
   function update(timeSec, focusX, focusY, focusZ) {
     rayMat.uniforms.uTime.value = timeSec;
-    // Keep sun halo aligned infinitely along sunDir from the active camera/car region
-    sunHalo.position.set(focusX + sDir.x * 460, focusY + sDir.y * 460, focusZ + sDir.z * 460);
+    // Keep sun halo cleanly inside tight cam.far while aligned infinitely along sunDir
+    sunHalo.position.set(focusX + sDir.x * 175, focusY + sDir.y * 175, focusZ + sDir.z * 175);
 
     // Subtle organic drifting of valley mist layers
     for (let i = 0; i < mistBanks.length; i++) {
@@ -178,11 +178,13 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
       b.m.position.y = b.baseY + Math.sin(timeSec * 0.22 + b.ph) * 0.35;
     }
 
-    // Gently breathe sun shafts centered softly around the player's valley region
+    // Keep golden evening sun shafts sweeping gently near the car & forward valley
     for (let i = 0; i < shafts.length; i++) {
       const s = shafts[i];
-      s.mesh.position.x = s.ox + focusX * 0.25 + Math.sin(timeSec * 0.08 + s.ph) * 3.0;
-      s.mesh.position.z = s.oz + focusZ * 0.25;
+      const follow = i === 0 ? 1.0 : 0.65;
+      s.mesh.position.x = s.ox + focusX * follow + Math.sin(timeSec * 0.10 + s.ph) * 2.5;
+      s.mesh.position.y = s.oy + focusY * (i === 0 ? 0.9 : 0.35);
+      s.mesh.position.z = s.oz + focusZ * follow;
     }
   }
 

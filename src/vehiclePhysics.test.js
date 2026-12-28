@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVehicleState, stepVehiclePhysics } from './vehiclePhysics.js';
+import { createVehicleState, stepVehiclePhysics, computeWaterPhysics } from './vehiclePhysics.js';
 
 const flatQuery = (overrides = {}) => ({
   groundAt: () => 0,
@@ -119,3 +119,162 @@ test('climbing a steady uphill slope keeps the car grounded with traction', () =
   assert.ok(s.z < -8, `expected car to make substantial uphill progress, got z=${s.z}`);
 });
 
+test('steep 42-degree mountain cliff prevents unrealistic fast climbing and stalls/slides back', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  // Steep ~42 deg incline (slope = 0.90)
+  const cliffQ = flatQuery({ groundAt: (x, z) => Math.max(0, -z * 0.90), onRoadAt: () => false });
+  s.vx = 0;
+  s.vz = -12;
+  s.v = 12;
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, cliffQ, 80, 0.03);
+  assert.ok(s.v < 1.5, `expected jeep to stall/slow heavily on 42-deg cliff instead of flying up, got v=${s.v}`);
+});
+
+test('straight 24-degree downhill mountain descent hugs the slope cleanly without kangaroo jumping', () => {
+  const s = createVehicleState(0, 0, 40, 0);
+  // Smooth continuous downhill slope heading toward -Z (40m dropping at 0.45 m/m)
+  const downhillQ = flatQuery({ groundAt: (x, z) => 40 + z * 0.45, onRoadAt: () => false });
+  s.y = downhillQ.groundAt(0, 0);
+  s.vy = -6.75; // initial slope-tangent vertical velocity at 15 m/s
+  s.vz = -15;
+  s.v = 15;
+  let airborneFrames = 0;
+  for (let i = 0; i < 90; i++) {
+    stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, downhillQ, 0.03);
+    if (s.airborne) airborneFrames++;
+  }
+  assert.equal(airborneFrames, 0, `expected zero false airborne jumps on straight downhill slope, got ${airborneFrames}`);
+  assert.ok(s.v <= 29.0, `expected controlled downhill speed without runaway explosion, got v=${s.v}`);
+});
+
+test('wheels never sink below terrain across ridges, troughs, banked turns, and rough rocky corners', () => {
+  // Multi-frequency undulating mountain terrain with steep ridges & gullies
+  const roughGround = (x, z) =>
+    Math.sin(x * 0.14) * 2.2 + Math.cos(z * 0.11) * 2.6 + Math.sin((x + z) * 0.25) * 0.75;
+  const q = flatQuery({ groundAt: roughGround, onRoadAt: () => false, rockyAt: () => 0.8 });
+  const corners = [
+    [-250, -250, 0.4],
+    [250, -250, -0.8],
+    [-250, 250, 1.2],
+    [250, 250, -1.6],
+    [0, 0, 0],
+    [120, -120, 2.1],
+    [-180, 90, -0.3],
+    [90, 210, 0.9],
+  ];
+  const offs = [
+    ['FL', -0.98, 1.18],
+    ['FR', 0.98, 1.18],
+    ['RL', -0.98, -1.16],
+    ['RR', 0.98, -1.16],
+  ];
+  for (const [sx, sz, hdg] of corners) {
+    const s = createVehicleState(sx, sz, roughGround(sx, sz), hdg);
+    for (let i = 0; i < 80; i++) {
+      const steer = Math.sin(i * 0.13) * 0.75;
+      stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: steer }, q, 0.033);
+      assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.z), 'state must stay finite');
+      const fx = Math.sin(s.a), fz = -Math.cos(s.a), rx = -fz, rz = fx;
+      for (const [key, rOff, fOff] of offs) {
+        const wx = s.x + rx * rOff + fx * fOff;
+        const wz = s.z + rz * rOff + fz * fOff;
+        const wg = roughGround(wx, wz);
+        const tireBottomY = s.y + s.wheelY[key];
+        assert.ok(
+          tireBottomY >= wg - 1e-3,
+          `wheel ${key} sank below terrain at (${wx.toFixed(1)},${wz.toFixed(1)}): bottom=${tireBottomY.toFixed(3)} < ground=${wg.toFixed(3)}`
+        );
+      }
+    }
+  }
+});
+
+test('fixed-timestep sub-stepping keeps physics consistent across 60Hz and slow 20Hz mobile frames', () => {
+  const q = flatQuery({ groundAt: (x, z) => Math.sin(z * 0.08) * 1.4 });
+  const sFast = createVehicleState(0, 0, 0, 0);
+  const sSlow = createVehicleState(0, 0, 0, 0);
+  // Simulate 1.5 seconds at 60Hz (90 x 1/60) vs 20Hz (30 x 1/20)
+  for (let i = 0; i < 90; i++) stepVehiclePhysics(sFast, { gas: 1, brk: 0, steerTarget: 0.2 }, q, 1 / 60);
+  for (let i = 0; i < 30; i++) stepVehiclePhysics(sSlow, { gas: 1, brk: 0, steerTarget: 0.2 }, q, 1 / 20);
+  assert.ok(Math.abs(sFast.v - sSlow.v) < 1.0, `expected consistent speed across frame rates: 60Hz=${sFast.v.toFixed(2)}, 20Hz=${sSlow.v.toFixed(2)}`);
+  assert.ok(Math.abs(sFast.z - sSlow.z) < 1.2, `expected consistent position across frame rates: 60Hz=${sFast.z.toFixed(2)}, 20Hz=${sSlow.z.toFixed(2)}`);
+});
+
+test('steep lateral cross-slope pulls vehicle realistically downhill when drifting across it', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  // Terrain slopes sharply down toward -X (right side higher than left side)
+  const sideQ = flatQuery({ groundAt: (x) => x * 0.48, onRoadAt: () => false });
+  runSteps(s, { gas: 0, brk: 0, steerTarget: 0 }, sideQ, 50, 0.03);
+  assert.ok(s.x < -0.15, `expected cross-slope gravity to slide car downhill toward -X, got x=${s.x}`);
+});
+
+test('shallow water (< 0.36m) preserves high speed while throwing huge spray particles', () => {
+  const dry = createVehicleState(0, 0, 0, 0);
+  const shallow = createVehicleState(0, 0, 0, 0);
+  dry.vz = -20; dry.v = 20;
+  shallow.vz = -20; shallow.v = 20;
+  runSteps(dry, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 0 }), 20, 0.03);
+  runSteps(shallow, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 0.18 }), 20, 0.03);
+  assert.ok(
+    shallow.v > dry.v * 0.90,
+    `expected shallow splash water to keep near-full speed: shallow=${shallow.v.toFixed(2)}, dry=${dry.v.toFixed(2)}`
+  );
+  assert.ok(
+    shallow.waterSplash > 1.2,
+    `expected massive spray intensity even in shallow high-speed water, got ${shallow.waterSplash.toFixed(2)}`
+  );
+});
+
+test('deep water (tires fully submerged) applies strong quadratic hydrodynamic drag', () => {
+  const shallow = createVehicleState(0, 0, 0, 0);
+  const deep = createVehicleState(0, 0, 0, 0);
+  shallow.vz = -20; shallow.v = 20;
+  deep.vz = -20; deep.v = 20;
+  runSteps(shallow, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 0.18 }), 35, 0.03);
+  let maxDeepSplash = 0;
+  for (let i = 0; i < 35; i++) {
+    stepVehiclePhysics(deep, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 1.15 }), 0.03);
+    if (deep.waterSplash > maxDeepSplash) maxDeepSplash = deep.waterSplash;
+  }
+  assert.ok(
+    deep.v < 13.0 && deep.v < shallow.v * 0.65,
+    `expected deep submerged water to slow vehicle significantly: deep=${deep.v.toFixed(2)}, shallow=${shallow.v.toFixed(2)}`
+  );
+  assert.ok(maxDeepSplash > 2.0, `expected massive bow-wave splash on entering deep river, got ${maxDeepSplash.toFixed(2)}`);
+  assert.ok(deep.waterSplash > 0.5, `expected ongoing churning wake while wading deep river, got ${deep.waterSplash.toFixed(2)}`);
+});
+
+test('hydrodynamic drag increases monotonically from dry -> shallow -> hub-deep -> fully submerged', () => {
+  const d0 = computeWaterPhysics(0.0, 18);
+  const d1 = computeWaterPhysics(0.18, 18);
+  const d2 = computeWaterPhysics(0.55, 18);
+  const d3 = computeWaterPhysics(1.10, 18);
+  assert.equal(d0.wet, false);
+  assert.ok(d0.hydroDragDecel < d1.hydroDragDecel, 'shallow > dry drag');
+  assert.ok(d1.hydroDragDecel < d2.hydroDragDecel, 'hub-deep > shallow drag');
+  assert.ok(d2.hydroDragDecel < d3.hydroDragDecel, 'deep > hub-deep drag');
+  assert.ok(d1.splashIntensity > 1.0, 'shallow high speed throws dramatic splash');
+});
+
+test('surface bump suspension excitation scales with vehicle speed', () => {
+  const bumpQ = flatQuery({
+    groundAt: (x, z) => (Math.sin(z * 1.4) * 0.18),
+    onRoadAt: () => false,
+    rockyAt: () => 0.7,
+  });
+  const slow = createVehicleState(0, 0, bumpQ.groundAt(0, 0), 0);
+  const fast = createVehicleState(0, 0, bumpQ.groundAt(0, 0), 0);
+  slow.vz = -4; slow.v = 4;
+  fast.vz = -20; fast.v = 20;
+  let maxSlowSus = 0, maxFastSus = 0;
+  for (let i = 0; i < 40; i++) {
+    stepVehiclePhysics(slow, { gas: 0, brk: 0, steerTarget: 0 }, bumpQ, 0.025);
+    stepVehiclePhysics(fast, { gas: 0, brk: 0, steerTarget: 0 }, bumpQ, 0.025);
+    maxSlowSus = Math.max(maxSlowSus, Math.abs(slow.susV));
+    maxFastSus = Math.max(maxFastSus, Math.abs(fast.susV));
+  }
+  assert.ok(
+    maxFastSus > maxSlowSus * 1.5,
+    `expected faster speed over bumps to drive harder suspension motion: fast=${maxFastSus.toFixed(2)}, slow=${maxSlowSus.toFixed(2)}`
+  );
+});

@@ -1,12 +1,11 @@
 /**
  * Pure, deterministic motion-blur parameter calculator + Three.js r128 single-pass
- * radial/directional post-processing motion blur renderer.
+ * BACKGROUND-ONLY radial/directional motion blur & 5:30 PM golden-hour color grading renderer.
  *
- * Blurs peripheral scenery, road edges, and rushing foliage proportionally to:
- * - Forward/reverse speed (radial zoom blur anchored on the jeep)
- * - Camera yaw turn rate & lateral drift slip (horizontal whip blur)
- * - Landing impact compression pulse
- * while keeping a sharp focal zone around the rally jeep itself.
+ * Uses a fast half-res foreground car silhouette mask so:
+ * - The player's rally jeep stays 100% razor sharp at every speed, drift, and jump.
+ * - Radial/pan blur taps hitting the car are excluded to prevent ghosted halos.
+ * - Golden-hour (5-6 PM) ACES Filmic color grading + warm highlight bloom runs cleanly on mobile.
  */
 import * as THREE from 'three';
 
@@ -39,14 +38,14 @@ export function computeMotionBlurParams({ speed = 0, turnRate = 0, slip = 0, imp
   // Subtle high-speed RGB fringe near screen corners (> ~55 km/h)
   const chroma = clamp((absSpeed - 15.0) / 18.0, 0, 1) * 0.0038;
 
-  // Keep center focal zone sharp around the jeep so vehicle details stay crisp
+  // Tight inner focal zone now that the jeep itself is strictly pixel-masked sharp
   const focalRadius = 0.26 - strength * 0.07;
 
   return { strength, panX, chroma, focalRadius };
 }
 
 /**
- * Wraps Three.js rendering with a lightweight, Android-friendly GPU radial + pan motion blur pass.
+ * Wraps Three.js rendering with background-only motion blur & 5:30 PM golden-hour grading.
  */
 export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 2 } = {}) {
   const dpr = Math.min(window.devicePixelRatio || 1, maxPixelRatio);
@@ -61,17 +60,35 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     stencilBuffer: false,
   });
 
+  // Fast half-res foreground car silhouette mask (white = jeep, black = background)
+  const maskTarget = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(rtW * 0.5)), Math.max(1, Math.floor(rtH * 0.5)), {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  const maskScene = new THREE.Scene();
+  const maskMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+  const maskBlack = new THREE.Color(0x000000);
+  const clearColorTmp = new THREE.Color();
+
   const quadScene = new THREE.Scene();
   const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
   const uniforms = {
     tDiffuse: { value: target.texture },
-    uCenter: { value: new THREE.Vector2(0.5, 0.37) }, // anchored around the jeep in chase view
+    tCarMask: { value: maskTarget.texture },
+    uHasMask: { value: 0.0 },
+    uTexel: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
+    uCenter: { value: new THREE.Vector2(0.5, 0.37) },
     uStrength: { value: 0 },
     uPan: { value: new THREE.Vector2(0, 0) },
     uChroma: { value: 0 },
     uFocalRadius: { value: 0.26 },
     uImpact: { value: 0 },
+    uSampleCount: { value: 10 },
+    uBloomEnabled: { value: 1.0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -85,15 +102,20 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     `,
     fragmentShader: /* glsl */ `
       uniform sampler2D tDiffuse;
+      uniform sampler2D tCarMask;
+      uniform float uHasMask;
+      uniform vec2 uTexel;
       uniform vec2 uCenter;
       uniform float uStrength;
       uniform vec2 uPan;
       uniform float uChroma;
       uniform float uFocalRadius;
       uniform float uImpact;
+      uniform float uSampleCount;
+      uniform float uBloomEnabled;
       varying vec2 vUv;
 
-      // Narkowicz ACES Filmic tone mapping for silky snow highlights & rich shadow depth
+      // Narkowicz ACES Filmic tone mapping for silky highlights & rich twilight shadows
       vec3 acesFilm(vec3 x) {
         const float a = 2.51;
         const float b = 0.03;
@@ -103,27 +125,41 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
         return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
       }
 
-      // Feature-film Kashmir golden-hour color grade
+      // Cheap 4-tap golden-hour bloom/halation on intense sunlit highlights (car chrome & sky)
+      vec3 softGoldenBloom(vec2 uv) {
+        vec2 o = uTexel * 6.5;
+        vec3 s = texture2D(tDiffuse, clamp(uv + vec2(o.x, o.y), vec2(0.001), vec2(0.999))).rgb;
+        s += texture2D(tDiffuse, clamp(uv + vec2(-o.x, o.y), vec2(0.001), vec2(0.999))).rgb;
+        s += texture2D(tDiffuse, clamp(uv + vec2(o.x, -o.y), vec2(0.001), vec2(0.999))).rgb;
+        s += texture2D(tDiffuse, clamp(uv + vec2(-o.x, -o.y), vec2(0.001), vec2(0.999))).rgb;
+        s *= 0.25;
+        float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
+        float glow = smoothstep(0.68, 1.18, lum);
+        return s * glow * vec3(1.16, 0.96, 0.72) * 0.22;
+      }
+
+      // Feature-film 5:30 PM Kashmir evening golden-hour color grade
       vec3 colorGrade(vec3 col, vec2 uv) {
-        // Gentle exposure balance prior to filmic rolloff
-        col *= 1.08;
+        if (uBloomEnabled > 0.5) {
+          col += softGoldenBloom(uv);
+        }
+        col *= 1.06;
         col = acesFilm(col);
 
-        // Luminance for split-toning & natural vibrance
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
 
-        // Cool slate-teal shadows vs warm golden-amber sunlit highlights
-        vec3 shadowTint = vec3(0.92, 0.97, 1.05);
-        vec3 highlightTint = vec3(1.06, 1.01, 0.91);
-        vec3 split = mix(shadowTint, highlightTint, smoothstep(0.18, 0.78, lum));
-        col *= mix(vec3(1.0), split, 0.65);
+        // Authentic 5-6 PM split-tone: cool indigo-slate shadows vs warm amber-gold highlights
+        vec3 shadowTint = vec3(0.87, 0.91, 1.08);
+        vec3 highlightTint = vec3(1.12, 0.98, 0.82);
+        vec3 split = mix(shadowTint, highlightTint, smoothstep(0.14, 0.72, lum));
+        col *= mix(vec3(1.0), split, 0.72);
 
-        // Subtle S-curve contrast without crushing foliage shadows
-        col = mix(col, col * col * (3.0 - 2.0 * col), 0.24);
+        // Rich filmic S-curve contrast without crushing tree shadows
+        col = mix(col, col * col * (3.0 - 2.0 * col), 0.28);
 
-        // Calibrated natural vibrance (protects already saturated crimson jeep & flowers)
+        // Calibrated natural vibrance so land stays earthy & crimson jeep glows cleanly
         float sat = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
-        float vibAmt = 0.22 * (1.0 - sat * 0.65);
+        float vibAmt = 0.20 * (1.0 - sat * 0.68);
         col = mix(vec3(lum), col, 1.0 + vibAmt);
 
         // Subtle impact shock desaturation flash on heavy crash
@@ -131,44 +167,57 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
           col = mix(col, vec3(lum) * 0.85, clamp(uImpact * 0.28, 0.0, 0.30));
         }
 
-        // Delicate optical cinema vignette framing the valley
+        // Delicate warm-edged evening cinema vignette
         vec2 vd = uv - vec2(0.5);
-        float vig = 1.0 - dot(vd, vd) * (0.34 + uImpact * 0.35 + uStrength * 0.14);
-        col *= clamp(vig, 0.72, 1.0);
+        float vig = 1.0 - dot(vd, vd) * (0.38 + uImpact * 0.34 + uStrength * 0.14);
+        col *= clamp(vig, 0.68, 1.0);
 
         return clamp(col, 0.0, 1.0);
       }
 
       void main() {
+        vec3 sharpCol = texture2D(tDiffuse, vUv).rgb;
+        float carMask = uHasMask > 0.5 ? texture2D(tCarMask, vUv).r : 0.0;
+
         vec2 toEdge = vUv - uCenter;
         float dist = length(toEdge);
-        float edgeMask = smoothstep(uFocalRadius, 0.72, dist);
+        float edgeMask = smoothstep(0.06, 0.62, dist);
 
-        vec3 col;
-        // Skip the 10-tap velocity blur loop when stopped/crawling (fast & battery-friendly!)
-        if (uStrength < 0.004 && abs(uPan.x) < 0.0004) {
-          col = texture2D(tDiffuse, vUv).rgb;
-        } else {
-          vec2 radVel = toEdge * (uStrength * 0.052 * edgeMask);
-          vec2 vel = radVel + uPan * (0.45 + 0.55 * edgeMask);
+        vec3 col = sharpCol;
+        // Apply motion blur STRICTLY to background pixels (car silhouette stays 100% razor sharp!)
+        if (carMask < 0.45 && (uStrength >= 0.004 || abs(uPan.x) >= 0.0004)) {
+          vec2 radVel = toEdge * (uStrength * 0.062 * (0.30 + 0.70 * edgeMask));
+          vec2 vel = radVel + uPan * (0.55 + 0.45 * edgeMask);
 
           vec3 acc = vec3(0.0);
           float wSum = 0.0;
-          const int SAMPLES = 10;
-          for (int i = 0; i < SAMPLES; i++) {
-            float fi = (float(i) / float(SAMPLES - 1)) - 0.5;
-            float w = 1.0 - abs(fi) * 1.15;
+          int nSamples = int(clamp(uSampleCount, 4.0, 10.0));
+          float denom = max(1.0, float(nSamples - 1));
+          for (int i = 0; i < 10; i++) {
+            if (i >= nSamples) break;
+            float fi = (float(i) / denom) - 0.5;
             vec2 suv = clamp(vUv + vel * fi, vec2(0.001), vec2(0.999));
+            // Exclude taps landing on the jeep so the vehicle never ghosts/smears into the background
+            float sm = uHasMask > 0.5 ? texture2D(tCarMask, suv).r : 0.0;
+            float w = (1.0 - abs(fi) * 1.1) * (1.0 - smoothstep(0.2, 0.65, sm));
             acc += texture2D(tDiffuse, suv).rgb * w;
             wSum += w;
           }
-          col = acc / wSum;
+          if (wSum > 0.001) {
+            vec3 blurred = acc / wSum;
+            float bgFactor = 1.0 - smoothstep(0.25, 0.45, carMask);
+            col = mix(sharpCol, blurred, bgFactor);
+          }
 
-          // Subtle high-speed radial chromatic fringe strictly along far screen edges
-          if (uChroma > 0.0001 && edgeMask > 0.05) {
+          // Subtle high-speed radial chromatic fringe strictly on distant background edges
+          if (uChroma > 0.0001 && edgeMask > 0.12) {
             vec2 caOff = toEdge * (uChroma * edgeMask);
-            float r = texture2D(tDiffuse, clamp(vUv + caOff, vec2(0.001), vec2(0.999))).r;
-            float b = texture2D(tDiffuse, clamp(vUv - caOff, vec2(0.001), vec2(0.999))).b;
+            vec2 uvR = clamp(vUv + caOff, vec2(0.001), vec2(0.999));
+            vec2 uvB = clamp(vUv - caOff, vec2(0.001), vec2(0.999));
+            float mR = uHasMask > 0.5 ? texture2D(tCarMask, uvR).r : 0.0;
+            float mB = uHasMask > 0.5 ? texture2D(tCarMask, uvB).r : 0.0;
+            float r = mR < 0.35 ? texture2D(tDiffuse, uvR).r : col.r;
+            float b = mB < 0.35 ? texture2D(tDiffuse, uvB).b : col.b;
             col = vec3(mix(col.r, r, 0.55), col.g, mix(col.b, b, 0.55));
           }
         }
@@ -188,9 +237,37 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     const rw = Math.max(1, Math.floor(w * ratio));
     const rh = Math.max(1, Math.floor(h * ratio));
     target.setSize(rw, rh);
+    maskTarget.setSize(Math.max(1, Math.floor(rw * 0.5)), Math.max(1, Math.floor(rh * 0.5)));
+    uniforms.uTexel.value.set(1 / rw, 1 / rh);
   }
 
-  function render(scene, camera, params, impactFlash = 0) {
+  function renderCarMask(carObj, camera) {
+    const prevParent = carObj.parent;
+    const prevOverride = maskScene.overrideMaterial;
+    const prevBg = renderer.getClearColor(clearColorTmp).clone();
+    const prevAlpha = renderer.getClearAlpha();
+    const prevAutoClear = renderer.autoClear;
+    const prevShadow = renderer.shadowMap.enabled;
+
+    // Temporarily render ONLY the foreground vehicle into the mask target with white override
+    renderer.shadowMap.enabled = false;
+    renderer.autoClear = true;
+    renderer.setClearColor(maskBlack, 1);
+    maskScene.overrideMaterial = maskMat;
+    maskScene.add(carObj);
+    renderer.setRenderTarget(maskTarget);
+    renderer.clear(true, true, false);
+    renderer.render(maskScene, camera);
+    maskScene.remove(carObj);
+    if (prevParent) prevParent.add(carObj);
+    maskScene.overrideMaterial = prevOverride;
+
+    renderer.setClearColor(prevBg, prevAlpha);
+    renderer.autoClear = prevAutoClear;
+    renderer.shadowMap.enabled = prevShadow;
+  }
+
+  function render(scene, camera, params, impactFlash = 0, foregroundObject = null) {
     const prevStrength = uniforms.uStrength.value;
     const prevPan = uniforms.uPan.value.x;
     const prevChroma = uniforms.uChroma.value;
@@ -201,7 +278,15 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     uniforms.uFocalRadius.value = params.focalRadius;
     uniforms.uImpact.value = Math.max(0, Math.min(1.5, impactFlash));
 
-    // Always run single-pass color grading post-process (1-tap when idle, 10-tap when fast)
+    const needMask = foregroundObject && (uniforms.uStrength.value >= 0.004 || Math.abs(uniforms.uPan.value.x) >= 0.0004);
+    if (needMask) {
+      renderCarMask(foregroundObject, camera);
+      uniforms.uHasMask.value = 1.0;
+    } else {
+      uniforms.uHasMask.value = 0.0;
+    }
+
+    // Main scene render (with full shadows & planar water reflection intact!)
     renderer.setRenderTarget(target);
     renderer.render(scene, camera);
     renderer.setRenderTarget(null);
@@ -210,9 +295,16 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
 
   function dispose() {
     target.dispose();
+    maskTarget.dispose();
+    maskMat.dispose();
     mat.dispose();
     quad.geometry.dispose();
   }
 
-  return { render, setSize, dispose, uniforms };
+  function setQuality({ blurSamples = 10, bloomEnabled = true } = {}) {
+    uniforms.uSampleCount.value = Math.max(4, Math.min(10, blurSamples));
+    uniforms.uBloomEnabled.value = bloomEnabled ? 1.0 : 0.0;
+  }
+
+  return { render, setSize, setQuality, dispose, uniforms };
 }

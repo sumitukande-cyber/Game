@@ -7,8 +7,9 @@
     "androidScheme": "https"
   },
   "android": {
-    "backgroundColor": "#e2ccb0",
+    "backgroundColor": "#c48d66",
     "allowMixedContent": false,
-    "webContentsDebuggingEnabled": false
+    "webContentsDebuggingEnabled": false,
+    "captureInput": true
   }
 }

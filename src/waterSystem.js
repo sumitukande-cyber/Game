@@ -10,9 +10,9 @@
  */
 import * as THREE from 'three';
 
-const MAX_RIPPLES = 10;
+const MAX_RIPPLES = 12;
 
-export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir, fogColor = 0xe2ccb0, fogNear = 105, fogFar = 470, reflWidth = 512, reflHeight = 256 }) {
+export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir, fogColor = 0xe2ccb0, fogNear = 105, fogFar = 470, reflWidth = 512, reflHeight = 256, segments = 112 }) {
   const dSize = 128;
   const depthBytes = new Uint8Array(dSize * dSize * 4);
   for (let j = 0; j < dSize; j++) {
@@ -65,6 +65,8 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
     uCarPos: { value: new THREE.Vector2(0, 999) },
     uCarDir: { value: new THREE.Vector2(0, -1) },
     uCarSpeed: { value: 0 },
+    uCarSteer: { value: 0 },
+    uCarDepth: { value: 0 },
     uCarInWater: { value: 0 },
     uRipples: { value: ripples },
   };
@@ -76,6 +78,8 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
     uniform vec2 uCarPos;
     uniform vec2 uCarDir;
     uniform float uCarSpeed;
+    uniform float uCarSteer;
+    uniform float uCarDepth;
     uniform float uCarInWater;
     uniform vec4 uRipples[${MAX_RIPPLES}];
 
@@ -115,24 +119,51 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
         vec2 rel = p - uCarPos;
         float along = dot(rel, uCarDir);
         vec2 rightDir = vec2(-uCarDir.y, uCarDir.x);
-        float across = abs(dot(rel, rightDir));
-        float spd = clamp(uCarSpeed / 12.0, 0.15, 1.4);
+        float signedAcross = dot(rel, rightDir);
+        float across = abs(signedAcross);
+        // Hydrodynamic wave displacement scales sharply with speed^2 AND water depth
+        float spdLin = clamp(uCarSpeed / 11.0, 0.12, 2.2);
+        float depthBoost = 0.65 + clamp(uCarDepth / 0.75, 0.0, 0.95);
+        float force = clamp((0.20 + spdLin * spdLin * 1.12) * depthBoost, 0.20, 3.6);
+        // Steering-asymmetric surge throws a heavier wave crest toward the outside wheels
+        float steerBias = 1.0 + clamp(-sign(signedAcross) * uCarSteer * 0.68, -0.38, 0.78);
 
-        float bowDist = length(vec2(along - 1.45, across * 0.9));
-        float bow = exp(-bowDist * bowDist * 0.9) * 0.18 * spd * uCarInWater;
+        // Curling bow wave wall piling up ahead of front bumper & fender flares
+        float bowDist = length(vec2(along - 1.62, across * 0.72));
+        float bow = exp(-bowDist * bowDist * 0.62) * 0.28 * force * uCarInWater;
         h += bow;
-        foam += bow * 4.0;
+        foam += bow * 4.8;
 
-        if (along < 1.8 && along > -13.0) {
-          float back = 1.8 - along;
-          float wakeX = 0.95 + back * 0.36;
-          float arm = exp(-pow((across - wakeX) / (0.42 + back * 0.08), 2.0)) * exp(-back * 0.18) * spd * uCarInWater;
-          float osc = 0.55 + 0.45 * sin(back * 4.2 - t * 6.0);
-          h += arm * osc * 0.15;
-          foam += arm * (0.55 + 0.45 * osc) * 0.95;
+        // Dual V-shaped side spray crests erupting outward from front left & right tires
+        float frontWing = exp(-pow((along - 0.85) / 1.35, 2.0)) * exp(-pow((across - (1.08 + spdLin * 0.32)) / 0.62, 2.0));
+        h += frontWing * 0.24 * force * steerBias * uCarInWater;
+        foam += frontWing * 1.9 * force * uCarInWater;
 
-          float track = exp(-pow(across / 1.15, 2.0)) * exp(-back * 0.24) * spd * uCarInWater;
-          foam += track * 0.72;
+        // Carved dual tire trenches immediately behind FL/FR/RL/RR wheel tracks
+        if (along < 1.3 && along > -12.0) {
+          float tBack = 1.3 - along;
+          float trench = exp(-pow((across - 0.98) / 0.44, 2.0)) * exp(-tBack * 0.22) * force * uCarInWater;
+          h -= trench * 0.16;
+          foam += trench * 1.25;
+        }
+
+        // Subtle suction trough displaced directly behind the rear bumper
+        float troughDist = length(vec2(along + 1.15, across * 0.92));
+        float trough = exp(-troughDist * troughDist * 1.05) * 0.16 * force * uCarInWater;
+        h -= trough;
+
+        // Expanding divergent Kelvin V-wake arms (~39° wedge) + churning propeller-like tire froth
+        if (along < 2.2 && along > -22.0) {
+          float back = 2.2 - along;
+          float wakeX = 1.06 + back * (0.35 + spdLin * 0.12);
+          float arm = exp(-pow((across - wakeX) / (0.46 + back * 0.105), 2.0)) * exp(-back * 0.12) * force * steerBias * uCarInWater;
+          float osc = 0.50 + 0.50 * sin(back * 4.9 - t * (6.4 + spdLin * 2.8));
+          h += arm * osc * 0.24;
+          foam += arm * (0.62 + 0.38 * osc) * 1.22;
+
+          // Lingering aerated center trail drifting behind both rear tires
+          float track = exp(-pow(across / (1.36 + spdLin * 0.22), 2.0)) * exp(-back * 0.15) * force * uCarInWater;
+          foam += track * 0.95;
         }
       }
 
@@ -237,48 +268,59 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       float fresnel = 0.06 + 0.76 * pow(1.0 - NdotV, 3.8);
 
       float depthT = clamp(vDepth / 2.2, 0.0, 1.0);
-      vec3 shallowCol = vec3(0.16, 0.64, 0.69);
-      vec3 midCol     = vec3(0.06, 0.44, 0.56);
-      vec3 deepCol    = vec3(0.03, 0.24, 0.38);
+      // Natural Kashmir glacier-fed emerald-slate river tones under 5:30 PM golden sky
+      vec3 shallowCol = vec3(0.14, 0.42, 0.44);
+      vec3 midCol     = vec3(0.05, 0.26, 0.34);
+      vec3 deepCol    = vec3(0.02, 0.13, 0.22);
       vec3 waterCol = mix(shallowCol, midCol, smoothstep(0.0, 0.42, depthT));
       waterCol = mix(waterCol, deepCol, smoothstep(0.32, 1.0, depthT));
 
-      float caustic = smoothstep(0.50, 0.78, fbm(p * 1.35 + vec2(uTime * 0.6, -uTime * 0.45)));
-      waterCol += vec3(0.18, 0.26, 0.24) * caustic * (1.0 - depthT) * 0.85;
+      // Dual-layer animated shallow underwater caustics shimmering across riverbeds
+      float caustA = smoothstep(0.46, 0.78, fbm(p * 1.45 + vec2(uTime * 0.65, -uTime * 0.48)));
+      float caustB = smoothstep(0.50, 0.82, fbm(p * 2.15 - vec2(uTime * 0.42, uTime * 0.56)));
+      float caustic = caustA * 0.62 + caustB * 0.52;
+      waterCol += vec3(0.24, 0.23, 0.15) * caustic * (1.0 - depthT) * 0.95;
 
       vec3 R = reflect(-V, N);
       float rElev = clamp(R.y, 0.0, 1.0);
-      vec3 skyRefl = mix(vec3(0.90, 0.84, 0.75), vec3(0.26, 0.56, 0.89), pow(rElev, 0.55));
+      vec3 skyRefl = mix(vec3(0.92, 0.66, 0.44), vec3(0.18, 0.32, 0.60), pow(rElev, 0.58));
 
       // Projective planar reflection perturbed by live wave & wake normals
       vec2 ndc = vClipPos.xy / max(vClipPos.w, 0.001);
       vec2 reflUv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-      vec2 distort = grad * (0.042 + 0.025 * (1.0 - depthT));
+      vec2 distort = grad * (0.052 + 0.032 * (1.0 - depthT));
       vec2 sampleUv = clamp(reflUv + distort, vec2(0.004), vec2(0.996));
       vec3 planarCol = texture2D(uReflectionMap, sampleUv).rgb;
-      float reflBlend = clamp(uHasReflection * 0.86, 0.0, 1.0);
+      float reflBlend = clamp(uHasReflection * 0.88, 0.0, 1.0);
       vec3 envRefl = mix(skyRefl, planarCol, reflBlend);
 
       vec3 H = normalize(uSunDir + V);
-      float specTight = pow(max(dot(N, H), 0.0), 170.0) * 1.85;
-      float specSoft  = pow(max(dot(N, H), 0.0), 28.0) * 0.30;
-      vec3 sunGlint = vec3(1.0, 0.91, 0.72) * (specTight + specSoft);
+      float specTight = pow(max(dot(N, H), 0.0), 175.0) * 2.8;
+      float specSoft  = pow(max(dot(N, H), 0.0), 24.0) * 0.45;
+      // Crisp dancing sun sparkles on churned turbulent wake crests
+      float glintNoise = smoothstep(0.66, 0.94, fbm(p * 3.8 + vec2(uTime * 1.4, -uTime * 1.1)));
+      vec3 sunGlint = vec3(1.0, 0.74, 0.42) * (specTight + specSoft + glintNoise * vWaveFoam * 0.55);
 
-      float reflWeight = clamp(mix(0.28, 0.90, fresnel), 0.0, 0.92);
+      float reflWeight = clamp(mix(0.26, 0.92, fresnel), 0.0, 0.93);
       vec3 col = mix(waterCol, envRefl, reflWeight) + sunGlint;
 
       float foamNoise = fbm(p * 1.9 + vec2(uTime * 0.32, uTime * 0.24));
-      float shoreBand = 1.0 - smoothstep(0.02, 0.62, vDepth);
-      float shoreRipple = 0.5 + 0.5 * sin(vDepth * 14.0 - uTime * 2.8 + foamNoise * 4.5);
-      float shoreFoam = shoreBand * smoothstep(0.22, 0.66, shoreRipple * 0.65 + foamNoise * 0.55) * 0.9;
+      float foamFine  = fbm(p * 4.6 - vec2(uTime * 0.65, -uTime * 0.52));
+      float shoreBand = 1.0 - smoothstep(0.02, 0.65, vDepth);
+      float shoreRipple = 0.5 + 0.5 * sin(vDepth * 14.5 - uTime * 2.9 + foamNoise * 4.5);
+      float shoreFoam = shoreBand * smoothstep(0.20, 0.66, shoreRipple * 0.65 + foamNoise * 0.55) * 0.92;
 
-      float lace = smoothstep(0.22, 0.78, foamNoise * 0.75 + 0.35);
-      float carFoam = clamp(vWaveFoam * lace, 0.0, 1.0);
+      // Two-stage whitewater foam: crisp bubbly lace + softer aerated froth trailing behind wake arms
+      float lace = smoothstep(0.18, 0.76, foamNoise * 0.62 + foamFine * 0.48 + 0.14);
+      float aerated = smoothstep(0.25, 1.15, vWaveFoam) * 0.48;
+      float carFoam = clamp(max(vWaveFoam * lace, aerated), 0.0, 1.0);
       float totalFoam = clamp(max(shoreFoam, carFoam), 0.0, 1.0);
-      col = mix(col, vec3(0.94, 0.97, 0.99), totalFoam * 0.88);
+      // Subtly warm-tint sunlit foam highlights for golden-hour photorealism
+      vec3 foamCol = mix(vec3(0.84, 0.92, 0.96), vec3(1.0, 0.95, 0.86), clamp(dot(N, uSunDir) * 0.7 + 0.3, 0.0, 1.0));
+      col = mix(col, foamCol, totalFoam * 0.90);
 
-      float edgeAlpha = smoothstep(0.0, 0.28, vDepth);
-      float alpha = clamp(mix(0.42, 0.88, depthT * 0.7 + fresnel * 0.3) + totalFoam * 0.28, 0.0, 0.96) * edgeAlpha;
+      float edgeAlpha = smoothstep(0.0, 0.26, vDepth);
+      float alpha = clamp(mix(0.40, 0.89, depthT * 0.7 + fresnel * 0.3) + totalFoam * 0.32, 0.0, 0.97) * edgeAlpha;
 
       float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
       col = mix(col, uFogColor, fogFactor);
@@ -287,7 +329,7 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
     }
   `;
 
-  const geo = new THREE.PlaneGeometry(size, size, 96, 96);
+  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
   geo.rotateX(-Math.PI / 2);
 
   const mat = new THREE.ShaderMaterial({
@@ -308,17 +350,33 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
   }
 
   let lastEmitTime = -1;
-  function update(timeSec, carX, carZ, dirX, dirZ, speed, inWater, depth = 0) {
+  let emitSide = 0;
+  function update(timeSec, carX, carZ, dirX, dirZ, speed, inWater, depth = 0, steer = 0) {
     uniforms.uTime.value = timeSec;
     uniforms.uCarPos.value.set(carX, carZ);
     uniforms.uCarDir.value.set(dirX, dirZ);
     uniforms.uCarSpeed.value = Math.abs(speed);
-    uniforms.uCarInWater.value += ((inWater ? 1 : 0) - uniforms.uCarInWater.value) * 0.14;
+    uniforms.uCarSteer.value += (steer - uniforms.uCarSteer.value) * 0.20;
+    uniforms.uCarDepth.value += (Math.max(0, depth) - uniforms.uCarDepth.value) * 0.20;
+    uniforms.uCarInWater.value += ((inWater ? 1 : 0) - uniforms.uCarInWater.value) * 0.22;
 
-    if (inWater && Math.abs(speed) > 1.0 && timeSec - lastEmitTime > 0.14) {
+    const absSpd = Math.abs(speed);
+    const cadence = Math.max(0.048, 0.19 - absSpd * 0.0075);
+    if (inWater && absSpd > 0.6 && timeSec - lastEmitTime > cadence) {
       lastEmitTime = timeSec;
-      const strength = Math.min(1.4, 0.38 + Math.abs(speed) * 0.075 + depth * 0.25);
-      addRipple(carX + dirX * 1.1, carZ + dirZ * 1.1, strength);
+      const rightX = -dirZ;
+      const rightZ = dirX;
+      // Nonlinear kinetic wave strength proportional to car speed^2 & water depth
+      const force = Math.min(1.6, 0.38 + (absSpd * absSpd) / 118 + depth * 0.34);
+      // Stagger ripple emission across front-left, front-right, and rear-center wheel wakes!
+      emitSide = (emitSide + 1) % 3;
+      if (emitSide === 0) {
+        addRipple(carX + dirX * 1.18 - rightX * 0.98, carZ + dirZ * 1.18 - rightZ * 0.98, force * 0.95);
+      } else if (emitSide === 1) {
+        addRipple(carX + dirX * 1.18 + rightX * 0.98, carZ + dirZ * 1.18 + rightZ * 0.98, force * 0.95);
+      } else {
+        addRipple(carX - dirX * 0.95, carZ - dirZ * 0.95, force * 0.72);
+      }
     }
   }
 

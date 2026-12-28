@@ -638,21 +638,21 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-14, 14, -8).nor
     const dy = Math.cos(phi); // +1 zenith, 0 horizon, -1 nadir
 
     const elev = clamp(dy, 0, 1);
-    const skyT = Math.pow(smoothstep(elev / 0.34), 0.7);
-    const zenithT = Math.pow(elev, 1.25);
+    const skyT = Math.pow(smoothstep(elev / 0.30), 0.72);
+    const zenithT = Math.pow(elev, 1.15);
 
-    // Warm golden haze horizon (matches scene.fog 0xe9d9c4) -> crisp cerulean zenith
-    const skyR = lerp(lerp(0.914, 0.48, skyT), 0.21, zenithT);
-    const skyG = lerp(lerp(0.851, 0.71, skyT), 0.46, zenithT);
-    const skyB = lerp(lerp(0.769, 0.94, skyT), 0.86, zenithT);
+    // 5:30 PM golden-hour gradient: apricot-amber horizon (matches fog 0xd8a074) -> dusty rose -> twilight slate-blue zenith
+    const skyR = lerp(lerp(0.92, 0.56, skyT), 0.14, zenithT);
+    const skyG = lerp(lerp(0.66, 0.48, skyT), 0.27, zenithT);
+    const skyB = lerp(lerp(0.46, 0.62, skyT), 0.58, zenithT);
 
-    // Subtle lower-hemisphere valley bounce for authentic car paint/chrome reflections
+    // Warm golden-earth lower-hemisphere bounce for authentic evening car paint & chrome reflections
     const downT = clamp(-dy * 1.8, 0, 1);
-    const gndR = lerp(0.914, 0.34, downT);
-    const gndG = lerp(0.851, 0.39, downT);
-    const gndB = lerp(0.769, 0.28, downT);
+    const gndR = lerp(0.88, 0.26, downT);
+    const gndG = lerp(0.64, 0.24, downT);
+    const gndB = lerp(0.44, 0.18, downT);
 
-    const cloudBand = Math.exp(-Math.pow((elev - 0.17) / 0.16, 2));
+    const cloudBand = Math.exp(-Math.pow((elev - 0.15) / 0.15, 2));
 
     for (let x = 0; x < width; x++) {
       const u = x / width;
@@ -665,26 +665,63 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-14, 14, -8).nor
         r = skyR;
         g = skyG;
         b = skyB;
-        // Layered drifting cumulus wisps with warm sun-facing edges
+        // Layered drifting cumulus wisps with glowing sunset peach-gold rims
         const warp = tileableFbm2D(u, v, 3, 3, 0.5, 3109);
         const cloud = tileableFbm2D(u + warp * 0.055, v * 2 + warp * 0.03, 5, 4, 0.54, 3221);
-        const density = smoothstep((cloud * 0.5 + 0.5 - 0.44) / 0.27) * cloudBand;
+        const density = smoothstep((cloud * 0.5 + 0.5 - 0.43) / 0.28) * cloudBand;
         const sunDot = Math.max(0, dx * sx + dy * sy + dz * sz);
-        const silver = Math.pow(sunDot, 5) * 0.28;
-        const cR = clamp(0.96 + silver, 0, 1);
-        const cG = clamp(0.94 + silver * 0.85, 0, 1);
-        const cB = clamp(0.92 + silver * 0.55, 0, 1);
-        const shade = lerp(0.82, 1.0, smoothstep((elev - 0.05) / 0.22));
-        r = lerp(r, cR * shade, density * 0.78);
-        g = lerp(g, cG * shade, density * 0.78);
-        b = lerp(b, cB * shade, density * 0.78);
+        const silver = Math.pow(sunDot, 4) * 0.45;
+        const cR = clamp(0.98 + silver * 0.8, 0, 1);
+        const cG = clamp(0.76 + silver * 0.65, 0, 1);
+        const cB = clamp(0.58 + silver * 0.35, 0, 1);
+        const shade = lerp(0.68, 1.0, smoothstep((elev - 0.04) / 0.22));
+        r = lerp(r, cR * shade, density * 0.80);
+        g = lerp(g, cG * shade, density * 0.80);
+        b = lerp(b, cB * shade, density * 0.80);
 
-        // Mie atmospheric scattering halo & crisp radiant sun disc
-        const mie = Math.pow(sunDot, 10) * 0.34 + Math.pow(sunDot, 90) * 0.45;
-        const disc = smoothstep((sunDot - 0.9968) / 0.0022);
-        r += mie * 1.05 + disc * 1.2;
-        g += mie * 0.86 + disc * 1.05;
-        b += mie * 0.58 + disc * 0.82;
+        // Rich golden-hour Mie scattering glow & intense low sunset sun disc
+        const mie = Math.pow(sunDot, 6) * 0.42 + Math.pow(sunDot, 52) * 0.58;
+        const disc = smoothstep((sunDot - 0.9960) / 0.0024);
+        r += mie * 1.18 + disc * 1.35;
+        g += mie * 0.78 + disc * 1.02;
+        b += mie * 0.38 + disc * 0.58;
+
+        // Zero-cost 360-degree Himalayan snow-peak silhouette ring baked into the skybox
+        // (allows aggressive tight cam.far / dense evening fog with epic untouched mountain vistas!)
+        if (elev < 0.24) {
+          const farRidgeN = tileableRidged2D(u, 0.25, 7, 3, 0.54, 4111);
+          const farPeakH = 0.055 + farRidgeN * 0.145;
+          const farSlope = smoothstep((farPeakH - elev) / 0.005);
+          if (farSlope > 0.01) {
+            const sunFace = 0.5 + 0.5 * (dx * sx + dz * sz);
+            const snowLine = smoothstep((elev - farPeakH * 0.48) / 0.045);
+            const rockR = lerp(0.32, 0.58, sunFace);
+            const rockG = lerp(0.28, 0.44, sunFace);
+            const rockB = lerp(0.34, 0.39, sunFace);
+            const snowR = lerp(0.68, 0.98, sunFace);
+            const snowG = lerp(0.60, 0.80, sunFace);
+            const snowB = lerp(0.66, 0.64, sunFace);
+            const mr = lerp(rockR, snowR, snowLine);
+            const mg = lerp(rockG, snowG, snowLine);
+            const mb = lerp(rockB, snowB, snowLine);
+            const baseHaze = smoothstep((0.085 - elev) / 0.085);
+            const finR = lerp(mr, 0.85, baseHaze * 0.65);
+            const finG = lerp(mg, 0.63, baseHaze * 0.65);
+            const finB = lerp(mb, 0.46, baseHaze * 0.65);
+            r = lerp(r, finR, farSlope * 0.90);
+            g = lerp(g, finG, farSlope * 0.90);
+            b = lerp(b, finB, farSlope * 0.90);
+          }
+          const nearRidgeN = tileableRidged2D(u + 0.37, 0.62, 5, 2, 0.52, 4219);
+          const nearPeakH = 0.025 + nearRidgeN * 0.068;
+          const nearSlope = smoothstep((nearPeakH - elev) / 0.004);
+          if (nearSlope > 0.01) {
+            const mist = smoothstep((0.06 - elev) / 0.06);
+            r = lerp(r, lerp(0.38, 0.85, mist * 0.78), nearSlope * 0.85);
+            g = lerp(g, lerp(0.31, 0.63, mist * 0.78), nearSlope * 0.85);
+            b = lerp(b, lerp(0.32, 0.46, mist * 0.78), nearSlope * 0.85);
+          }
+        }
       } else {
         r = gndR;
         g = gndG;
