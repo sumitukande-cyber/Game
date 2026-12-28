@@ -31,8 +31,50 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK & accept licenses
+        shell: bash
+        run: |
+          set -e
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK directory not found at $SDK_ROOT" >&2
+            exit 1
+          fi
+
+          SDKMANAGER=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            FOUND="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$FOUND" ]; then
+              SDKMANAGER="$FOUND"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager missing; installing Android command-line tools..."
+            TMP_ZIP="/tmp/cmdline-tools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            mkdir -p "$SDK_ROOT/cmdline-tools/tmp"
+            unzip -q "$TMP_ZIP" -d "$SDK_ROOT/cmdline-tools/tmp"
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv "$SDK_ROOT/cmdline-tools/tmp/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$SDK_ROOT/cmdline-tools/tmp" "$TMP_ZIP"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          # Accept licenses safely without failing on SIGPIPE (exit code 141)
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          set -o pipefail
+
+          # Ensure required Capacitor 6 SDK packages are installed
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -45,7 +87,7 @@ jobs:
             gradle-${{ runner.os }}-
 
       - name: Install web dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
       - name: Build Vite web app (dist/)
         run: npm run build
@@ -54,7 +96,7 @@ jobs:
         run: npx --yes tsx --test src/vehiclePhysics.test.js src/noise.test.js src/motionBlur.test.js
 
       - name: Install Capacitor Android tooling
-        run: npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+        run: npm install --no-save --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
 
       - name: Initialize Android project & sync dist/
         run: |
@@ -62,6 +104,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
 
       - name: Configure landscape fullscreen & WebGL hardware acceleration
         run: |
