@@ -92,8 +92,8 @@ jobs:
       - name: Build Vite web app (dist/)
         run: npm run build
 
-      - name: Run physics, material, audio, GPU scaler & shader math tests
-        run: npx --yes tsx --test src/vehiclePhysics.test.js src/materialPhysics.test.js src/noise.test.js src/motionBlur.test.js src/audioEngine.test.js src/androidGpuScaler.test.js
+      - name: Run physics, material, collapse, audio, GPU scaler & shader math tests
+        run: npx --yes tsx --test src/vehiclePhysics.test.js src/levels.test.js src/materialPhysics.test.js src/collapsePhysics.test.js src/noise.test.js src/motionBlur.test.js src/audioEngine.test.js src/androidGpuScaler.test.js
 
       - name: Install Capacitor Android tooling
         run: npm install --no-save --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
@@ -105,6 +105,108 @@ jobs:
           fi
           npx cap sync android
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+
+      - name: Generate Android APK launcher icons from game logo
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check pillow
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+
+          logo_path = Path("public/assets/kashmir-rally-logo.png")
+          if not logo_path.exists():
+              raise FileNotFoundError(f"Game logo missing at {logo_path}")
+
+          res_dir = Path("android/app/src/main/res")
+          src = Image.open(logo_path).convert("RGBA")
+
+          # Android launcher densities: (folder, legacy_px, adaptive_fg_px)
+          densities = [
+              ("mipmap-mdpi", 48, 108),
+              ("mipmap-hdpi", 72, 162),
+              ("mipmap-xhdpi", 96, 216),
+              ("mipmap-xxhdpi", 144, 324),
+              ("mipmap-xxxhdpi", 192, 432),
+          ]
+
+          def make_rounded(img, size, radius_ratio):
+              base = img.resize((size, size), Image.LANCZOS)
+              mask = Image.new("L", (size * 4, size * 4), 0)
+              draw = ImageDraw.Draw(mask)
+              r = int(size * 4 * radius_ratio)
+              draw.rounded_rectangle((0, 0, size * 4, size * 4), radius=r, fill=255)
+              mask = mask.resize((size, size), Image.LANCZOS)
+              out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              out.paste(base, (0, 0), mask)
+              return out
+
+          def make_round(img, size):
+              base = img.resize((size, size), Image.LANCZOS)
+              mask = Image.new("L", (size * 4, size * 4), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, size * 4, size * 4), fill=255)
+              mask = mask.resize((size, size), Image.LANCZOS)
+              out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              out.paste(base, (0, 0), mask)
+              return out
+
+          def make_adaptive_fg(img, size):
+              # Full-bleed crisp art filling adaptive canvas safely (72% safe zone keeps jeep + peaks centered in circle/squircle masks!)
+              canvas = Image.new("RGBA", (size, size), (44, 24, 16, 255))
+              inner = int(size * 0.78)
+              fg = img.resize((inner, inner), Image.LANCZOS)
+              offset = (size - inner) // 2
+              canvas.paste(fg, (offset, offset), fg)
+              return canvas
+
+          for folder, legacy_px, fg_px in densities:
+              d = res_dir / folder
+              d.mkdir(parents=True, exist_ok=True)
+              for old in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                  p = d / old
+                  if p.exists():
+                      p.unlink()
+              make_rounded(src, legacy_px, 0.18).save(d / "ic_launcher.png", "PNG")
+              make_round(src, legacy_px).save(d / "ic_launcher_round.png", "PNG")
+              make_adaptive_fg(src, fg_px).save(d / "ic_launcher_foreground.png", "PNG")
+              print(f"Generated icons in {d}: legacy={legacy_px}px, adaptive_fg={fg_px}px")
+
+          # Adaptive icon XMLs (Android 8.0+ / API 26+)
+          anydpi = res_dir / "mipmap-anydpi-v26"
+          anydpi.mkdir(parents=True, exist_ok=True)
+          adaptive_xml = (
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              '    <background android:drawable="@color/ic_launcher_background" />\n'
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+              '</adaptive-icon>\n'
+          )
+          (anydpi / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
+          (anydpi / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
+
+          values_dir = res_dir / "values"
+          values_dir.mkdir(parents=True, exist_ok=True)
+          (values_dir / "ic_launcher_background.xml").write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              '    <color name="ic_launcher_background">#2c1810</color>\n'
+              '</resources>\n',
+              encoding="utf-8",
+          )
+
+          # Remove default Capacitor vector placeholder foreground if present so our raster emblem always wins
+          drawable_dir = res_dir / "drawable"
+          if drawable_dir.exists():
+              for stale in ("ic_launcher_foreground.xml", "ic_launcher_background.xml"):
+                  sp = drawable_dir / stale
+                  if sp.exists():
+                      sp.unlink()
+          drawable_v24 = res_dir / "drawable-v24"
+          if drawable_v24.exists():
+              sp = drawable_v24 / "ic_launcher_foreground.xml"
+              if sp.exists():
+                  sp.unlink()
+          PY
 
       - name: Configure native Android GPU acceleration, Game Mode & fullscreen
         run: |
@@ -138,6 +240,13 @@ jobs:
               text = text.replace(
                   "<application",
                   '<application\n        android:hardwareAccelerated="true"\n        android:largeHeap="true"\n        android:extractNativeLibs="false"\n        android:isGame="true"\n        android:appCategory="game"\n        android:gameModeConfig="@xml/game_mode_config"',
+                  1,
+              )
+
+          if "android:icon=" not in text:
+              text = text.replace(
+                  "<application",
+                  '<application\n        android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"',
                   1,
               )
 

@@ -4,16 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Kashmir Rally</title>
+<link rel="icon" type="image/png" href="/assets/kashmir-rally-logo.png">
+<link rel="apple-touch-icon" href="/assets/kashmir-rally-logo.png">
 </head>
 <body>
 <div id="stage">
-<div id="hud"><span id="hudL"><span id="pos">P4</span><button id="snd" type="button" aria-label="Toggle sound"><svg id="sndIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg></button></span><span id="dist">1500 m</span><span id="spd">0 km/h</span></div>
+<div id="hud"><span id="hudL"><span id="pos">Lv 1 · 0/4</span><button id="snd" class="hBtn" type="button" aria-label="Toggle sound"><svg id="sndIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg></button><button id="recBtn" class="hBtn" type="button" aria-label="Recover to road" title="Recover (R)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button><button id="lvBtn" class="hBtn" type="button" aria-label="Select level" title="Levels"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button><span id="dmgWrap" aria-label="Vehicle integrity"><span id="dmgBar"></span></span></span><span id="hudC"><span id="dist">Village Exit</span><span id="timer">1:35</span></span><span id="spd">0 km/h</span></div>
+<div id="hitVig"></div>
 <div id="zone"></div>
 <svg id="wheel" viewBox="0 0 100 100" role="img" aria-label="Steering wheel" fill="none" stroke="#241a17" stroke-width="10"><circle cx="50" cy="50" r="43"/><path d="M8 50H92M50 50V93" stroke-width="8"/><circle cx="50" cy="50" r="12" fill="#b8321f" stroke-width="4"/><path d="M50 3v10" stroke="#f2b92e" stroke-width="7"/></svg>
 <button class="p" id="brk" style="right:148px;height:80px">BRAKE</button>
 <button class="p" id="gas" style="right:48px;height:124px">RACE</button>
 <canvas id="map" width="130" height="130" style="position:absolute;right:12px;top:48px;border-radius:12px"></canvas>
-<div id="over"><h1 id="t">KASHMIR RALLY</h1><p id="m">Circle your thumb around the wheel to steer. Go off-road through jungle, rivers and mountains and find all 8 flags. Hold BRAKE when stopped to reverse.</p><button id="go">Start</button></div>
+<div id="over"><div id="overHead"><div id="overTitleRow"><img id="gameLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="42" height="42" referrerpolicy="no-referrer"><h1 id="t">KASHMIR RALLY</h1></div><p id="m">10 off-road stages from Simple to Extreme. Complete each stage to unlock the next. Tap Recover if ever stuck.</p></div><div id="lvlGrid" role="list" aria-label="Select rally level"></div><div id="overActions"><button id="go">Play Level 1</button><button id="replayBtn" type="button" style="display:none">Replay</button><button id="allLvBtn" type="button" style="display:none">All Levels</button></div></div>
 </div>
 <script type="module" src="/src/main.js"></script>
 </body>

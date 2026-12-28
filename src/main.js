@@ -26,6 +26,16 @@ import {
 } from './textures.js';
 import { createRealisticJeep } from './jeepModel.js';
 import { createVehicleState, stepVehiclePhysics, WHEEL_OFFSETS } from './vehiclePhysics.js';
+import { createCollapseBody, stepCollapseBody, computeDamageVisualState } from './collapsePhysics.js';
+import {
+  buildDestructibleHut,
+  buildDestructibleTemple,
+  buildDestructibleTerraceSegment,
+  buildDestructibleFence,
+  buildDestructibleCrateStack,
+  buildDestructibleBarrelStack,
+  buildDestructibleCairn,
+} from './destructibleStructures.js';
 import { createReactiveWater } from './waterSystem.js';
 import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
@@ -44,6 +54,18 @@ import { createCinematicAtmosphere } from './atmosphere.js';
 import { createMotionBlurPost, computeMotionBlurParams } from './motionBlur.js';
 import { createAudioEngine } from './audioEngine.js';
 import { createGpuScalerState, getGpuTierSettings, stepGpuScaler } from './androidGpuScaler.js';
+import {
+  LEVELS,
+  LEVEL_TIERS,
+  getLevelById,
+  isLevelUnlocked,
+  getHighestUnlockedLevel,
+  sanitizeCheckpointPositions,
+  computeStars,
+  formatTime,
+  loadLevelProgress,
+  saveLevelProgress,
+} from './levels.js';
 
 const T=THREE,$=id=>document.getElementById(id);
 
@@ -354,6 +376,8 @@ const reflMat=new T.MeshStandardMaterial({color:0xf2f0ea,emissive:0xf2a830,emiss
 const reflGeo=new T.BoxGeometry(0.08,0.14,0.08);
 const solid=[],bendCells=new Map(),activeBent=[],prayerFlags=[],dm=new T.Object3D(),aoM=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
 const damagedObjects=[];
+const activeCollapses=[];
+const destructibleStructures=[];
 // Zero-allocation pooled flying debris chunks (wood splinters, stone chips, planks) — friendly to low-RAM Android!
 const DEBRIS_POOL_N=isLowRam?28:48;
 const debrisGeo=new T.DodecahedronGeometry(0.24,0);
@@ -379,49 +403,60 @@ function spawnDebris(x,y,z,dirX,dirZ,rgb,count,impact){
     d.life=rnd(2.5,5.0);d.active=true;
   }
 }
-function applyObstacleVisual(o,dirX,dirZ){
+function spawnGroundDust(x,y,z,rgb,count=8,spread=2.8){
+  for(let i=0;i<count;i++){
+    fxParticles.spawn(
+      x+rnd(-spread*.5,spread*.5),y+rnd(0.1,0.5),z+rnd(-spread*.5,spread*.5),
+      rnd(-2.4,2.4),rnd(0.8,3.2),rnd(-2.4,2.4),
+      rgb[0],rgb[1],rgb[2],rnd(0.6,1.35),0.68,2.2,2.4,1.6,0.92
+    );
+  }
+}
+function startObstacleCollapse(o,dirX,dirZ,impactSpeed,broken){
+  if(o.struct){
+    o.struct.triggerImpact(dirX,dirZ,impactSpeed,broken);
+    return;
+  }
   const dmg=1-o.hp;
-  const fallYaw=Math.atan2(dirX,dirZ);
+  o.cBody=createCollapseBody({type:o.type,impactSpeed,dirX,dirZ,broken,dmgRatio:dmg});
+  if(o.type==='post'&&broken&&o.cap){
+    o.capV={vx:dirX*clamp(impactSpeed*0.55,2,9)+rnd(-1.5,1.5),vy:rnd(2.5,5.2),vz:dirZ*clamp(impactSpeed*0.55,2,9)+rnd(-1.5,1.5),rx:rnd(-9,9),ry:rnd(-9,9),active:true};
+  }
+  if(activeCollapses.indexOf(o)===-1)activeCollapses.push(o);
+}
+function applyCollapsePose(o){
+  const cb=o.cBody;
+  if(!cb)return;
+  const fallYaw=Math.atan2(cb.nx,cb.nz);
+  const ang=cb.angle+cb.wobble;
   if(o.mesh){
     if(o.type==='post'){
-      o.mesh.position.set(o.x+dirX*1.1,o.py+0.09,o.z+dirZ*1.1);
-      o.mesh.rotation.set(Math.PI*0.48,fallYaw,0);
-      if(o.cap){o.cap.position.set(o.x+dirX*1.85,o.py+0.12,o.z+dirZ*1.85);o.cap.rotation.set(0.6,fallYaw,0.8)}
-    }else if(o.type==='hut'){
-      const fallAmt=o.broken?0.42:dmg*0.18;
-      o.mesh.rotation.set(dirZ*fallAmt,o.origRotY+dmg*0.12,-dirX*fallAmt);
-      o.mesh.position.y=o.py-(o.broken?0.55:dmg*0.18);
-      if(o.roofL){o.roofL.rotation.x=-0.56-(o.broken?0.45:dmg*0.15);o.roofL.position.y=4.82-(o.broken?0.65:dmg*0.15)}
-      if(o.roofR){o.roofR.rotation.x=0.56+(o.broken?0.45:dmg*0.15);o.roofR.position.y=4.82-(o.broken?0.65:dmg*0.15)}
-      if(o.chimney&&o.broken){o.chimney.position.set(2.8,2.2,-1.6);o.chimney.rotation.set(1.1,0.5,0.8)}
+      o.mesh.position.set(o.x+cb.nx*cb.slideDist,o.py+Math.sin(ang)*0.12,o.z+cb.nz*cb.slideDist);
+      o.mesh.rotation.set(ang,fallYaw,0);
     }else if(o.type==='terrace'){
-      o.mesh.position.y=o.py-(o.broken?0.48:dmg*0.18);
-      o.mesh.scale.y=o.broken?0.45:1-dmg*0.28;
-      o.mesh.rotation.z=(o.broken?0.18:dmg*0.08)*(dirX>=0?1:-1);
-    }else if(o.type==='temple'){
-      o.mesh.rotation.set(dirZ*dmg*0.12,0,-dirX*dmg*0.12);
-      o.mesh.position.y=o.py-dmg*0.12;
+      const p=clamp(ang/Math.max(cb.targetAngle,0.05),0,1);
+      o.mesh.position.y=o.py-p*(cb.broken?0.48:0.16);
+      o.mesh.scale.y=1-p*(cb.broken?0.52:0.22);
+      o.mesh.rotation.z=ang*(cb.nx>=0?1:-1);
     }
   }else if(o.ms){
-    // Instanced pine / broadleaf / rock permanent deformation or collapse!
     if(o.type==='pine'||o.type==='broadleaf'){
-      const tilt=o.broken?Math.PI*0.47:dmg*0.38;
-      _bEuler.set(Math.cos(fallYaw)*tilt,o.rotY,Math.sin(fallYaw)*tilt,'YXZ');
-      dm.position.set(o.x+(o.broken?dirX*0.35:0),o.h-(o.broken?0.25:0),o.z+(o.broken?dirZ*0.35:0));
-      dm.scale.setScalar(o.s*(o.broken?0.94:1));
+      _bEuler.set(Math.cos(fallYaw)*ang,o.rotY,Math.sin(fallYaw)*ang,'YXZ');
+      dm.position.set(o.x+cb.nx*cb.slideDist,o.h-(cb.broken?Math.sin(ang)*0.22:0),o.z+cb.nz*cb.slideDist);
+      dm.scale.setScalar(o.s*(cb.broken?0.95:1));
       dm.rotation.copy(_bEuler);dm.updateMatrix();
     }else{
-      // Rock fractures, chips, sinks & rotates permanently!
-      const shrink=o.broken?0.52:1-dmg*0.24;
-      _bEuler.set(dmg*0.45*(dirZ>=0?1:-1),o.rotY+dmg*0.65,dmg*0.35*(dirX>=0?1:-1),'YXZ');
-      dm.position.set(o.x+(o.broken?dirX*0.3:0),o.h-(o.broken?o.s*0.32:dmg*0.18),o.z+(o.broken?dirZ*0.3:0));
-      dm.scale.set(o.s*shrink,o.s*shrink*(o.broken?0.55:0.88),o.s*shrink);
+      const p=clamp(ang/Math.max(cb.targetAngle,0.05),0,1);
+      const shrink=cb.broken?1-p*0.44:1-p*0.18;
+      _bEuler.set(ang*0.55*(cb.nz>=0?1:-1),o.rotY+ang*0.75,ang*0.45*(cb.nx>=0?1:-1),'YXZ');
+      dm.position.set(o.x+cb.nx*cb.slideDist,o.h-p*(cb.broken?o.s*0.30:0.14),o.z+cb.nz*cb.slideDist);
+      dm.scale.set(o.s*shrink,o.s*shrink*(cb.broken?0.58:0.9),o.s*shrink);
       dm.rotation.copy(_bEuler);dm.updateMatrix();
     }
     for(let m=0;m<o.ms.length;m++){
       o.ms[m].setMatrixAt(o.idx,dm.matrix);
       o.ms[m].instanceMatrix.needsUpdate=true;
-      if(o.ms[m].instanceColor&&o.broken){
+      if(o.ms[m].instanceColor&&cb.broken&&cb.settled){
         tintC.setRGB(0.55,0.50,0.46);
         o.ms[m].setColorAt(o.idx,tintC);
         o.ms[m].instanceColor.needsUpdate=true;
@@ -514,55 +549,77 @@ const winFrameMat=woodMat(0x3f291a);
 const darkTimberMat=woodMat(0x4b311f);
 const cottageRoofMat=roofMat(0x7c2f24);
 function hut(x,z){
-  const y=hAt(x,z),g=new T.Group();g.position.set(x,y,z);g.rotation.y=((x*7+z*13)%6)*0.22;
+  const y=hAt(x,z),rotY=((x*7+z*13)%6)*0.22;
   addBuildingAO(x,z,12.5,11);
-  // Dry-stone masonry plinth foundation
-  box(g,6.8,1.15,5.9,rockMat(0x6b655e),0,0.45,0);
-  // Main planked cedar timber body + corner posts
-  box(g,6.1,3.0,5.1,woodMat(0x895d3c),0,2.45,0);
-  for(const sx of[-3.02,3.02])for(const sz of[-2.52,2.52])box(g,0.28,3.1,0.28,darkTimberMat,sx,2.45,sz);
-  // Horizontal timber belt beam
-  box(g,6.32,0.18,5.32,darkTimberMat,0,3.92,0);
-  // Front wooden porch deck & twin roof support posts
-  box(g,6.1,0.22,1.6,woodMat(0x6f4a30),0,1.02,3.25);
-  for(const sx of[-2.6,2.6])box(g,0.22,2.85,0.22,darkTimberMat,sx,2.5,3.85);
-  // Clean non-overlapping glowing casement windows (4-piece frame + proud shadow-free glass & mullions)
-  for(const sx of[-1.65,1.65]){
-    for(const dir of[1,-1]){
-      const pane=new T.Mesh(new T.BoxGeometry(0.92,0.96,0.04),winLitMat);
-      pane.position.set(sx,2.55,dir*2.62);pane.castShadow=false;pane.receiveShadow=false;g.add(pane);
-      // 4 separate outer trim bars around the glass (no solid backing box)
-      box(g,1.14,0.11,0.12,winFrameMat,sx,3.07,dir*2.63);
-      box(g,1.14,0.11,0.12,winFrameMat,sx,2.03,dir*2.63);
-      box(g,0.11,0.96,0.12,winFrameMat,sx-0.52,2.55,dir*2.63);
-      box(g,0.11,0.96,0.12,winFrameMat,sx+0.52,2.55,dir*2.63);
-      // Separated cross mullions cleanly proud of the glass
-      const mv=box(g,0.095,0.96,0.04,winFrameMat,sx,2.55,dir*2.69);mv.castShadow=false;
-      const mh=box(g,0.96,0.095,0.04,winFrameMat,sx,2.55,dir*2.72);mh.castShadow=false;
-    }
-  }
-  // Wooden front entry door
-  box(g,1.05,1.95,0.14,darkTimberMat,0,2.0,2.58);
-  // Overhanging gabled shingle roof slabs + heavy ridge beam
-  const rSlopeL=add(g,new T.BoxGeometry(7.35,0.22,4.45),cottageRoofMat,0,4.82,-1.65);rSlopeL.rotation.x=-0.56;rSlopeL.receiveShadow=true;
-  const rSlopeR=add(g,new T.BoxGeometry(7.35,0.22,4.45),cottageRoofMat,0,4.82,1.65);rSlopeR.rotation.x=0.56;rSlopeR.receiveShadow=true;
-  box(g,7.55,0.28,0.34,darkTimberMat,0,5.96,0);
-  // Stone chimney & cap
-  const chimney=box(g,0.82,2.2,0.82,rockMat(0x615b56),2.05,5.35,-0.95);
-  box(g,1.05,0.18,1.05,rockMat(0x4b4642),2.05,6.48,-0.95);
-  scene.add(g);
-  solid.push({x,z,r:3.6,type:'hut',hp:1,broken:false,mesh:g,roofL:rSlopeL,roofR:rSlopeR,chimney,py:y,origRotY:g.rotation.y});
+  const st=buildDestructibleHut(scene,x,z,y,rotY,{
+    woodMat,rockMat,roofMat,winLitMat,darkTimberMat,winFrameMat,ensureUV2,castSh:!isLowRam
+  });
+  st.record.struct=st;
+  destructibleStructures.push(st);
+  solid.push(st.record);
 }
 [[18,116],[-18,112],[18,158],[-30,149],[36,104],[252,84],[220,70],[-215,180],[-235,160],[-135,-205]].forEach(p=>hut(...p));
-// terraced fields
+// Multi-part destructible terraced crop fields (6 independent soil & stone-wall segments per row!)
+const terraceStoneMat=rockMat(0x6e665c);
 for(let i=0;i<5;i++){
-  const x=62,z=132+i*7,y=hAt(x,z);
-  const tb=box(scene,30,1+i*.7,6,furrowMat(i%2?0x9dbb45:0xc7b450),x,y+(i*.7)/2,z);
-  const tRec={x,z,r:3.2,type:'terrace',hp:1,broken:false,mesh:tb,py:y+(i*.7)/2};
-  for(let k=-13;k<=13;k+=6)solid.push({x:x+k,z,r:3.2,type:'terrace',hp:1,broken:false,mesh:tb,py:y+(i*.7)/2});
+  const z=132+i*7;
+  const fMat=furrowMat(i%2?0x9dbb45:0xc7b450);
+  const segH=1+i*0.65;
+  for(let k=-12.5;k<=12.5;k+=5.0){
+    const sx=62+k,sy=hAt(sx,z);
+    const ts=buildDestructibleTerraceSegment(scene,sx,z,sy,segH,fMat,terraceStoneMat,!isLowRam&&i===0);
+    ts.record.struct=ts;
+    destructibleStructures.push(ts);
+    solid.push(ts.record);
+  }
 }
-// temple and prayer flags on the snow peak road
-{const x=132,z=-268,y=hAt(x,z),tg2=new T.Group();tg2.position.set(x,y,z);addBuildingAO(x,z,14,14);for(let i=0;i<3;i++){box(tg2,7-i*2,2,7-i*2,rockMat(0xf1e8d6),0,1+i*2.6,0);const r=add(tg2,new T.ConeGeometry(6-i*1.6,1.2,4),brassRoofMat,0,2.5+i*2.6,0);r.rotation.y=Math.PI/4}scene.add(tg2);solid.push({x,z,r:4,type:'temple',hp:1,broken:false,mesh:tg2,py:y})}
+// Multiple rich destructible roadside & village props: split-rail fences, crates, barrels & stone cairns!
+const propWoodLight=woodMat(0x9a6d42),propWoodDark=woodMat(0x5b3b24);
+const barrelRedMat=new T.MeshStandardMaterial({color:0xb83222,roughness:0.46,metalness:0.48});
+const barrelMetalMat=new T.MeshStandardMaterial({color:0x4b5862,roughness:0.42,metalness:0.62});
+const cairnStoneMat=rockMat(0x767069);
+const fenceCoords=[
+  [-9,115,0.22],[9,115,-0.18],[-11,132,0.12],[11,138,-0.1],[26,120,1.45],
+  [44,124,0.08],[15,88,0.15],[-22,94,-0.25],[238,76,0.4],[-224,170,-0.3],
+];
+fenceCoords.forEach(([fx,fz,fr])=>{
+  const fy=hAt(fx,fz);if(fy<WATER+0.2)return;
+  const fs=buildDestructibleFence(scene,fx,fz,fy,fr,propWoodDark,false);
+  fs.record.struct=fs;destructibleStructures.push(fs);solid.push(fs.record);
+});
+const crateCoords=[
+  [-12,118],[13,118],[24,112],[-24,144],[31,106],[14,154],[246,80],[-218,176],
+];
+crateCoords.forEach(([cx,cz])=>{
+  const cy=hAt(cx,cz);if(cy<WATER+0.2)return;
+  const cs=buildDestructibleCrateStack(scene,cx,cz,cy,propWoodLight,propWoodDark,false);
+  cs.record.struct=cs;destructibleStructures.push(cs);solid.push(cs.record);
+});
+const barrelCoords=[
+  [7,112],[-8,108],[19,149],[48,136],[226,72],[-128,-198],[14,56],
+];
+barrelCoords.forEach(([bx,bz])=>{
+  const by=hAt(bx,bz);if(by<WATER+0.2)return;
+  const bs=buildDestructibleBarrelStack(scene,bx,bz,by,barrelRedMat,barrelMetalMat,false);
+  bs.record.struct=bs;destructibleStructures.push(bs);solid.push(bs.record);
+});
+const cairnCoords=[
+  [8,72],[-12,62],[182,-142],[196,-156],[112,-252],[128,-240],[-264,54],[72,-82],
+];
+cairnCoords.forEach(([kx,kz])=>{
+  const ky=hAt(kx,kz);if(ky<WATER+0.2)return;
+  const ks=buildDestructibleCairn(scene,kx,kz,ky,cairnStoneMat,false);
+  ks.record.struct=ks;destructibleStructures.push(ks);solid.push(ks.record);
+});
+// multi-tier destructible mountain temple and prayer flags on the snow peak road
+{
+  const x=132,z=-268,y=hAt(x,z);
+  addBuildingAO(x,z,14,14);
+  const ts=buildDestructibleTemple(scene,x,z,y,{rockMat,brassRoofMat,castSh:!isLowRam});
+  ts.record.struct=ts;
+  destructibleStructures.push(ts);
+  solid.push(ts.record);
+}
 const ropeMat=new T.LineBasicMaterial({color:0x362a21});
 for(const[x,z]of[[132,-262],[-110,-120],[0,0],[0,130]]){
   const y=hAt(x,z)+6,ropePts=[];
@@ -645,7 +702,54 @@ const physQuery={
   rockyAt:rocky,
   snowAt:(px,pz,py)=>py>20,
   obstacles:solid,
+  damageMult:LEVELS[0].damageMult,
 };
+// Lightweight glowing 3D checkpoint beacon (reused across all 10 levels, zero extra textures/RAM)
+const cpBeaconGroup=new T.Group();
+const cpPillarMat=new T.MeshBasicMaterial({color:0xf2b92e,transparent:true,opacity:0.28,depthWrite:false,side:T.DoubleSide});
+const cpRingMat=new T.MeshBasicMaterial({color:0xffd56a,transparent:true,opacity:0.85,depthWrite:false});
+const cpPillar=new T.Mesh(new T.CylinderGeometry(2.1,3.2,48,14,1,true),cpPillarMat);
+cpPillar.position.y=24;
+const cpRing=new T.Mesh(new T.TorusGeometry(6.8,0.42,8,28),cpRingMat);
+cpRing.rotation.x=Math.PI/2;cpRing.position.y=0.95;
+const cpOuterRing=new T.Mesh(new T.TorusGeometry(9.2,0.22,6,28),new T.MeshBasicMaterial({color:0xff9a2e,transparent:true,opacity:0.55,depthWrite:false}));
+cpOuterRing.rotation.x=Math.PI/2;cpOuterRing.position.y=0.72;
+cpBeaconGroup.add(cpPillar,cpRing,cpOuterRing);
+scene.add(cpBeaconGroup);
+
+let levelProgress=loadLevelProgress();
+let currentLevel=LEVELS[0];
+let cpIndex=0,levelTimeLeft=currentLevel.timeLimit,levelComplete=false,timeUp=false;
+const updateBeacon=()=>{
+  const cp=currentLevel&&currentLevel.checkpoints[cpIndex];
+  if(!cp||levelComplete){cpBeaconGroup.visible=false;return}
+  cpBeaconGroup.visible=true;
+  cpBeaconGroup.position.set(cp.x,gnd(cp.x,cp.z),cp.z);
+  const isFinal=cpIndex===currentLevel.checkpoints.length-1;
+  cpPillarMat.color.setHex(isFinal?0x35d07f:0xf2b92e);
+  cpRingMat.color.setHex(isFinal?0x6cffad:0xffd56a);
+};
+const applyLevelMood=lv=>{
+  scene.fog.near=FOG_NEAR*lv.fogScale;
+  scene.fog.far=FOG_FAR*lv.fogScale;
+  sun.color.setHex(lv.sunTint);
+  physQuery.damageMult=lv.damageMult;
+};
+// Guarantee ZERO checkpoints sit on top of any house, temple, tree, boulder, fence, barrel, crate, cairn, or terrace wall!
+sanitizeCheckpointPositions(LEVELS, solid, {
+  margin: 6.8,
+  roadDistAt: (px, pz) => near(px, pz)[0],
+});
+const findNearestRoadPoint=(px,pz)=>{
+  let best=null,bestD2=Infinity;
+  for(let i=0;i<pts.length;i++){
+    const p=pts[i];
+    const d2=(p[0]-px)**2+(p[1]-pz)**2;
+    if(d2<bestD2){bestD2=d2;best=p}
+  }
+  return best||[currentLevel.spawn.x,currentLevel.spawn.z,gnd(currentLevel.spawn.x,currentLevel.spawn.z)];
+};
+
 const vs=createVehicleState(0,124,gnd(0,124),0);
 const mini=$('map'),mg=mini.getContext('2d');const mp=(px,pz)=>[(px+350)/700*130,(pz+350)/700*130];
 // Pre-render static minimap terrain/rivers/roads once into an offscreen bitmap (eliminates 1,500+ vector strokes/frame on Android!)
@@ -667,30 +771,99 @@ function drawMap(force=false,nowMs=0){
   mg.clearRect(0,0,130,130);
   mg.drawImage(mapBg,0,0);
   const dot=(px,pz,c,r)=>{mg.fillStyle=c;mg.beginPath();mg.arc(...mp(px,pz),r,0,7);mg.fill()};
-  places.forEach(p=>dot(p.x,p.z,p.found?'#1f6a2f':'#e0a020',3.5));
+  // Draw active level route & checkpoints
+  const cps=currentLevel.checkpoints;
+  if(cps&&cps.length){
+    mg.strokeStyle='#ffe28a';mg.lineWidth=1.6;mg.setLineDash([3,3]);mg.beginPath();
+    cps.forEach((c,i)=>mg[i?'lineTo':'moveTo'](...mp(c.x,c.z)));
+    mg.stroke();mg.setLineDash([]);
+    cps.forEach((c,i)=>{
+      if(i<cpIndex)dot(c.x,c.z,'#1f9d4c',3.2);
+      else if(i===cpIndex&&!levelComplete){
+        const pulse=4.6+Math.sin(nowMs*0.008)*1.4;
+        mg.strokeStyle='#fff';mg.lineWidth=1.5;mg.beginPath();mg.arc(...mp(c.x,c.z),pulse,0,7);mg.stroke();
+        dot(c.x,c.z,i===cps.length-1?'#35d07f':'#ffcf33',3.8);
+      }else dot(c.x,c.z,'#e0a020aa',2.6);
+    });
+  }
   dot(vs.x,vs.z,'#b8321f',4);
   mg.strokeStyle='#b8321f';mg.lineWidth=2;mg.beginPath();
   mg.moveTo(...mp(vs.x,vs.z));
   mg.lineTo(...mp(vs.x+Math.sin(vs.a)*30,vs.z-Math.cos(vs.a)*30));
   mg.stroke();
 }
-drawMap(true,0);
 
 let run=false,drag=null,gas=0,brk=0,L=0,R=0,msg=0,camPos=new T.Vector3(0,12,145),camShake=0,camFov=55,exhaustAcc=0,wasWet=false,prevYaw=0,impactFlash=0;
+let wrecked=false,wreckTimer=0,smokeAccum=0,hitVigAmt=0;
+const dmgBarEl=$('dmgBar'),hitVigEl=$('hitVig'),overEl=$('over'),overTitle=$('t'),overMsg=$('m'),goBtn=$('go'),replayBtn=$('replayBtn'),allLvBtn=$('allLvBtn'),lvlGridEl=$('lvlGrid'),timerEl=$('timer');
+function updateDamageHud(dmg){
+  const integrity=Math.max(0,1-dmg);
+  if(dmgBarEl){
+    dmgBarEl.style.width=Math.round(integrity*100)+'%';
+    dmgBarEl.style.background=integrity>0.55?'#35d07f':integrity>0.26?'#f2b92e':'#e03e2d';
+  }
+}
+function renderLevelGrid(){
+  if(!lvlGridEl)return;
+  lvlGridEl.innerHTML='';
+  for(const lv of LEVELS){
+    const tier=LEVEL_TIERS[lv.tier];
+    const unlocked=isLevelUnlocked(lv.id,levelProgress);
+    const rec=levelProgress[lv.id];
+    const stars=rec?rec.stars:0;
+    const starTxt=unlocked?'★'.repeat(stars)+'☆'.repeat(3-stars):'LOCKED';
+    const btn=document.createElement('button');
+    btn.type='button';
+    btn.className='lvlCard'+(lv.id===currentLevel.id?' active':'')+(unlocked?'':' locked');
+    btn.setAttribute('data-level-id',String(lv.id));
+    btn.setAttribute('data-unlocked',unlocked?'1':'0');
+    btn.disabled=!unlocked;
+    btn.innerHTML=`<div class="lvlTop"><span class="lvlNum">${unlocked?lv.id:'🔒 '+lv.id}</span><span class="lvlTier" style="background:${tier.color}">${tier.label}</span></div><div class="lvlName">${lv.name}</div><div class="lvlFoot"><span class="lvlStars">${starTxt}</span><span>${unlocked?(rec?formatTime(rec.bestTime):formatTime(lv.timeLimit)):`Beat Lv ${lv.id-1}`}</span></div>`;
+    btn.onclick=e=>{
+      e.stopPropagation();
+      if(!isLevelUnlocked(lv.id,levelProgress))return;
+      audio.unlock();
+      startLevel(lv.id);
+    };
+    lvlGridEl.appendChild(btn);
+  }
+}
+function updateHudLevelText(){
+  const cps=currentLevel.checkpoints;
+  $('pos').textContent=`Lv ${currentLevel.id} · ${Math.min(cpIndex,cps.length)}/${cps.length}`;
+  if(timerEl){
+    timerEl.textContent=formatTime(levelTimeLeft);
+    timerEl.classList.toggle('low',levelTimeLeft<=15);
+  }
+  if(msg<0){
+    const next=cps[cpIndex];
+    $('dist').textContent=levelComplete?'Stage Complete!':timeUp?'Time Up':next?next.label:'Finish';
+  }
+}
 function reset(){
-  Object.assign(vs,createVehicleState(0,124,gnd(0,124),0));
-  camPos.set(0,vs.y+5.2,vs.z+10.5);
+  const sp=currentLevel.spawn;
+  Object.assign(vs,createVehicleState(sp.x,sp.z,gnd(sp.x,sp.z),sp.h));
+  const fx0s=Math.sin(sp.h),fz0s=-Math.cos(sp.h);
+  camPos.set(sp.x-fx0s*10.5,vs.y+5.2,sp.z-fz0s*10.5);
   camShake=0;camFov=55;cam.fov=55;cam.updateProjectionMatrix();
   tracks.clear();fxParticles.clear();wasWet=false;prevYaw=vs.a;impactFlash=0;
+  wrecked=false;wreckTimer=0;smokeAccum=0;hitVigAmt=0;
+  cpIndex=0;levelTimeLeft=currentLevel.timeLimit;levelComplete=false;timeUp=false;
+  applyLevelMood(currentLevel);
+  updateBeacon();
+  if(hitVigEl)hitVigEl.style.opacity='0';
+  car.resetDamage();
+  updateDamageHud(0);
   places.forEach(p=>p.found=false);
-  // Restore every destroyed/damaged world obstacle & flying debris chunk back to pristine state
+  // Restore every multi-part destructible cottage & temple
+  for(const st of destructibleStructures)st.reset();
+  // Restore every animated/damaged single obstacle & flying debris chunk back to pristine state
   for(const o of damagedObjects){
-    o.hp=1;o.broken=false;
+    o.hp=1;o.broken=false;o.hitCooldown=0;o.cBody=null;o.capV=null;
+    if(o.struct)continue;
     if(o.mesh){
       if(o.type==='post'){o.mesh.position.set(o.x,o.py,o.z);o.mesh.rotation.set(0,0,0);if(o.cap){o.cap.position.set(o.x,o.py+0.78,o.z);o.cap.rotation.set(0,0,0)}}
-      else if(o.type==='hut'){o.mesh.position.y=o.py;o.mesh.rotation.set(0,o.origRotY,0);if(o.roofL){o.roofL.rotation.x=-0.56;o.roofL.position.y=4.82}if(o.roofR){o.roofR.rotation.x=0.56;o.roofR.position.y=4.82}if(o.chimney){o.chimney.position.set(2.05,5.35,-0.95);o.chimney.rotation.set(0,0,0)}}
       else if(o.type==='terrace'){o.mesh.position.y=o.py;o.mesh.scale.y=1;o.mesh.rotation.z=0}
-      else if(o.type==='temple'){o.mesh.position.y=o.py;o.mesh.rotation.set(0,0,0)}
     }else if(o.ms){
       dm.position.set(o.x,o.h,o.z);dm.scale.setScalar(o.s);dm.rotation.set(0,o.rotY,0);dm.updateMatrix();
       for(let m=0;m<o.ms.length;m++){
@@ -700,13 +873,71 @@ function reset(){
     }
   }
   damagedObjects.length=0;
+  activeCollapses.length=0;
   for(const d of debrisPool){d.active=false;d.m.visible=false}
   bendCells.forEach(arr=>arr.forEach(it=>{
     if(it.crushed){it.crushed=false;it.rx=it.rz=it.rvx=it.rvz=0;it.active=false;dm.position.set(it.x,it.h,it.z);dm.scale.setScalar(it.s);dm.rotation.set(0,it.rotY,0);dm.updateMatrix();for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);it.ms[m].instanceMatrix.needsUpdate=true}}
   }));
+  updateHudLevelText();
+  drawMap(true,performance.now());
+}
+function recoverVehicle(){
+  if(!run||wrecked||levelComplete||timeUp)return;
+  const rp=findNearestRoadPoint(vs.x,vs.z);
+  const cp=currentLevel.checkpoints[cpIndex];
+  const heading=cp?Math.atan2(cp.x-rp[0],-(cp.z-rp[1])):vs.a;
+  const ry=gnd(rp[0],rp[1]);
+  vs.x=rp[0];vs.z=rp[1];vs.y=ry+0.45;vs.a=heading;
+  vs.vx=0;vs.vz=0;vs.vy=0;vs.v=0;vs.roll=0;vs.pitch=0;vs.rollV=0;vs.pitchV=0;vs.airborne=false;
+  msg=2;$('dist').textContent='Recovered to road';
+  camPos.set(vs.x-Math.sin(heading)*10,vs.y+5,vs.z+Math.cos(heading)*10);
+  drawMap(true,performance.now());
+}
+function startLevel(id){
+  const targetId=isLevelUnlocked(id,levelProgress)?id:getHighestUnlockedLevel(levelProgress);
+  currentLevel=getLevelById(targetId);
+  try{document.documentElement.requestFullscreen().then(()=>screen.orientation.lock('landscape')).catch(()=>{})}catch(e){}
+  reset();
+  L=R=0;fingers.clear();update();
+  run=true;
+  overEl.style.display='none';
+  if(lvlGridEl)lvlGridEl.style.display='grid';
+  if(replayBtn)replayBtn.style.display='none';
+  if(allLvBtn)allLvBtn.style.display='none';
+  msg=2.6;
+  $('dist').textContent=`Lv ${currentLevel.id}: ${currentLevel.name}`;
+}
+function openLevelMenu(){
+  run=false;
+  L=R=0;fingers.clear();update();
+  renderLevelGrid();
+  if(lvlGridEl)lvlGridEl.style.display='grid';
+  overTitle.textContent='SELECT STAGE (1–10)';
+  const unlockedMax=getHighestUnlockedLevel(levelProgress);
+  overMsg.textContent=`Unlocked: ${unlockedMax}/10 · Complete each stage to unlock the next.`;
+  goBtn.textContent=`Play Level ${currentLevel.id}`;
+  if(replayBtn)replayBtn.style.display='none';
+  if(allLvBtn)allLvBtn.style.display='none';
+  overEl.style.display='flex';
 }
 reset();
-$('go').onclick=()=>{audio.unlock();try{document.documentElement.requestFullscreen().then(()=>screen.orientation.lock('landscape')).catch(()=>{})}catch(e){}L=R=0;fingers.clear();update();run=true;$('over').style.display='none'};
+renderLevelGrid();
+const recBtn=$('recBtn'),lvBtn=$('lvBtn');
+if(recBtn)recBtn.onclick=e=>{e.stopPropagation();audio.unlock();recoverVehicle()};
+if(lvBtn)lvBtn.onclick=e=>{e.stopPropagation();audio.unlock();openLevelMenu()};
+if(replayBtn)replayBtn.onclick=e=>{e.stopPropagation();audio.unlock();startLevel(currentLevel.id)};
+if(allLvBtn)allLvBtn.onclick=e=>{e.stopPropagation();audio.unlock();openLevelMenu()};
+goBtn.onclick=()=>{
+  audio.unlock();
+  if(levelComplete){
+    const nextId=currentLevel.id<LEVELS.length?currentLevel.id+1:1;
+    startLevel(nextId);
+  }else if(wrecked||timeUp){
+    startLevel(currentLevel.id);
+  }else{
+    startLevel(currentLevel.id);
+  }
+};
 const wh=$('wheel');
 // Left half steers, right half drives; every finger is tracked by its own id.
 const fingers=new Map(),stage=$('stage');
@@ -718,11 +949,11 @@ const angle=t=>{const r=$('wheel').getBoundingClientRect();return Math.atan2(t.c
 const down=(id,t)=>{audio.unlock();const x=sx(t),left=x<width()/2;fingers.set(id,{left,x,turn:vs.st*180,ang:left?angle(t):0});update()};
 const move=(id,t)=>{const f=fingers.get(id);if(!f)return;f.x=sx(t);if(f.left){const n=angle(t),d=((n-f.ang+540)%360)-180;f.ang=n;f.turn=clamp(f.turn+d,-180,180)}update()};
 const up=id=>{if(fingers.delete(id))update()};
-const each=fn=>e=>{if(e.target.closest('#over')||e.target.closest('#snd'))return;e.preventDefault();for(const t of e.changedTouches)fn(t.identifier,t)};
+const each=fn=>e=>{if(e.target.closest('#over')||e.target.closest('.hBtn'))return;e.preventDefault();for(const t of e.changedTouches)fn(t.identifier,t)};
 stage.addEventListener('touchstart',each(down),{passive:false});
 stage.addEventListener('touchmove',each(move),{passive:false});
 for(const n of['touchend','touchcancel'])stage.addEventListener(n,each(up),{passive:false});
-stage.addEventListener('mousedown',e=>{if(!e.target.closest('#over')&&!e.target.closest('#snd'))down('m',e)});
+stage.addEventListener('mousedown',e=>{if(!e.target.closest('#over')&&!e.target.closest('.hBtn'))down('m',e)});
 addEventListener('mousemove',e=>move('m',e));addEventListener('mouseup',()=>up('m'));
 addEventListener('blur',()=>{fingers.clear();update()});
 stage.oncontextmenu=e=>e.preventDefault();
@@ -735,7 +966,7 @@ const key=on=>e=>{
   if(k==='ArrowLeft'||k==='a'||k==='A')L=on;
   if(k==='ArrowRight'||k==='d'||k==='D')R=on;
   if(on&&(k==='h'||k==='H'))audio.playHorn();
-  if(on&&(k==='r'||k==='R')&&run)reset();
+  if(on&&(k==='r'||k==='R')&&run)recoverVehicle();
 };onkeydown=key(1);onkeyup=key(0);
 
 // Pre-allocated temp vector for zero GC in loop
@@ -765,36 +996,128 @@ function loop(now=performance.now()){
  const tSecNow=now*0.001;
  const steerTarget=run?(drag!==null?drag:R-L):0;
  msg-=dt;
- if(run){
+ if(run&&!wrecked&&!levelComplete&&!timeUp){
+   levelTimeLeft=Math.max(0,levelTimeLeft-dt);
+   if(levelTimeLeft<=0){
+     timeUp=true;vs.v=0;vs.vx=0;vs.vz=0;
+     if(lvlGridEl)lvlGridEl.style.display='none';
+     overTitle.textContent='TIME UP';
+     overMsg.textContent=`Stage ${currentLevel.id} (${currentLevel.name}) · Reached ${cpIndex}/${currentLevel.checkpoints.length} checkpoints.`;
+     goBtn.textContent=`Retry Level ${currentLevel.id}`;
+     if(replayBtn)replayBtn.style.display='none';
+     if(allLvBtn)allLvBtn.style.display='inline-block';
+     overEl.style.display='flex';
+   }
    stepVehiclePhysics(vs,{gas,brk,steerTarget},physQuery,dt);
    if(vs.landingImpact>0.05){camShake=Math.max(camShake,vs.landingImpact*0.32);if(vs.landingImpact>0.18)audio.playLanding(vs.landingImpact);}
-   if(vs.collisionImpact>0.5){
-     camShake=Math.max(camShake,Math.min(0.54,vs.collisionImpact*0.058));
+   if(vs.collisionImpact>1.2){
+     camShake=Math.max(camShake,Math.min(0.62,vs.collisionImpact*0.068));
      impactFlash=Math.max(impactFlash,clamp(vs.collisionImpact*0.095,0.16,0.92));
+     hitVigAmt=Math.max(hitVigAmt,clamp(vs.collisionImpact*0.08,0.28,0.95));
      audio.playCrash(clamp(vs.collisionImpact*0.14,0.28,1.4));
-     for(let i=0;i<8;i++){
-       fxParticles.spawn(vs.collisionX+rnd(-.3,.3),vs.y+0.8+rnd(-.2,.4),vs.collisionZ+rnd(-.3,.3),rnd(-4.5,4.5),rnd(1.8,5.8),rnd(-4.5,4.5),1.0,0.74,0.28,rnd(.22,.45),0.45,0.2,10.5,1.2,0.92);
+     for(let i=0;i<10;i++){
+       fxParticles.spawn(vs.collisionX+rnd(-.3,.3),vs.y+0.8+rnd(-.2,.4),vs.collisionZ+rnd(-.3,.3),rnd(-5.2,5.2),rnd(1.8,6.2),rnd(-5.2,5.2),1.0,0.74,0.28,rnd(.22,.48),0.45,0.2,10.5,1.2,0.92);
      }
    }
-   // Permanently transform every crashed/broken obstacle & spawn pooled physical debris!
+   // Trigger physics-driven animated collapse (NO instant teleporting!) + pooled splinters/chips!
    if(vs.hitEvents&&vs.hitEvents.length){
      for(let i=0;i<vs.hitEvents.length;i++){
        const ev=vs.hitEvents[i];
        if(damagedObjects.indexOf(ev.obstacle)===-1)damagedObjects.push(ev.obstacle);
-       applyObstacleVisual(ev.obstacle,ev.dirX,ev.dirZ);
+       startObstacleCollapse(ev.obstacle,ev.dirX,ev.dirZ,ev.impact,ev.broken);
        spawnDebris(ev.hitX,vs.y+0.7,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,ev.debrisCount,ev.impact);
-       for(let k=0;k<6;k++){
-         fxParticles.spawn(ev.hitX+rnd(-.4,.4),vs.y+0.7+rnd(-.2,.5),ev.hitZ+rnd(-.4,.4),ev.dirX*rnd(1.2,4.5)+rnd(-2.2,2.2),rnd(1.2,4.0),ev.dirZ*rnd(1.2,4.5)+rnd(-2.2,2.2),ev.debrisColor[0],ev.debrisColor[1],ev.debrisColor[2],rnd(.45,.95),0.72,1.6,7.5,1.4,0.78);
-       }
+       spawnGroundDust(ev.hitX,vs.y+0.7,ev.hitZ,ev.debrisColor,ev.broken?10:6,ev.obstacle.type==='hut'?4.2:2.2);
      }
    }
-   for(const p of places){
-     if(!p.found&&Math.hypot(p.x-vs.x,p.z-vs.z)<12){
-       p.found=true;msg=3;$('dist').textContent='Found: '+p.n;
-       audio.playFlagChime();
-       for(let i=0;i<22;i++)fxParticles.spawn(p.x+4,hAt(p.x,p.z)+7,p.z,rnd(-5.5,5.5),rnd(2.2,7.2),rnd(-5.5,5.5),1.0,0.85,0.28,rnd(.55,1.05),0.75,1.2,4.0,1.4,0.92);
+   // Maximum vehicle damage reached -> dramatic wreck & auto-restart countdown!
+   if(vs.carDamage>=0.999&&!wrecked){
+     wrecked=true;wreckTimer=3.0;vs.v=0;vs.vx=0;vs.vz=0;
+     camShake=0.72;hitVigAmt=1.0;
+     audio.playCrash(1.65);
+     for(let i=0;i<22;i++){
+       fxParticles.spawn(vs.x+rnd(-.9,.9),vs.y+1.1+rnd(-.2,.5),vs.z+rnd(-.9,.9),rnd(-4.2,4.2),rnd(2.2,6.8),rnd(-4.2,4.2),i%3===0?1.0:0.18,i%3===0?0.45:0.16,0.12,rnd(.55,1.25),0.88,1.8,i%3===0?6.5:-1.5,1.5,0.92);
+     }
+     if(lvlGridEl)lvlGridEl.style.display='none';
+     overTitle.textContent='VEHICLE WRECKED';
+     overMsg.textContent=`Stage ${currentLevel.id} damage maxed out. Restarting in 3...`;
+     goBtn.textContent='Restart Now';
+     if(replayBtn)replayBtn.style.display='none';
+     if(allLvBtn)allLvBtn.style.display='inline-block';
+     overEl.style.display='flex';
+   }
+   // Active level checkpoint progression
+   const activeCp=currentLevel.checkpoints[cpIndex];
+   if(activeCp&&Math.hypot(activeCp.x-vs.x,activeCp.z-vs.z)<12.5){
+     audio.playFlagChime();
+     for(let i=0;i<20;i++)fxParticles.spawn(activeCp.x,gnd(activeCp.x,activeCp.z)+4.5,activeCp.z,rnd(-5.2,5.2),rnd(2.2,6.8),rnd(-5.2,5.2),1.0,0.85,0.28,rnd(.5,1.0),0.72,1.2,4.0,1.4,0.92);
+     cpIndex++;
+     updateBeacon();
+     if(cpIndex>=currentLevel.checkpoints.length){
+       levelComplete=true;
+       const timeUsed=Math.max(1,currentLevel.timeLimit-levelTimeLeft);
+       const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
+       levelProgress=saveLevelProgress(currentLevel.id,stars,timeUsed);
+       renderLevelGrid();
+       if(lvlGridEl)lvlGridEl.style.display='none';
+       overTitle.textContent=currentLevel.id===LEVELS.length?'CHAMPIONSHIP COMPLETE!':`LEVEL ${currentLevel.id} COMPLETE!`;
+       overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · Time ${formatTime(timeUsed)} · Integrity ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}%`;
+       goBtn.textContent=currentLevel.id<LEVELS.length?`Next: Level ${currentLevel.id+1}`:'Play Level 1 Again';
+       if(replayBtn)replayBtn.style.display='inline-block';
+       if(allLvBtn)allLvBtn.style.display='inline-block';
+       overEl.style.display='flex';
+     }else{
+       msg=2.2;$('dist').textContent=`Checkpoint! Next: ${currentLevel.checkpoints[cpIndex].label}`;
+     }
+     drawMap(true,now);
+   }
+ }else if(wrecked){
+   wreckTimer-=dt;
+   overMsg.textContent=`Stage ${currentLevel.id} damage maxed out. Restarting in ${Math.max(1,Math.ceil(wreckTimer))}...`;
+   if(wreckTimer<=0){
+     reset();
+     L=R=0;fingers.clear();update();
+     overEl.style.display='none';
+     if(replayBtn)replayBtn.style.display='none';
+     if(allLvBtn)allLvBtn.style.display='none';
+   }
+ }
+ // Gentle pulsing animation on the glowing 3D checkpoint beacon
+ if(cpBeaconGroup.visible){
+   const pulse=1+Math.sin(tSecNow*4.2)*0.12;
+   cpRing.scale.set(pulse,pulse,1);
+   cpOuterRing.scale.set(1+Math.cos(tSecNow*3.1)*0.18,1+Math.cos(tSecNow*3.1)*0.18,1);
+   cpPillarMat.opacity=0.22+Math.sin(tSecNow*3.8)*0.08;
+ }
+ // Animate active single-object collapses (posts, trees, rocks, terraces) with real gravity & bounce
+ for(let i=activeCollapses.length-1;i>=0;i--){
+   const o=activeCollapses[i];
+   if(o.cBody&&!o.cBody.settled){
+     stepCollapseBody(o.cBody,dt);
+     applyCollapsePose(o);
+     if(o.cBody.justHitGround){
+       const dustCol=o.type==='rock'?[0.48,0.45,0.42]:o.type==='terrace'?[0.52,0.44,0.30]:[0.38,0.32,0.22];
+       spawnGroundDust(o.x+o.cBody.nx*2.2,hAt(o.x,o.z)+0.25,o.z+o.cBody.nz*2.2,dustCol,o.type==='pine'||o.type==='broadleaf'?12:7,o.type==='pine'?3.6:1.8);
+       audio.playLanding(o.type==='pine'||o.type==='broadleaf'?0.75:0.42);
      }
    }
+   let capActive=false;
+   if(o.cap&&o.capV&&o.capV.active){
+     capActive=true;
+     o.capV.vy-=18.0*dt;
+     o.cap.position.x+=o.capV.vx*dt;o.cap.position.y+=o.capV.vy*dt;o.cap.position.z+=o.capV.vz*dt;
+     const gy=hAt(o.cap.position.x,o.cap.position.z)+0.09;
+     if(o.cap.position.y<gy){o.cap.position.y=gy;o.capV.vy=-o.capV.vy*0.24;o.capV.vx*=0.58;o.capV.vz*=0.58;o.capV.rx*=0.5;o.capV.ry*=0.5;if(Math.hypot(o.capV.vx,o.capV.vz)<0.22&&Math.abs(o.capV.vy)<0.5)o.capV.active=false}
+     o.cap.rotation.x+=o.capV.rx*dt;o.cap.rotation.y+=o.capV.ry*dt;
+   }
+   if((!o.cBody||o.cBody.settled)&&!capActive)activeCollapses.splice(i,1);
+ }
+ // Animate multi-part destructible timber cottages & stone temple piece-by-piece!
+ for(let i=0;i<destructibleStructures.length;i++){
+   destructibleStructures[i].step(dt,(tx,ty,tz,role)=>{
+     const rgb=role==='chimney'||role==='tier'?[0.52,0.48,0.44]:role==='roof'?[0.52,0.28,0.22]:[0.58,0.42,0.28];
+     spawnGroundDust(tx,ty,tz,rgb,role==='roof'?10:4,role==='roof'?3.2:1.6);
+     if(role==='roof'||role==='tier')audio.playLanding(0.62);
+   });
  }
  // Step pooled physical debris chunks (gravity, ground bounce, settle)
  for(let i=0;i<debrisPool.length;i++){
@@ -810,16 +1133,50 @@ function loop(now=performance.now()){
  wh.style.transform='rotate('+(drag!==null?drag:vs.st)*180+'deg)';
  const fx=Math.sin(vs.a),fz=-Math.cos(vs.a),rx=-fz,rz=fx;
 
- // Sync realistic composite 4x4 jeep, permanent crash dent/crumple, axles & lights
- const dmg=vs.carDamage||0,dSide=vs.damageSide||0;
+ // Sync realistic composite 4x4 jeep, articulated damage panels, windshield cracks & smoke/fire!
+ const dv=computeDamageVisualState(vs.carDamage||0,vs.damageSide||0,tSecNow);
+ updateDamageHud(dv.dmg);
+ if(hitVigEl){
+   hitVigAmt*=Math.exp(-dt*3.2);
+   const baseVig=dv.dmg>0.72?(dv.dmg-0.72)*0.75*(0.7+0.3*Math.sin(tSecNow*6.5)):0;
+   hitVigEl.style.opacity=Math.min(0.95,Math.max(hitVigAmt,baseVig)).toFixed(3);
+ }
  car.root.position.set(vs.x,vs.y,vs.z);
  car.root.rotation.set(0,-vs.a,0);
- car.body.position.y=car.bodyRestY+vs.sus-dmg*0.09;
- car.body.rotation.set(vs.pitch-dmg*0.045,0,vs.roll+dSide*dmg*0.085);
- car.body.scale.set(1+dmg*0.02,1-dmg*0.035,1-dmg*0.065);
+ car.body.position.y=car.bodyRestY+vs.sus-dv.chassisDropY;
+ car.body.rotation.set(vs.pitch-dv.dmg*0.055,0,vs.roll+dv.side*dv.dmg*0.11);
+ car.body.scale.set(1+dv.dmg*0.025,1-dv.dmg*0.045,dv.chassisSquashZ);
+ car.hoodPivot.rotation.set(-dv.hoodPop,dv.hoodTwist*0.5,dv.hoodTwist);
+ car.frontBumperPivot.position.set(dv.side*dv.dmg*0.08,0.66-dv.bumperDrop,-1.78+dv.bumperShiftZ);
+ car.frontBumperPivot.rotation.set(dv.dmg*0.12,dv.bumperTilt*0.6,dv.bumperTilt);
+ car.cargoGroup.position.set(dv.side*dv.dmg*0.14,-dv.dmg*0.04,dv.dmg*0.10);
+ car.cargoGroup.rotation.set(dv.dmg*0.08,dv.side*dv.dmg*0.16,dv.cargoTilt);
+ car.spareGroup.rotation.set(dv.dmg*0.14,dv.side*dv.dmg*0.12,dv.side*dv.dmg*0.18);
+ car.setCrackStage(dv.crackStage);
+ car.headlightLMat.emissiveIntensity=dv.headLightL;
+ car.headlightRMat.emissiveIntensity=dv.headLightR;
+ car.headlightMat.emissiveIntensity=dv.isWrecked?0.0:Math.max(0.25,1.65-dv.dmg*1.1);
+ if(dv.dmg>0.25){
+   const sc=1-dv.dmg*0.32;
+   car.paintMat.color.setHex(car.baseColorHex).multiplyScalar(sc);
+ }
+ // Progressive engine hood smoke & critical orange sparks/fire!
+ if(dv.smokeRate>0){
+   smokeAccum+=dt*(3.5+dv.smokeRate*14.0);
+   while(smokeAccum>=1){
+     smokeAccum-=1;
+     const hx=vs.x+fx*1.15+rnd(-.25,.25),hz=vs.z+fz*1.15+rnd(-.25,.25),hy=vs.y+1.45;
+     const dark=dv.dmg>0.65?0.18:0.52;
+     fxParticles.spawn(hx,hy,hz,rnd(-0.8,0.8)-vs.vx*0.15,rnd(1.5,3.2),rnd(-0.8,0.8)-vs.vz*0.15,dark,dark*0.95,dark*0.92,rnd(0.45,0.95),0.55+dv.smokeRate*0.28,1.5,-1.2,1.6,0.95);
+     if(dv.fireRate>0&&Math.random()<dv.fireRate*0.75){
+       fxParticles.spawn(hx,hy+0.1,hz,rnd(-1.2,1.2),rnd(1.8,4.0),rnd(-1.2,1.2),1.0,rnd(0.32,0.68),0.10,rnd(0.22,0.48),0.88,0.35,2.5,1.1,0.85);
+     }
+   }
+ }
  for(const key of['FL','FR','RL','RR']){
    const w=car.wheels[key];
    w.mount.position.y=w.baseY+vs.wheelY[key];
+   w.mount.rotation.z=(key==='FL'||key==='RL'?-1:1)*dv.wheelCamber*(key==='FL'||key==='FR'?1:0.55);
    w.spinGroup.rotation.x=-vs.wheelSpin;
    if(key==='FL'||key==='FR')w.steerPivot.rotation.y=-vs.st*0.55;
  }
@@ -832,8 +1189,8 @@ function loop(now=performance.now()){
  }
  car.antennaPivot.rotation.x=-vs.antZ;
  car.antennaPivot.rotation.z=-vs.antX;
- car.brakeLightMat.emissiveIntensity=vs.braking?2.6:0.45;
- car.reverseLightMat.emissiveIntensity=vs.reversing?2.2:0.0;
+ car.brakeLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.braking?2.6:0.45;
+ car.reverseLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.reversing?2.2:0.0;
 
  // Dynamic ground contact AO shadow softens and expands when airborne
  const groundUnder=gnd(vs.x,vs.z);
@@ -1046,8 +1403,8 @@ function loop(now=performance.now()){
    flakes.position.set(vs.x,vs.y-4,vs.z);
    const q=flakeGeo.attributes.position;for(let i=0;i<q.count;i++){const h=q.getY(i)-dt*2;q.setY(i,h<0?16:h)}q.needsUpdate=true;
  }
- const n=places.filter(p=>p.found).length;if(msg<0)$('dist').textContent=n==places.length?'Full map explored!':'Explore the map';
- $('pos').textContent=n+'/'+places.length+' flags';$('spd').textContent=Math.round(Math.abs(vs.v)*3.6)+' km/h';
+ updateHudLevelText();
+ $('spd').textContent=Math.round(Math.abs(vs.v)*3.6)+' km/h';
  impactFlash*=Math.exp(-dt*4.5);
  const turnRate=(vs.a-prevYaw)/Math.max(dt,0.008);prevYaw=vs.a;
  const blurParams=computeMotionBlurParams({speed:vs.v,turnRate:run?turnRate:0,slip:vs.slip,impact:vs.landingImpact+Math.min(1,vs.collisionImpact*0.14)});

@@ -278,3 +278,64 @@ test('surface bump suspension excitation scales with vehicle speed', () => {
     `expected faster speed over bumps to drive harder suspension motion: fast=${maxFastSus.toFixed(2)}, slow=${maxSlowSus.toFixed(2)}`
   );
 });
+
+test('full speed over a smooth hill crest launches vehicle into genuine airtime arc', () => {
+  // Smooth uphill ramp peaking at z = -12, then sloping smoothly down
+  const crestH = (x, z) => (z > -12 ? Math.max(0, (10 - z) * 0.22) : Math.max(0, 4.84 - (-12 - z) * 0.24));
+  const q = flatQuery({ groundAt: crestH, onRoadAt: () => true });
+  const s = createVehicleState(0, 4, crestH(0, 4), 0);
+  s.vx = 0;
+  s.vz = -24;
+  s.v = 24;
+  let maxAirTime = 0;
+  let peakHeightAboveGround = 0;
+  for (let i = 0; i < 120; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 60);
+    if (s.airTime > maxAirTime) maxAirTime = s.airTime;
+    const clearance = s.y - crestH(s.x, s.z);
+    if (clearance > peakHeightAboveGround) peakHeightAboveGround = clearance;
+  }
+  assert.ok(maxAirTime >= 0.45, `expected genuine rally jump hangtime >= 0.45s at full speed, got ${maxAirTime.toFixed(2)}s`);
+  assert.ok(peakHeightAboveGround >= 0.6, `expected clear air gap above crest >= 0.6m, got ${peakHeightAboveGround.toFixed(2)}m`);
+});
+
+test('4x4 low-range climbs full steep 29-degree dirt mountains without getting stuck', () => {
+  // Continuous 29-deg mountain slope (rise/run = 0.55, sin ≈ 0.48)
+  const mountainQ = flatQuery({ groundAt: (x, z) => Math.max(0, -z * 0.55), onRoadAt: () => false });
+  const s = createVehicleState(0, 0, 0, 0);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, mountainQ, 120, 0.03);
+  assert.ok(s.v > 4.0, `expected 4x4 low-range to keep pulling up 29-deg mountain, got v=${s.v.toFixed(2)}`);
+  assert.ok(s.z < -15, `expected strong uphill progress on 29-deg mountain, got z=${s.z.toFixed(2)}`);
+});
+
+test('4x4 crawls cleanly out of a deep submerged river pit instead of trapping the jeep', () => {
+  // Deep bowl dropping 1.05m underwater at z=0 and rising steeply up a 21-deg bank for z < -3
+  const pitQ = flatQuery({
+    groundAt: (x, z) => (z > -3 ? 0 : Math.min(8, (-3 - z) * 0.38)),
+    waterDepthAt: (x, z) => (z > -5 ? 1.05 : Math.max(0, 1.05 - (-5 - z) * 0.38)),
+    onRoadAt: () => false,
+  });
+  const s = createVehicleState(0, 0, 0, 0);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, pitQ, 140, 0.03);
+  assert.ok(s.z < -14, `expected jeep to climb cleanly out of deep river pit, got z=${s.z.toFixed(2)}`);
+  assert.ok(s.y > 3.5, `expected jeep well up onto dry bank, got y=${s.y.toFixed(2)}`);
+});
+
+test('minimum airtime criteria keeps jeep planted on normal rolling hills and bumps', () => {
+  // Gentle rolling off-road bumps (amplitude 0.35m) at moderate 45 km/h (12.5 m/s)
+  const rollingH = (x, z) => Math.sin(z * 0.22) * 0.35 + Math.cos(z * 0.55) * 0.12;
+  const q = flatQuery({ groundAt: rollingH, onRoadAt: () => false });
+  const s = createVehicleState(0, 0, rollingH(0, 0), 0);
+  s.vz = -12.5;
+  s.v = 12.5;
+  let airborneFrames = 0;
+  for (let i = 0; i < 180; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 60);
+    if (s.airborne) airborneFrames++;
+  }
+  assert.equal(
+    airborneFrames,
+    0,
+    `expected jeep to stay firmly planted over rolling bumps below minimum airtime threshold, got ${airborneFrames} air frames`
+  );
+});

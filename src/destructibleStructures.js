@@ -1,0 +1,564 @@
+/**
+ * Multi-part destructible timber-and-stone alpine cottages and pagoda temple builders.
+ * Every wall plank, corner pillar, porch post, window, door, gable, roof panel,
+ * ridge beam, and chimney stone is an independent Three.js mesh that cracks, creaks,
+ * breaks away, and falls with gravity + bounce in structural order upon impact.
+ *
+ * Shares cached materials & geometries for low RAM & fast draw calls on Android.
+ */
+import * as THREE from 'three';
+import { createHousePieceState, stepHousePiece } from './collapsePhysics.js';
+
+function makeBox(parent, w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0, castSh = true, ensureUV2 = null) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  if (ensureUV2) ensureUV2(geo);
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.rotation.set(rx, ry, rz);
+  m.castShadow = castSh;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
+function makeGableGeo(width, height, depth) {
+  const hw = width * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, 0);
+  shape.lineTo(hw, 0);
+  shape.lineTo(0, height);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+  geo.translate(0, 0, -depth * 0.5);
+  return geo;
+}
+
+/**
+ * Creates a reusable piece descriptor storing its original rest transform & ground clearance.
+ */
+function trackPiece(list, mesh, role, restFloorOffset = 0.14) {
+  list.push({
+    mesh,
+    role,
+    restPos: { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z },
+    restRot: { x: mesh.rotation.x, y: mesh.rotation.y, z: mesh.rotation.z },
+    curPos: { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z },
+    curRot: { x: mesh.rotation.x, y: mesh.rotation.y, z: mesh.rotation.z },
+    floorY: restFloorOffset,
+    phys: null,
+    active: false,
+    damaged: false,
+  });
+}
+
+/**
+ * Builds a multi-part destructible Kashmir timber-and-stone chalet cottage.
+ * Returns `{ group, record, triggerImpact, step, reset }`.
+ */
+export function buildDestructibleHut(
+  scene,
+  x,
+  z,
+  y,
+  rotY,
+  { woodMat, rockMat, roofMat, winLitMat, darkTimberMat, winFrameMat, ensureUV2, castSh = true }
+) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  group.rotation.y = rotY;
+
+  const cedarMat = woodMat(0x8c5e3b);
+  const cedarDark = woodMat(0x6e472c);
+  const stoneMat = rockMat(0x6c665f);
+  const chimneyStone = rockMat(0x5e5853);
+  const capStone = rockMat(0x4a4541);
+  const hearthMat = new THREE.MeshStandardMaterial({
+    color: 0x3b261b,
+    emissive: 0x8a3a10,
+    emissiveIntensity: 0.45,
+    roughness: 0.92,
+  });
+  const pieces = [];
+
+  // --- DRY-STONE PLINTH FOUNDATION (stays low as rugged rubble base) ---
+  makeBox(group, 6.8, 0.95, 0.55, stoneMat, 0, 0.42, 2.68, 0, 0, 0, castSh, ensureUV2);
+  makeBox(group, 6.8, 0.95, 0.55, stoneMat, 0, 0.42, -2.68, 0, 0, 0, castSh, ensureUV2);
+  makeBox(group, 0.55, 0.95, 4.9, stoneMat, -3.12, 0.42, 0, 0, 0, 0, castSh, ensureUV2);
+  makeBox(group, 0.55, 0.95, 4.9, stoneMat, 3.12, 0.42, 0, 0, 0, 0, castSh, ensureUV2);
+  // Hollow cabin interior floor + dim warm hearth ember glow visible once walls burst open!
+  makeBox(group, 5.75, 0.22, 4.85, darkTimberMat, 0, 0.88, 0, 0, 0, 0, false, ensureUV2);
+  makeBox(group, 1.2, 0.28, 1.0, hearthMat, -0.8, 1.08, -1.2, 0, 0, 0, false);
+
+  // --- 4 SEPARATE CORNER TIMBER PILLARS ---
+  for (const sx of [-2.96, 2.96]) {
+    for (const sz of [-2.46, 2.46]) {
+      const p = makeBox(group, 0.30, 3.15, 0.30, darkTimberMat, sx, 2.52, sz, 0, 0, 0, castSh, ensureUV2);
+      trackPiece(pieces, p, 'pillar', 0.22);
+    }
+  }
+
+  // --- LEFT & RIGHT WALLS: 3 SEPARATE HORIZONTAL TIMBER PLANKS PER SIDE ---
+  for (const sx of [-2.96, 2.96]) {
+    for (let t = 0; t < 3; t++) {
+      const py = 1.46 + t * 0.98;
+      // Split each tier into 2 planks (front half & back half) so crashes punch holes cleanly!
+      for (const sz of [-1.22, 1.22]) {
+        const plank = makeBox(
+          group,
+          0.22,
+          0.98,
+          2.44,
+          t % 2 === 0 ? cedarMat : cedarDark,
+          sx,
+          py,
+          sz,
+          0,
+          0,
+          0,
+          castSh,
+          ensureUV2
+        );
+        trackPiece(pieces, plank, 'plank', 0.14);
+      }
+    }
+  }
+
+  // --- FRONT & BACK WALLS: SEPARATE PLANK SEGMENTS + WINDOWS + ENTRY DOOR ---
+  for (const dir of [1, -1]) {
+    const wz = dir * 2.46;
+    // Lower sill plank row (left, center/back, right)
+    for (const sx of [-1.76, 1.76]) {
+      const lowP = makeBox(group, 2.48, 1.04, 0.22, cedarMat, sx, 1.46, wz, 0, 0, 0, castSh, ensureUV2);
+      trackPiece(pieces, lowP, 'plank', 0.14);
+    }
+    // Upper lintel plank row
+    for (const sx of [-1.76, 1.76]) {
+      const topP = makeBox(group, 2.48, 0.86, 0.22, cedarDark, sx, 3.60, wz, 0, 0, 0, castSh, ensureUV2);
+      trackPiece(pieces, topP, 'plank', 0.14);
+    }
+    // Center wall section: front has wooden door + top transom; back has split planks
+    if (dir === 1) {
+      const door = makeBox(group, 1.12, 1.98, 0.14, darkTimberMat, 0, 1.98, wz + 0.08, 0, 0, 0, castSh);
+      trackPiece(pieces, door, 'door', 0.16);
+      const lintel = makeBox(group, 1.66, 0.96, 0.22, cedarMat, 0, 3.48, wz, 0, 0, 0, castSh);
+      trackPiece(pieces, lintel, 'plank', 0.14);
+    } else {
+      for (let t = 0; t < 3; t++) {
+        const bp = makeBox(group, 1.64, 0.90, 0.22, t % 2 === 0 ? cedarDark : cedarMat, 0, 1.46 + t * 0.98, wz, 0, 0, 0, castSh);
+        trackPiece(pieces, bp, 'plank', 0.14);
+      }
+    }
+    // Twin casement windows built as separate destructible units + enclosed side/center plank jambs
+    for (const sx of [-1.68, 1.68]) {
+      const wg = new THREE.Group();
+      wg.position.set(sx, 2.58, wz + dir * 0.07);
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.94, 0.04), winLitMat);
+      wg.add(pane);
+      makeBox(wg, 1.14, 0.10, 0.12, winFrameMat, 0, 0.50, 0, 0, 0, 0, false);
+      makeBox(wg, 1.14, 0.10, 0.12, winFrameMat, 0, -0.50, 0, 0, 0, 0, false);
+      makeBox(wg, 0.10, 0.94, 0.12, winFrameMat, -0.51, 0, 0, 0, 0, 0, false);
+      makeBox(wg, 0.10, 0.94, 0.12, winFrameMat, 0.51, 0, 0, 0, 0, 0, false);
+      makeBox(wg, 0.09, 0.94, 0.04, winFrameMat, 0, 0, dir * 0.06, 0, 0, 0, false);
+      makeBox(wg, 0.94, 0.09, 0.04, winFrameMat, 0, 0, dir * 0.08, 0, 0, 0, false);
+      group.add(wg);
+      trackPiece(pieces, wg, 'window', 0.25);
+      // Outer plank jamb between window edge (±2.25) and corner pillar (±2.96)
+      const sign = Math.sign(sx);
+      trackPiece(pieces, makeBox(group, 0.66, 1.28, 0.22, cedarMat, sign * 2.58, 2.58, wz, 0, 0, 0, castSh), 'plank', 0.14);
+      // Inner plank jamb between window edge (±1.11) and door/center (±0.56)
+      trackPiece(pieces, makeBox(group, 0.58, 1.28, 0.22, cedarDark, sign * 0.85, 2.58, wz, 0, 0, 0, castSh), 'plank', 0.14);
+    }
+  }
+
+  // --- HORIZONTAL UPPER BELT BEAMS (separate front/back/left/right) ---
+  trackPiece(pieces, makeBox(group, 6.26, 0.22, 0.30, darkTimberMat, 0, 4.02, 2.48, 0, 0, 0, castSh), 'beam', 0.14);
+  trackPiece(pieces, makeBox(group, 6.26, 0.22, 0.30, darkTimberMat, 0, 4.02, -2.48, 0, 0, 0, castSh), 'beam', 0.14);
+  trackPiece(pieces, makeBox(group, 0.30, 0.22, 5.18, darkTimberMat, -2.98, 4.02, 0, 0, 0, 0, castSh), 'beam', 0.14);
+  trackPiece(pieces, makeBox(group, 0.30, 0.22, 5.18, darkTimberMat, 2.98, 4.02, 0, 0, 0, 0, castSh), 'beam', 0.14);
+
+  // --- FRONT WOODEN PORCH DECK & SEPARATE PORCH POSTS ---
+  makeBox(group, 6.1, 0.24, 1.55, cedarDark, 0, 0.96, 3.24, 0, 0, 0, castSh, ensureUV2);
+  for (const sx of [-2.58, 2.58]) {
+    trackPiece(pieces, makeBox(group, 0.22, 2.86, 0.22, darkTimberMat, sx, 2.50, 3.84, 0, 0, 0, castSh), 'porchPost', 0.18);
+  }
+  trackPiece(pieces, makeBox(group, 5.85, 0.20, 0.28, darkTimberMat, 0, 3.92, 3.84, 0, 0, 0, castSh), 'beam', 0.14);
+
+  // --- FRONT & BACK GABLE TRIANGLES (real extruded wood walls under the roof ridge!) ---
+  const gableGeo = makeGableGeo(5.15, 2.02, 0.22);
+  for (const sx of [-2.96, 2.96]) {
+    const gable = new THREE.Mesh(gableGeo, cedarDark);
+    gable.position.set(sx, 4.08, 0);
+    gable.rotation.y = Math.PI / 2;
+    gable.castShadow = castSh;
+    gable.receiveShadow = true;
+    group.add(gable);
+    trackPiece(pieces, gable, 'gable', 0.25);
+  }
+
+  // --- SPLIT OVERHANGING SHINGLED ROOF PANELS (4 independent slabs) + RIDGE BEAM ---
+  const rMat = roofMat(0x7c2f24);
+  for (const side of [-1, 1]) {
+    for (const halfX of [-1.84, 1.84]) {
+      const slab = makeBox(
+        group,
+        3.68,
+        0.22,
+        4.48,
+        rMat,
+        halfX,
+        4.92,
+        side * 1.66,
+        side * 0.56,
+        0,
+        0,
+        castSh,
+        ensureUV2
+      );
+      trackPiece(pieces, slab, 'roof', 0.18);
+    }
+  }
+  trackPiece(pieces, makeBox(group, 7.55, 0.28, 0.34, darkTimberMat, 0, 6.06, 0, 0, 0, 0, castSh), 'beam', 0.18);
+
+  // --- STACKED MULTI-BLOCK STONE CHIMNEY (tumbles block-by-block!) ---
+  for (let i = 0; i < 3; i++) {
+    trackPiece(pieces, makeBox(group, 0.84, 0.72, 0.84, chimneyStone, 2.02, 4.65 + i * 0.74, -0.92, 0, 0, 0, castSh), 'chimney', 0.36);
+  }
+  trackPiece(pieces, makeBox(group, 1.06, 0.20, 1.06, capStone, 2.02, 6.62, -0.92, 0, 0, 0, castSh), 'chimney', 0.14);
+
+  scene.add(group);
+
+  // Reusable local vector math for converting world impact direction into cottage local space
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+
+  const record = {
+    x,
+    z,
+    r: 3.6,
+    type: 'hut',
+    hp: 1,
+    broken: false,
+    py: y,
+    origRotY: rotY,
+    pieces,
+    hasActiveAnim: false,
+  };
+
+  function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
+    // Rotate world direction into cottage local space
+    const lx = dirX * cosR - dirZ * sinR;
+    const lz = dirX * sinR + dirZ * cosR;
+    // Struck wall side approximate local coordinate
+    const hitLocalX = -lx * 2.8;
+    const hitLocalZ = -lz * 2.4;
+
+    record.hasActiveAnim = true;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.damaged && !fullCollapse) continue;
+      const dist = Math.hypot(p.curPos.x - hitLocalX, p.curPos.z - hitLocalZ);
+      // Partial bump only detaches nearby wall planks/windows/porch posts; full collapse drops everything!
+      if (!fullCollapse && dist > 3.1 && p.role !== 'chimney') continue;
+      if (!fullCollapse && p.role === 'roof') continue;
+      if (p.damaged && p.phys && p.phys.released) continue;
+
+      const seed = Math.abs(Math.sin((i + 1) * 12.9898 + x * 0.37 + z * 0.19)) % 1;
+      p.phys = createHousePieceState({
+        role: p.role,
+        impactSpeed,
+        dirX: lx,
+        dirZ: lz,
+        localDist: dist,
+        rand: seed,
+        fullCollapse,
+      });
+      p.active = true;
+      p.damaged = true;
+    }
+  }
+
+  function step(dt, onGroundThud) {
+    if (!record.hasActiveAnim) return;
+    let anyActive = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (!p.active || !p.phys) continue;
+      stepHousePiece(p.phys, p.curPos, p.curRot, p.floorY, dt);
+      p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
+      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
+      if (p.phys.justHitGround && onGroundThud) {
+        const wx = x + p.curPos.x * cosR + p.curPos.z * sinR;
+        const wz = z - p.curPos.x * sinR + p.curPos.z * cosR;
+        onGroundThud(wx, y + p.floorY + 0.25, wz, p.role);
+      }
+      if (p.phys.settled) p.active = false;
+      else anyActive = true;
+    }
+    record.hasActiveAnim = anyActive;
+  }
+
+  function reset() {
+    record.hp = 1;
+    record.broken = false;
+    record.hasActiveAnim = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      p.active = false;
+      p.damaged = false;
+      p.phys = null;
+      p.curPos.x = p.restPos.x;
+      p.curPos.y = p.restPos.y;
+      p.curPos.z = p.restPos.z;
+      p.curRot.x = p.restRot.x;
+      p.curRot.y = p.restRot.y;
+      p.curRot.z = p.restRot.z;
+      p.mesh.position.set(p.restPos.x, p.restPos.y, p.restPos.z);
+      p.mesh.rotation.set(p.restRot.x, p.restRot.y, p.restRot.z);
+    }
+  }
+
+  return { group, record, triggerImpact, step, reset };
+}
+
+/**
+ * Shared helper for compact multi-part destructible roadside props (terrace segment, fence, crates, barrels, cairns).
+ */
+function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
+  scene.add(group);
+  const record = { x, z, r, type, hp: 1, broken: false, hitCooldown: 0, py: y, pieces, hasActiveAnim: false };
+
+  function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
+    record.hasActiveAnim = true;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.damaged && p.phys && p.phys.released) continue;
+      if (!fullCollapse && i > Math.ceil(pieces.length * 0.55)) continue;
+      const seed = Math.abs(Math.sin((i + 1) * 17.13 + x * 0.41 + z * 0.27)) % 1;
+      p.phys = createHousePieceState({
+        role: p.role,
+        impactSpeed,
+        dirX,
+        dirZ,
+        localDist: i * 0.65,
+        rand: seed,
+        fullCollapse,
+      });
+      p.active = true;
+      p.damaged = true;
+    }
+  }
+
+  function step(dt, onGroundThud) {
+    if (!record.hasActiveAnim) return;
+    let anyActive = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (!p.active || !p.phys) continue;
+      stepHousePiece(p.phys, p.curPos, p.curRot, p.floorY, dt);
+      p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
+      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
+      if (p.phys.justHitGround && onGroundThud) {
+        onGroundThud(x + p.curPos.x, y + p.floorY + 0.2, z + p.curPos.z, p.role);
+      }
+      if (p.phys.settled) p.active = false;
+      else anyActive = true;
+    }
+    record.hasActiveAnim = anyActive;
+  }
+
+  function reset() {
+    record.hp = 1;
+    record.broken = false;
+    record.hitCooldown = 0;
+    record.hasActiveAnim = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      p.active = false;
+      p.damaged = false;
+      p.phys = null;
+      p.curPos.x = p.restPos.x;
+      p.curPos.y = p.restPos.y;
+      p.curPos.z = p.restPos.z;
+      p.curRot.x = p.restRot.x;
+      p.curRot.y = p.restRot.y;
+      p.curRot.z = p.restRot.z;
+      p.mesh.position.set(p.restPos.x, p.restPos.y, p.restPos.z);
+      p.mesh.rotation.set(p.restRot.x, p.restRot.y, p.restRot.z);
+    }
+  }
+
+  return { group, record, triggerImpact, step, reset };
+}
+
+/**
+ * Multi-part destructible terraced crop field segment (breaks into furrowed dirt beds & stone retaining blocks!).
+ */
+export function buildDestructibleTerraceSegment(scene, x, z, y, height, soilMat, stoneMat, castSh = false) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  const pieces = [];
+  // Split soil bed into 2 side-by-side furrowed slabs + 4 stacked dry-stone retaining blocks along front face
+  for (const sx of [-1.24, 1.24]) {
+    trackPiece(pieces, makeBox(group, 2.42, height, 5.8, soilMat, sx, height * 0.5, 0, 0, 0, 0, castSh), 'tier', 0.25);
+  }
+  for (const sx of [-1.85, -0.62, 0.62, 1.85]) {
+    trackPiece(pieces, makeBox(group, 1.18, Math.min(0.68, height * 0.6), 0.55, stoneMat, sx, 0.34, 2.95, 0, 0, 0, castSh), 'chimney', 0.22);
+    if (height > 1.25) {
+      trackPiece(pieces, makeBox(group, 1.12, 0.58, 0.52, stoneMat, sx, 0.96, 2.90, 0, 0, 0, castSh), 'chimney', 0.22);
+    }
+  }
+  return finalizePropStruct(scene, group, x, y, z, 2.8, 'terrace', pieces);
+}
+
+/**
+ * Multi-part destructible wooden split-rail fence (posts + upper/lower rails snap independently).
+ */
+export function buildDestructibleFence(scene, x, z, y, rotY, woodM, castSh = false) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  group.rotation.y = rotY;
+  const pieces = [];
+  for (const sx of [-2.0, 0, 2.0]) {
+    trackPiece(pieces, makeBox(group, 0.22, 1.38, 0.22, woodM, sx, 0.69, 0, 0, 0, 0, castSh), 'porchPost', 0.12);
+  }
+  for (const sy of [0.52, 1.04]) {
+    for (const sx of [-1.0, 1.0]) {
+      trackPiece(pieces, makeBox(group, 2.05, 0.14, 0.10, woodM, sx, sy, 0.08, 0, 0, 0, castSh), 'plank', 0.08);
+    }
+  }
+  return finalizePropStruct(scene, group, x, y, z, 2.2, 'fence', pieces);
+}
+
+/**
+ * Multi-part stacked wooden supply crates (4 crates scatter & tumble apart!).
+ */
+export function buildDestructibleCrateStack(scene, x, z, y, woodLight, woodDark, castSh = false) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  const pieces = [];
+  trackPiece(pieces, makeBox(group, 0.95, 0.92, 0.95, woodLight, -0.54, 0.46, 0.12, 0, 0.15, 0, castSh), 'plank', 0.45);
+  trackPiece(pieces, makeBox(group, 0.92, 0.92, 0.92, woodDark, 0.52, 0.46, -0.08, 0, -0.2, 0, castSh), 'plank', 0.45);
+  trackPiece(pieces, makeBox(group, 0.88, 0.88, 0.88, woodLight, 0.05, 1.36, 0.02, 0, 0.35, 0, castSh), 'plank', 0.42);
+  trackPiece(pieces, makeBox(group, 0.66, 0.62, 0.66, woodDark, -0.78, 0.31, -0.68, 0, 0.5, 0, castSh), 'plank', 0.30);
+  return finalizePropStruct(scene, group, x, y, z, 1.55, 'crate', pieces);
+}
+
+/**
+ * Multi-part roadside fuel barrels / wooden drums (roll & scatter independently).
+ */
+export function buildDestructibleBarrelStack(scene, x, z, y, redMat, metalMat, castSh = false) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  const geo = new THREE.CylinderGeometry(0.38, 0.38, 1.02, 10);
+  const pieces = [];
+  const positions = [[-0.44, 0.51, 0.18], [0.44, 0.51, 0.14], [0.02, 0.51, -0.52], [-0.04, 1.52, 0.04]];
+  positions.forEach(([px, py, pz], i) => {
+    const m = new THREE.Mesh(geo, i % 2 === 0 ? redMat : metalMat);
+    m.position.set(px, py, pz);
+    m.castShadow = castSh;
+    m.receiveShadow = true;
+    group.add(m);
+    trackPiece(pieces, m, 'window', 0.38);
+  });
+  return finalizePropStruct(scene, group, x, y, z, 1.35, 'barrel', pieces);
+}
+
+/**
+ * Multi-part stacked mountain stone cairn (topples stone by stone).
+ */
+export function buildDestructibleCairn(scene, x, z, y, stoneMat, castSh = false) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  const pieces = [];
+  const sizes = [[0.92, 0.42, 0.88, 0.21], [0.74, 0.38, 0.72, 0.61], [0.58, 0.34, 0.56, 0.96], [0.38, 0.28, 0.36, 1.26]];
+  sizes.forEach(([w, h, d, py], i) => {
+    trackPiece(pieces, makeBox(group, w, h, d, stoneMat, (i % 2 ? 0.04 : -0.04), py, 0, 0, i * 0.6, 0, castSh), 'chimney', h * 0.5);
+  });
+  return finalizePropStruct(scene, group, x, y, z, 1.05, 'cairn', pieces);
+}
+
+/**
+ * Builds a multi-tier destructible mountain temple so hitting it cracks and topples pagoda tiers.
+ */
+export function buildDestructibleTemple(scene, x, z, y, { rockMat, brassRoofMat, castSh = true }) {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  const stoneM = rockMat(0xf1e8d6);
+  const pieces = [];
+
+  for (let i = 0; i < 3; i++) {
+    const base = makeBox(group, 7 - i * 2, 2, 7 - i * 2, stoneM, 0, 1 + i * 2.6, 0, 0, 0, 0, castSh);
+    trackPiece(pieces, base, 'tier', 1.0);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(6 - i * 1.6, 1.2, 4), brassRoofMat);
+    roof.position.set(0, 2.5 + i * 2.6, 0);
+    roof.rotation.y = Math.PI / 4;
+    roof.castShadow = castSh;
+    roof.receiveShadow = true;
+    group.add(roof);
+    trackPiece(pieces, roof, 'roof', 0.45);
+  }
+  scene.add(group);
+
+  const record = { x, z, r: 4.0, type: 'temple', hp: 1, broken: false, py: y, pieces, hasActiveAnim: false };
+
+  function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
+    record.hasActiveAnim = true;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (!fullCollapse && i < 2) continue;
+      if (p.damaged && p.phys && p.phys.released) continue;
+      const seed = Math.abs(Math.sin((i + 3) * 19.31)) % 1;
+      p.phys = createHousePieceState({
+        role: p.role,
+        impactSpeed,
+        dirX,
+        dirZ,
+        localDist: Math.max(0, 5 - i),
+        rand: seed,
+        fullCollapse,
+      });
+      p.active = true;
+      p.damaged = true;
+    }
+  }
+
+  function step(dt, onGroundThud) {
+    if (!record.hasActiveAnim) return;
+    let anyActive = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (!p.active || !p.phys) continue;
+      stepHousePiece(p.phys, p.curPos, p.curRot, p.floorY, dt);
+      p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
+      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
+      if (p.phys.justHitGround && onGroundThud) {
+        onGroundThud(x + p.curPos.x, y + p.floorY + 0.3, z + p.curPos.z, p.role);
+      }
+      if (p.phys.settled) p.active = false;
+      else anyActive = true;
+    }
+    record.hasActiveAnim = anyActive;
+  }
+
+  function reset() {
+    record.hp = 1;
+    record.broken = false;
+    record.hasActiveAnim = false;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      p.active = false;
+      p.damaged = false;
+      p.phys = null;
+      p.curPos.x = p.restPos.x;
+      p.curPos.y = p.restPos.y;
+      p.curPos.z = p.restPos.z;
+      p.curRot.x = p.restRot.x;
+      p.curRot.y = p.restRot.y;
+      p.curRot.z = p.restRot.z;
+      p.mesh.position.set(p.restPos.x, p.restPos.y, p.restPos.z);
+      p.mesh.rotation.set(p.restRot.x, p.restRot.y, p.restRot.z);
+    }
+  }
+
+  return { group, record, triggerImpact, step, reset };
+}
