@@ -355,45 +355,75 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   }
 
   // --- WIDENED FLARED WHEEL ARCHES / FENDERS, INNER LINERS & SIDE STEPS ---
+  const sideStepGroups = {};
+  const fenderGroups = {};
+  const mudFlapGroups = {};
+  const mirrorGroups = {};
   for (const sx of [-1, 1]) {
-    // Side running board / rock slider
-    makePart(body, new THREE.BoxGeometry(0.22, 0.08, 1.48), matteBlackMat, sx * 1.02, 0.56, 0.0, 0, 0, 0, ensureUV2);
+    const sideKey = sx < 0 ? 'L' : 'R';
+    // Side running board / rock slider (detachable flank part)
+    const stepG = new THREE.Group();
+    stepG.position.set(sx * 1.02, 0.56, 0.0);
+    makePart(stepG, new THREE.BoxGeometry(0.22, 0.08, 1.48), matteBlackMat, 0, 0, 0, 0, 0, 0, ensureUV2);
+    body.add(stepG);
+    sideStepGroups[sideKey] = stepG;
+
     for (const sz of [-1.18, 1.16]) {
+      const fKey = (sz < 0 ? 'F' : 'R') + sideKey;
+      const fg = new THREE.Group();
+      fg.position.set(sx * 1.02, 0.96, sz);
       // Top flared fender lip
-      makePart(body, new THREE.BoxGeometry(0.34, 0.11, 1.14), matteBlackMat, sx * 1.02, 1.07, sz, 0, 0, 0, ensureUV2);
+      makePart(fg, new THREE.BoxGeometry(0.34, 0.11, 1.14), matteBlackMat, 0, 0.11, 0, 0, 0, 0, ensureUV2);
       // Angled front & rear fender skirts
-      makePart(body, new THREE.BoxGeometry(0.32, 0.34, 0.1), matteBlackMat, sx * 1.02, 0.88, sz - 0.53, -0.32, 0, 0);
-      makePart(body, new THREE.BoxGeometry(0.32, 0.34, 0.1), matteBlackMat, sx * 1.02, 0.88, sz + 0.53, 0.32, 0, 0);
-      // Recessed dark wheel-arch inner liner so undercarriage never looks hollow from low angles
+      makePart(fg, new THREE.BoxGeometry(0.32, 0.34, 0.1), matteBlackMat, 0, -0.08, -0.53, -0.32, 0, 0);
+      makePart(fg, new THREE.BoxGeometry(0.32, 0.34, 0.1), matteBlackMat, 0, -0.08, 0.53, 0.32, 0, 0);
+      body.add(fg);
+      fenderGroups[fKey] = fg;
+      // Recessed dark wheel-arch inner liner stays attached to tub so undercarriage never looks hollow
       makePart(body, new THREE.BoxGeometry(0.38, 0.42, 0.96), interiorMat, sx * 0.78, 0.84, sz);
     }
     // Rear mud flaps
-    makePart(body, new THREE.BoxGeometry(0.42, 0.36, 0.04), matteBlackMat, sx * 0.98, 0.42, 1.62, 0.08, 0, 0);
+    const mfG = new THREE.Group();
+    mfG.position.set(sx * 0.98, 0.42, 1.62);
+    makePart(mfG, new THREE.BoxGeometry(0.42, 0.36, 0.04), matteBlackMat, 0, 0, 0, 0.08, 0, 0);
+    body.add(mfG);
+    mudFlapGroups[sideKey] = mfG;
+
     // Wing mirrors on stalks
-    makePart(body, new THREE.BoxGeometry(0.18, 0.045, 0.045), matteBlackMat, sx * 1.04, 1.56, -0.46);
-    makePart(body, new THREE.BoxGeometry(0.12, 0.2, 0.14), matteBlackMat, sx * 1.16, 1.6, -0.44);
-    makePart(body, new THREE.PlaneGeometry(0.14, 0.16), chromeMat, sx * 1.16, 1.6, -0.365);
+    const mirG = new THREE.Group();
+    mirG.position.set(sx * 1.10, 1.58, -0.45);
+    makePart(mirG, new THREE.BoxGeometry(0.18, 0.045, 0.045), matteBlackMat, -sx * 0.06, -0.02, -0.01);
+    makePart(mirG, new THREE.BoxGeometry(0.12, 0.2, 0.14), matteBlackMat, sx * 0.06, 0.02, 0.01);
+    makePart(mirG, new THREE.PlaneGeometry(0.14, 0.16), chromeMat, sx * 0.06, 0.02, 0.085);
+    body.add(mirG);
+    mirrorGroups[sideKey] = mirG;
   }
 
   // --- RAISED AIR INTAKE SNORKEL (Right A-pillar) ---
-  makePart(body, new THREE.CylinderGeometry(0.055, 0.055, 0.92, 10), matteBlackMat, 0.98, 1.72, -0.5, 0.18, 0, 0);
-  makePart(body, new THREE.BoxGeometry(0.14, 0.14, 0.18), matteBlackMat, 0.98, 2.18, -0.42);
+  const snorkelGroup = new THREE.Group();
+  snorkelGroup.position.set(0.98, 1.82, -0.48);
+  makePart(snorkelGroup, new THREE.CylinderGeometry(0.055, 0.055, 0.92, 10), matteBlackMat, 0, -0.10, -0.02, 0.18, 0, 0);
+  makePart(snorkelGroup, new THREE.BoxGeometry(0.14, 0.14, 0.18), matteBlackMat, 0, 0.36, 0.06);
+  body.add(snorkelGroup);
 
   // --- FRONT GRILLE, HEADLIGHTS & STEEL BULL-BAR BUMPER ---
-  makePart(body, new THREE.BoxGeometry(1.56, 0.44, 0.08), chromeMat, 0, 1.08, -1.72);
-  makePart(body, new THREE.BoxGeometry(1.48, 0.38, 0.08), paintMat, 0, 1.08, -1.74);
+  const grilleGroup = new THREE.Group();
+  grilleGroup.position.set(0, 1.08, -1.75);
+  makePart(grilleGroup, new THREE.BoxGeometry(1.56, 0.44, 0.08), chromeMat, 0, 0, 0.03);
+  makePart(grilleGroup, new THREE.BoxGeometry(1.48, 0.38, 0.08), paintMat, 0, 0, 0.01);
   // Iconic 7-slot grille
   for (let i = -3; i <= 3; i++) {
-    makePart(body, new THREE.BoxGeometry(0.085, 0.28, 0.06), matteBlackMat, i * 0.135, 1.08, -1.78);
+    makePart(grilleGroup, new THREE.BoxGeometry(0.085, 0.28, 0.06), matteBlackMat, i * 0.135, 0, -0.03);
   }
   // Round projector headlights with chrome bezels (independent L/R flicker & break!)
   for (const sx of [-0.59, 0.59]) {
-    const bezel = makePart(body, new THREE.CylinderGeometry(0.145, 0.145, 0.06, 18), chromeMat, sx, 1.12, -1.76, Math.PI / 2, 0, 0);
+    const bezel = makePart(grilleGroup, new THREE.CylinderGeometry(0.145, 0.145, 0.06, 18), chromeMat, sx, 0.04, -0.01, Math.PI / 2, 0, 0);
     bezel.castShadow = false;
-    makePart(body, new THREE.CylinderGeometry(0.115, 0.115, 0.05, 16), sx < 0 ? headlightLMat : headlightRMat, sx, 1.12, -1.78, Math.PI / 2, 0, 0);
+    makePart(grilleGroup, new THREE.CylinderGeometry(0.115, 0.115, 0.05, 16), sx < 0 ? headlightLMat : headlightRMat, sx, 0.04, -0.03, Math.PI / 2, 0, 0);
     // Amber corner indicator
-    makePart(body, new THREE.BoxGeometry(0.16, 0.06, 0.04), new THREE.MeshStandardMaterial({ color: 0xe6841c, emissive: 0xd96b10, emissiveIntensity: 0.4 }), sx * 1.18, 0.95, -1.76);
+    makePart(grilleGroup, new THREE.BoxGeometry(0.16, 0.06, 0.04), new THREE.MeshStandardMaterial({ color: 0xe6841c, emissive: 0xd96b10, emissiveIntensity: 0.4 }), sx * 1.18, -0.13, -0.01);
   }
+  body.add(grilleGroup);
   // Front heavy-duty steel bumper + bull bar loop + tow shackles (pivots/sags on crash!)
   const frontBumperPivot = new THREE.Group();
   frontBumperPivot.position.set(0, 0.66, -1.78);
@@ -407,7 +437,20 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   body.add(frontBumperPivot);
 
   // --- REAR BUMPER, TAILGATE, VERTICAL TAILLIGHTS, LADDER & ICONIC SIGNS ---
-  makePart(body, new THREE.BoxGeometry(2.16, 0.24, 0.26), matteBlackMat, 0, 0.66, 1.66, 0, 0, 0, ensureUV2);
+  const rearBumperGroup = new THREE.Group();
+  rearBumperGroup.position.set(0, 0.66, 1.72);
+  makePart(rearBumperGroup, new THREE.BoxGeometry(2.16, 0.24, 0.26), matteBlackMat, 0, 0, -0.06, 0, 0, 0, ensureUV2);
+  for (const sx of [-0.9, 0.9]) {
+    makePart(rearBumperGroup, new THREE.BoxGeometry(0.24, 0.07, 0.04), brakeLightMat, sx, 0, 0.075);
+  }
+  makePart(rearBumperGroup, new THREE.BoxGeometry(0.18, 0.12, 0.22), gunmetalMat, 0, -0.20, 0.0);
+  makePart(rearBumperGroup, new THREE.CylinderGeometry(0.035, 0.035, 0.22, 8), chromeMat, 0, -0.20, 0.12, 0, 0, Math.PI / 2);
+  // Rear bumper yellow rally sign ("HORN OK PLEASE")
+  const hornSign = makeSign('HORN OK PLEASE', '#f2b92e', '#222', 1.38, 0.21, '#222');
+  hornSign.position.set(0, 0, 0.085);
+  rearBumperGroup.add(hornSign);
+  body.add(rearBumperGroup);
+
   const amberMat = new THREE.MeshStandardMaterial({ color: 0xe88b1c, emissive: 0xd96b10, emissiveIntensity: 0.35, roughness: 0.22 });
   for (const sx of [-0.82, 0.82]) {
     // Tall vertical multi-lens expedition taillight clusters (amber turn / red brake / white reverse)
@@ -435,16 +478,6 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   // High-mount center LED brake light bar (CHMSL) above rear glass
   makePart(body, new THREE.BoxGeometry(0.76, 0.085, 0.07), matteBlackMat, 0, 2.22, 1.62);
   makePart(body, new THREE.BoxGeometry(0.68, 0.05, 0.05), brakeLightMat, 0, 2.22, 1.655);
-  // Rear corner safety reflectors & center trailer tow hitch receiver
-  for (const sx of [-0.9, 0.9]) {
-    makePart(body, new THREE.BoxGeometry(0.24, 0.07, 0.04), brakeLightMat, sx, 0.66, 1.795);
-  }
-  makePart(body, new THREE.BoxGeometry(0.18, 0.12, 0.22), gunmetalMat, 0, 0.46, 1.72);
-  makePart(body, new THREE.CylinderGeometry(0.035, 0.035, 0.22, 8), chromeMat, 0, 0.46, 1.84, 0, 0, Math.PI / 2);
-  // Rear bumper yellow rally sign ("HORN OK PLEASE")
-  const hornSign = makeSign('HORN OK PLEASE', '#f2b92e', '#222', 1.38, 0.21, '#222');
-  hornSign.position.set(0, 0.66, 1.805);
-  body.add(hornSign);
 
   // Rear mounted spare tire (white-lettered sidewall, alloy rim face & '12' rally number plate)
   const spareGroup = new THREE.Group();
@@ -568,19 +601,28 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     makePart(body, new THREE.CylinderGeometry(0.03, 0.03, 1.78, 8), matteBlackMat, 0, 2.48, sz, 0, 0, Math.PI / 2);
   }
   // Front roof rally LED light bar (4 bright pods)
+  const roofLightsGroup = new THREE.Group();
+  roofLightsGroup.position.set(0, 2.46, -0.45);
   for (let i = -1.5; i <= 1.5; i += 1) {
-    makePart(body, new THREE.CylinderGeometry(0.085, 0.085, 0.1, 12), matteBlackMat, i * 0.28, 2.46, -0.44, Math.PI / 2, 0, 0);
-    makePart(body, new THREE.CylinderGeometry(0.068, 0.068, 0.04, 12), headlightMat, i * 0.28, 2.46, -0.49, Math.PI / 2, 0, 0);
+    makePart(roofLightsGroup, new THREE.CylinderGeometry(0.085, 0.085, 0.1, 12), matteBlackMat, i * 0.28, 0, 0.01, Math.PI / 2, 0, 0);
+    makePart(roofLightsGroup, new THREE.CylinderGeometry(0.068, 0.068, 0.04, 12), headlightMat, i * 0.28, 0, -0.04, Math.PI / 2, 0, 0);
   }
+  body.add(roofLightsGroup);
   // Wooden slatted expedition crate, strapped packs & yellow/olive jerrycans on roof rack
   const cargoGroup = new THREE.Group();
   const crateMat = new THREE.MeshStandardMaterial({ map: makeWoodCrateTex(), roughness: 0.88, metalness: 0.02, envMapIntensity: 0.26 });
   const yellowJerryMat = new THREE.MeshStandardMaterial({ color: 0xc9a028, roughness: 0.48, metalness: 0.28, envMapIntensity: 0.65 });
-  makePart(cargoGroup, new THREE.BoxGeometry(0.62, 0.34, 0.76), crateMat, -0.34, 2.55, 0.38, 0, 0, 0, ensureUV2);
-  makePart(cargoGroup, new THREE.BoxGeometry(0.46, 0.24, 0.64), cargoMat, -0.36, 2.50, 1.12, 0, 0, 0, ensureUV2);
-  makePart(cargoGroup, new THREE.BoxGeometry(0.28, 0.36, 0.42), jerryMat, 0.56, 2.56, 0.94, 0, 0, 0, ensureUV2);
-  makePart(cargoGroup, new THREE.BoxGeometry(0.26, 0.34, 0.40), yellowJerryMat, 0.24, 2.55, 0.94, 0, 0, 0, ensureUV2);
-  makePart(cargoGroup, new THREE.BoxGeometry(0.48, 0.20, 0.56), cargoMat, 0.36, 2.48, 0.26, 0, 0, 0, ensureUV2);
+  const roofCrateL = new THREE.Group();
+  roofCrateL.position.set(-0.35, 2.53, 0.72);
+  makePart(roofCrateL, new THREE.BoxGeometry(0.62, 0.34, 0.76), crateMat, 0.01, 0.02, -0.34, 0, 0, 0, ensureUV2);
+  makePart(roofCrateL, new THREE.BoxGeometry(0.46, 0.24, 0.64), cargoMat, -0.01, -0.03, 0.40, 0, 0, 0, ensureUV2);
+  cargoGroup.add(roofCrateL);
+  const jerryCanR = new THREE.Group();
+  jerryCanR.position.set(0.40, 2.53, 0.72);
+  makePart(jerryCanR, new THREE.BoxGeometry(0.28, 0.36, 0.42), jerryMat, 0.16, 0.03, 0.22, 0, 0, 0, ensureUV2);
+  makePart(jerryCanR, new THREE.BoxGeometry(0.26, 0.34, 0.40), yellowJerryMat, -0.16, 0.02, 0.22, 0, 0, 0, ensureUV2);
+  makePart(jerryCanR, new THREE.BoxGeometry(0.48, 0.20, 0.56), cargoMat, -0.04, -0.05, -0.46, 0, 0, 0, ensureUV2);
+  cargoGroup.add(jerryCanR);
   // Crossbar tie-down straps across expedition cargo
   for (const sz of [0.22, 0.94]) {
     makePart(cargoGroup, new THREE.BoxGeometry(1.76, 0.04, 0.06), matteBlackMat, 0, 2.72, sz);
@@ -715,16 +757,42 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   const _trimMud = new THREE.Color(0x3a2b1e);
   const _envTmp = new THREE.Color();
 
+  const parts = {
+    frontBumper: frontBumperPivot,
+    grille: grilleGroup,
+    hood: hoodPivot,
+    roofLights: roofLightsGroup,
+    fenderFL: fenderGroups.FL,
+    fenderFR: fenderGroups.FR,
+    fenderRL: fenderGroups.RL,
+    fenderRR: fenderGroups.RR,
+    mirrorL: mirrorGroups.L,
+    mirrorR: mirrorGroups.R,
+    snorkel: snorkelGroup,
+    sideStepL: sideStepGroups.L,
+    sideStepR: sideStepGroups.R,
+    mudFlapL: mudFlapGroups.L,
+    mudFlapR: mudFlapGroups.R,
+    roofCrateL,
+    jerryCanR,
+    rearBumper: rearBumperGroup,
+    spareWheel: spareGroup,
+    ladder,
+    antenna: antennaPivot,
+  };
+
   return {
     root,
     body,
     bodyRestY,
     hoodPivot,
     frontBumperPivot,
+    frontBumperRestPos: { x: 0, y: 0.66, z: -1.78 },
     cargoGroup,
     spareGroup,
     wheels,
     axles,
+    parts,
     brakeLightMat,
     reverseLightMat,
     headlightMat,
@@ -763,6 +831,9 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
       }
     },
     resetDamage() {
+      for (const pk in parts) {
+        if (parts[pk]) parts[pk].visible = true;
+      }
       hoodPivot.rotation.set(0, 0, 0);
       hoodPivot.position.set(0, 1.32, -0.54);
       frontBumperPivot.position.set(0, 0.66, -1.78);

@@ -744,7 +744,11 @@ export function createDenseForestMap(scene, opts) {
     // Register solid rock pillar well clear of road center
     const wx = archX + Math.cos(0.22) * side * 10.6;
     const wz = archZ - Math.sin(0.22) * side * 10.6;
-    solid.push({ x: wx, z: wz, r: 4.4, type: 'cliff', hp: 1, broken: false });
+    solid.push({
+      x: wx, z: wz, r: 4.4, type: 'cliff', hp: 1, broken: false,
+      mesh: pillar, py: 6.2,
+      origLocal: { x: side * 10.6, y: 6.2, z: 0, parentRotY: 0.22 },
+    });
   }
 
   // Sweeping vaulted overhanging rock arch crown (clearance > 7.8m overhead)
@@ -946,9 +950,9 @@ export function createDenseForestMap(scene, opts) {
           aoMsh.setMatrixAt(i, aoM.matrix);
         }
 
-        // Permanent indestructible towering trees!
+        // Permanent rigid towering forest trees (block, damage & deflect car from ground and air)
         solid.push({
-          x: it.x, z: it.z, r: Math.min(1.85, it.colR * it.sW), type: 'pine', hp: 1, broken: false, permanent: true,
+          x: it.x, z: it.z, r: Math.min(1.85, it.colR * it.sW), type: 'pine', permanent: true, hp: 1, broken: false,
           ms, midMesh: midM, idx: i, h: it.h, s: it.sW, sW: it.sW, sH: it.sH, rotY: it.rotY,
           origTint: [tintC.r, tintC.g, tintC.b],
         });
@@ -1151,7 +1155,6 @@ export function createDenseForestMap(scene, opts) {
           const lh = hAt(lx, lz);
           if (lh >= FOREST_WATER + 0.25) {
             logPts.push({ x: lx, y: lh - 0.10, z: lz, yaw: Math.atan2(ux, uz) + Math.PI * 0.5 });
-            solid.push({ x: lx, z: lz, r: 0.98, type: 'rock', hp: 1, broken: false });
           }
         }
       }
@@ -1180,6 +1183,10 @@ export function createDenseForestMap(scene, opts) {
     dm.rotation.set(0, it.yaw, 0);
     dm.updateMatrix();
     logMesh.setMatrixAt(idx, dm.matrix);
+    solid.push({
+      x: it.x, z: it.z, r: 0.98, type: 'fence', hp: 1, broken: false,
+      ms: [logMesh], idx, h: it.y, s: 1, sW: 1, sH: 1, rotY: it.yaw,
+    });
   });
   logMesh.instanceMatrix.needsUpdate = true;
   group.add(logMesh);
@@ -1195,6 +1202,10 @@ export function createDenseForestMap(scene, opts) {
       dm.rotation.set(0, it.yaw, 0);
       dm.updateMatrix();
       postMesh.setMatrixAt(idx, dm.matrix);
+      solid.push({
+        x: it.x, z: it.z, r: 0.24, type: 'post', hp: 1, broken: false,
+        ms: [postMesh], idx, h: it.y, s: 1, sW: 1, sH: 1, rotY: it.yaw,
+      });
     });
     postMesh.instanceMatrix.needsUpdate = true;
     group.add(postMesh);
@@ -1213,12 +1224,19 @@ export function createDenseForestMap(scene, opts) {
     const bh = hAt(bx, bz);
     if (nearRoad(bx, bz)[0] < 4.5) continue;
     const bs = nLerp(0.45, 1.55, rng());
+    const bsY = bs * nLerp(0.7, 1.1, rng());
+    const rx0 = rng() * 0.4;
+    const ry0 = rng() * 6.28;
+    const rz0 = rng() * 0.4;
     dm.position.set(bx, bh - 0.16, bz);
-    dm.scale.set(bs, bs * nLerp(0.7, 1.1, rng()), bs);
-    dm.rotation.set(rng() * 0.4, rng() * 6.28, rng() * 0.4);
+    dm.scale.set(bs, bsY, bs);
+    dm.rotation.set(rx0, ry0, rz0);
     dm.updateMatrix();
     boulderMesh.setMatrixAt(bCnt, dm.matrix);
-    solid.push({ x: bx, z: bz, r: bs * 0.78, type: 'rock', hp: 1, broken: false });
+    solid.push({
+      x: bx, z: bz, r: bs * 0.78, type: 'rock', hp: 1, broken: false,
+      ms: [boulderMesh], idx: bCnt, h: bh - 0.16, s: bs, sW: bs, sH: bsY, rotY: ry0, origRx: rx0, origRz: rz0,
+    });
     bCnt++;
   }
   boulderMesh.count = bCnt;
@@ -1399,7 +1417,7 @@ export function createDenseForestMap(scene, opts) {
       slot.mBarrel.visible = hz.kind === 'barrel';
       dynamicSolid.push({
         x: hz.x, z: hz.z, r: hz.r, type: hz.physType,
-        hp: 1, broken: false, mesh: slot.g, py: hz.y,
+        hp: 1, broken: false, mesh: slot.g, py: hz.y, origRotY: hz.yaw, origScale: hz.scale,
       });
     }
     activeObstacles.length = 0;

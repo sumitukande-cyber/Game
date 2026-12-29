@@ -16,7 +16,18 @@
  * 7. Full surface model: road, gravel, grass, mud, rocky, snow, shallow water, deep water.
  * 8. Progressive grip recovery after airborne landings and inelastic material-aware collisions.
  */
-import { resolveMaterialImpact } from './materialPhysics.js';
+import { resolveMaterialImpact, getMaterialProps } from './materialPhysics.js';
+import {
+  CAR_OBB_HALF_W,
+  CAR_OBB_HALF_L,
+  CRASH_PART_THRESHOLD,
+  classifyHitZone,
+  accumulateZoneDamage,
+} from './crashParts.js';
+
+const CAR_OBB_CORNER_R = 0.32;
+const CAR_OBB_INNER_W = CAR_OBB_HALF_W - CAR_OBB_CORNER_R; // 0.93
+const CAR_OBB_INNER_L = CAR_OBB_HALF_L - CAR_OBB_CORNER_R; // 1.62
 
 export const WHEEL_OFFSETS = {
   FL: { right: -0.98, fwd: 1.18 },
@@ -269,7 +280,15 @@ export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
     groundNormY: 1,
     carDamage: 0,
     damageSide: 0,
+    zoneDamage: { front: 0, rear: 0, left: 0, right: 0 },
+    lastHitZone: 'front',
+    lastHitLocalX: 0,
+    lastHitLocalZ: 0,
+    lastHitDirX: 0,
+    lastHitDirZ: 0,
+    collisionZone: 'front',
     hitEvents: [],
+    crashEvents: [],
   };
 }
 
@@ -626,8 +645,12 @@ function stepSingle(s, input, query, dt) {
   let nx = clamp(s.x + s.vx * dt, -345, 345);
   let nz = clamp(s.z + s.vz * dt, -345, 345);
 
-  // Material-aware inelastic collision & destruction solver (with O(1) spatial hash grid for hyper-dense maps!)
-  const carRadius = 1.25;
+  // Swept vertical bounds prevent high-speed airborne falls from tunneling through tree crowns or rocks
+  const nextAirY = s.airborne ? s.y + s.vy * dt - 0.5 * AIR_GRAVITY * dt * dt : s.y;
+  const yLo = Math.min(s.y, nextAirY);
+  const yHi = Math.max(s.y, nextAirY) + 2.15;
+
+  // Material-aware inelastic Rounded-OBB collision & rigid-body solver (with O(1) spatial hash grid!)
   const obsList = query.obstacles;
   let candidates = obsList;
   if (obsList.length > 64) {
@@ -635,10 +658,12 @@ function stepSingle(s, input, query, dt) {
     if (grid) {
       _obsQueryBuf.length = 0;
       const gCell = grid.cellSize;
-      const gMinX = Math.floor((nx - carRadius - grid.maxRad) / gCell);
-      const gMaxX = Math.floor((nx + carRadius + grid.maxRad) / gCell);
-      const gMinZ = Math.floor((nz - carRadius - grid.maxRad) / gCell);
-      const gMaxZ = Math.floor((nz + carRadius + grid.maxRad) / gCell);
+      // Pad reach to include wide airborne tree canopies + displaced rigid obstacles
+      const queryReach = CAR_OBB_HALF_L + 3.2 + grid.maxRad;
+      const gMinX = Math.floor((nx - queryReach) / gCell);
+      const gMaxX = Math.floor((nx + queryReach) / gCell);
+      const gMinZ = Math.floor((nz - queryReach) / gCell);
+      const gMaxZ = Math.floor((nz + queryReach) / gCell);
       for (let gx = gMinX; gx <= gMaxX; gx++) {
         for (let gz = gMinZ; gz <= gMaxZ; gz++) {
           const bucket = grid.cells.get(gx * 73856093 ^ gz * 19349663);
@@ -646,173 +671,344 @@ function stepSingle(s, input, query, dt) {
           for (let bi = 0; bi < bucket.length; bi++) _obsQueryBuf.push(bucket[bi]);
         }
       }
+      // Always include currently displaced rigid obstacles even if shoved out of their original cell
+      if (query.activeCollapses && query.activeCollapses.length) {
+        for (let ai = 0; ai < query.activeCollapses.length; ai++) {
+          const ao = query.activeCollapses[ai];
+          if (ao && _obsQueryBuf.indexOf(ao) === -1) _obsQueryBuf.push(ao);
+        }
+      }
       candidates = _obsQueryBuf;
     }
   }
-  const airClearance = s.airborne ? Math.max(0, s.y - query.groundAt(s.x, s.z)) : 0;
   for (let i = 0; i < candidates.length; i++) {
     const o = candidates[i];
-    if (o && o.broken) continue;
+    if (!o) continue;
     const isArr = Array.isArray(o);
     if (!isArr && o.hitCooldown > 0) {
       o.hitCooldown = Math.max(0, o.hitCooldown - dt);
     }
-    const ox = isArr ? o[0] : o.x;
-    const oz = isArr ? o[1] : o.z;
-    const oRad = isArr ? o[2] : o.r;
     const oType = isArr ? 'rock' : (o.type || 'rock');
-    // Never snag or crash into ground props, foliage, rocks, or tree trunks while airborne in flight
-    if (s.airborne && airClearance > 0.30 && oType !== 'cliff' && oType !== 'hut' && oType !== 'temple') {
+    const isTreeObs = oType === 'pine' || oType === 'spruce' || oType === 'broadleaf';
+    // Every tree is permanently rigid and never breaks/falls away
+    const isPermanent = !isArr && (!!o.permanent || isTreeObs);
+    const isDisplaced = !isArr && !isPermanent && !!o.broken;
+
+    // Displaced single obstacles keep colliding dynamically at their live shifted world coordinates!
+    const ox = isArr ? o[0] : (o.curX !== undefined ? o.curX : o.x);
+    const oz = isArr ? o[1] : (o.curZ !== undefined ? o.curZ : o.z);
+    const oRad = isArr ? o[2] : o.r;
+    const prevHp = isArr ? 1.0 : (o.hp !== undefined ? o.hp : 1.0);
+
+    // Quick coarse radial early-out (widened for tree canopy envelope during airtime)
+    const oBaseY = isArr
+      ? query.groundAt(ox, oz)
+      : (o.curGroundY !== undefined
+          ? o.curGroundY
+          : (o.h !== undefined ? o.h : (o.y !== undefined ? o.y : query.groundAt(ox, oz))));
+    const oHeight = (!isArr && o.height !== undefined)
+      ? o.height
+      : isTreeObs
+        ? Math.max(10.0, (o.sH || o.s || 1.5) * 9.5)
+        : oType === 'cliff'
+          ? 20.0
+          : oType === 'temple'
+            ? 10.5
+            : oType === 'hut'
+              ? 4.8
+              : oType === 'terrace'
+                ? 2.2
+                : oType === 'rock'
+                  ? Math.max(1.2, oRad * 1.45)
+                  : oType === 'cairn'
+                    ? 1.6
+                    : oType === 'foliage'
+                      ? 1.5
+                      : oType === 'crate'
+                        ? 1.4
+                        : oType === 'post' || oType === 'fence' || oType === 'barrel'
+                          ? 1.3
+                          : Math.max(1.5, oRad * 1.45);
+    const oTopY = oBaseY + oHeight;
+
+    // Two-zone 3D tree collider: solid narrow trunk at road level + tapered canopy cone in the air
+    let effRad = oRad;
+    if (isTreeObs) {
+      const canopyBaseY = oBaseY + Math.min(3.4, oHeight * 0.24);
+      const canopyMaxR = Math.min(3.8, Math.max(oRad * 2.25, ((isArr ? 1.2 : (o.sW || o.s || 1.2)) * 2.2)));
+      if (yLo >= canopyBaseY || (s.airborne && yHi > canopyBaseY + 0.55)) {
+        const checkY = clamp(yLo, canopyBaseY, oTopY);
+        const hFrac = clamp((checkY - canopyBaseY) / Math.max(1.0, oTopY - canopyBaseY), 0, 1);
+        effRad = Math.max(oRad, canopyMaxR * (1.0 - 0.72 * hFrac));
+      }
+    }
+
+    const dxCoarse = nx - ox;
+    const dzCoarse = nz - oz;
+    const maxReach = effRad + CAR_OBB_HALF_L + 0.15;
+    if (dxCoarse * dxCoarse + dzCoarse * dzCoarse >= maxReach * maxReach) continue;
+
+    // True 3D swept vertical clearance check
+    if (yLo > oTopY + 0.15 || yHi < oBaseY + 0.12) {
       continue;
     }
-    const isPermanent = !isArr && !!o.permanent;
-    const prevHp = isArr ? 1.0 : (o.hp !== undefined ? o.hp : 1.0);
-    const minDist = oRad + carRadius;
-    const dx = nx - ox;
-    const dz = nz - oz;
-    const distSq = dx * dx + dz * dz;
-    if (distSq < minDist * minDist) {
-      // True 3D vertical clearance: flying cleanly over or passing below never triggers a collision or damage
-      const oBaseY = isArr
-        ? query.groundAt(ox, oz)
-        : (o.h !== undefined ? o.h : (o.y !== undefined ? o.y : query.groundAt(ox, oz)));
-      const isTreeObs = oType === 'pine' || oType === 'spruce' || oType === 'broadleaf';
-      const oHeight = (!isArr && o.height !== undefined)
-        ? o.height
-        : isTreeObs
-          ? Math.max(10.0, (o.sH || o.s || 1.5) * 9.5)
-          : oType === 'cliff'
-            ? 20.0
-            : oType === 'temple'
-              ? 10.5
-              : oType === 'hut'
-                ? 4.8
-                : oType === 'terrace'
-                  ? 2.2
-                  : oType === 'rock'
-                    ? Math.max(1.2, oRad * 1.45)
-                    : oType === 'cairn'
-                      ? 1.6
-                      : oType === 'foliage'
-                        ? 1.5
-                        : oType === 'crate'
-                          ? 1.4
-                          : oType === 'post' || oType === 'fence' || oType === 'barrel'
-                            ? 1.3
-                            : Math.max(1.5, oRad * 1.45);
-      const oTopY = oBaseY + oHeight;
-      if (s.y + 0.12 > oTopY || s.y + 2.15 < oBaseY + 0.12) {
+
+    // Exact Rounded-OBB vs Circle distance in vehicle-local space (+right, +fwd)
+    const ocX = ox - nx;
+    const ocZ = oz - nz;
+    const relRight = ocX * rx + ocZ * rz;
+    const relFwd = ocX * fx + ocZ * fz;
+    const clampedR = clamp(relRight, -CAR_OBB_INNER_W, CAR_OBB_INNER_W);
+    const clampedF = clamp(relFwd, -CAR_OBB_INNER_L, CAR_OBB_INNER_L);
+    const offR = relRight - clampedR;
+    const offF = relFwd - clampedF;
+    const minDist = effRad + CAR_OBB_CORNER_R;
+
+    let coreDist;
+    let nLocalR;
+    let nLocalF;
+    if (offR === 0 && offF === 0) {
+      // Deeply enclosed inside inner core box: push out toward nearest OBB face / deterministic side
+      const dR = CAR_OBB_INNER_W - Math.abs(relRight);
+      const dF = CAR_OBB_INNER_L - Math.abs(relFwd);
+      if (dR < dF) {
+        nLocalR = relRight >= 0 ? -1 : 1;
+        nLocalF = 0;
+        coreDist = -dR;
+      } else {
+        nLocalR = 0;
+        nLocalF = relFwd >= 0 ? -1 : 1;
+        coreDist = -dF;
+      }
+    } else {
+      const offSq = offR * offR + offF * offF;
+      if (offSq >= minDist * minDist) continue;
+      coreDist = Math.sqrt(offSq);
+      // Normal pointing FROM obstacle TOWARD car in local space
+      nLocalR = -offR / coreDist;
+      nLocalF = -offF / coreDist;
+    }
+
+    const pen = minDist - coreDist;
+    if (pen <= 0) continue;
+
+    // Guarantee a clean non-zero outward horizontal deflection vector even if dropping dead-center
+    let nmx = nLocalR * rx + nLocalF * fx;
+    let nmz = nLocalR * rz + nLocalF * fz;
+    if (Math.hypot(nmx, nmz) < 0.01) {
+      const vLen = Math.hypot(s.vx, s.vz);
+      nmx = vLen > 0.25 ? -s.vx / vLen : rx;
+      nmz = vLen > 0.25 ? -s.vz / vLen : rz;
+    }
+    const hitX = ox + nmx * effRad;
+    const hitZ = oz + nmz * effRad;
+    const contactRight = clampedR - nLocalR * CAR_OBB_CORNER_R;
+    const contactFwd = clampedF - nLocalF * CAR_OBB_CORNER_R;
+
+    const vn = s.vx * nmx + s.vz * nmz;
+    const fallImpact = (s.airborne && s.vy < -1.0) ? -s.vy * 1.9 : 0;
+    const landedOnTop = s.airborne && s.vy < -1.0 && (s.y >= oTopY - 1.15 || vn >= 0);
+
+    // Secondary rigid-body shove against an already-displaced single obstacle (never ghost through!)
+    if (isDisplaced) {
+      if (oType === 'foliage') continue;
+      const shoveForce = Math.max(2.2, Math.hypot(s.vx, s.vz) * 0.85);
+      // Keep car & displaced prop physically separated and apply tactile resistance
+      const pushOut = Math.min(pen * 0.45, 0.35);
+      nx += nmx * pushOut;
+      nz += nmz * pushOut;
+      if (vn < 0) {
+        const vtX = s.vx - vn * nmx;
+        const vtZ = s.vz - vn * nmz;
+        s.vx = vtX * 0.86 + nmx * Math.max(0.6, -vn * 0.14);
+        s.vz = vtZ * 0.86 + nmz * Math.max(0.6, -vn * 0.14);
+      }
+      if (o.hitCooldown <= 0) {
+        o.hitCooldown = 0.20;
+        const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vx / Math.hypot(s.vx, s.vz) : fx);
+        const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vz / Math.hypot(s.vx, s.vz) : fz);
+        s.hitEvents.push({
+          obstacle: o,
+          type: oType,
+          permanent: false,
+          broken: true,
+          shove: true,
+          hp: 0,
+          impact: shoveForce,
+          dirX: outDirX,
+          dirZ: outDirZ,
+          hitX,
+          hitZ,
+          zone: classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L),
+          debrisColor: getMaterialProps(oType).debrisColor,
+          debrisCount: 3,
+          hardness: getMaterialProps(oType).hardness,
+        });
+      }
+      continue;
+    }
+
+    if (vn < 0 || landedOnTop) {
+      const horizImpact = vn < 0 ? -vn : 0;
+      const impact = Math.hypot(horizImpact, fallImpact);
+      const speedMag = Math.hypot(s.vx, s.vz, s.airborne ? s.vy : 0) || 0.001;
+      const headOn = landedOnTop
+        ? clamp(impact / speedMag, 0.60, 1)
+        : clamp(impact / speedMag, 0, 1);
+
+      if (!isArr && o.hitCooldown > 0) {
+        // Hard rejection stays enforced during cooldown so the car can never clip into a permanent tree!
+        if (isTreeObs || !landedOnTop || s.y < oTopY - 0.45) {
+          nx += nmx * (pen + (isTreeObs ? 0.08 : 0));
+          nz += nmz * (pen + (isTreeObs ? 0.08 : 0));
+        }
+        const vtX = s.vx - (vn < 0 ? vn : 0) * nmx;
+        const vtZ = s.vz - (vn < 0 ? vn : 0) * nmz;
+        const minOut = isTreeObs && s.airborne ? 4.5 : (isTreeObs ? 0.8 : 0.0);
+        s.vx = vtX * 0.68 + nmx * minOut;
+        s.vz = vtZ * 0.68 + nmz * minOut;
+        if (isTreeObs && landedOnTop) {
+          s.vy = Math.max(1.2, -s.vy * 0.18);
+        }
         continue;
       }
 
-      const dist = Math.sqrt(distSq) || 0.001;
-      const nmx = dx / dist;
-      const nmz = dz / dist;
-      const vn = s.vx * nmx + s.vz * nmz;
-      if (vn < 0) {
-        const impact = -vn;
-        const speedMag = Math.hypot(s.vx, s.vz) || 0.001;
-        const headOn = clamp(impact / speedMag, 0, 1);
-
-        if (!isArr && o.hitCooldown > 0) {
-          nx = ox + nmx * minDist;
-          nz = oz + nmz * minDist;
-          const vtX = s.vx - vn * nmx;
-          const vtZ = s.vz - vn * nmz;
-          s.vx = vtX * 0.68;
-          s.vz = vtZ * 0.68;
-          continue;
-        }
-
-        // Permanent trees behave as solid indestructible trunks — never snap, fall, or vanish!
-        const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp });
-        const baseRes = isPermanent
-          ? {
-              ...rawRes,
-              passThrough: false,
-              brokenNow: false,
-              damagedNow: impact >= Math.max(1.8, rawRes.mat.dentSpeed * 0.65),
-              nextHp: 1.0,
-              restitution: 0.02,
-              normalKeep: 0.0,
-              tangentKeep: headOn > 0.55 ? 0.36 : Math.max(0.45, rawRes.mat.tangentKeep * 0.72),
-              carDamageAdd: rawRes.carDamageAdd * 0.85,
-              hitStun: impact > 3.2 ? Math.min(0.28, impact * 0.024) : 0,
-            }
-          : rawRes;
-        // Zero mid-air damage and zero sudden mid-air hit-stun while airborne
-        const res = s.airborne
-          ? { ...baseRes, carDamageAdd: 0, hitStun: 0, brokenNow: false, damagedNow: false }
-          : baseRes;
-        const cross = fx * nmz - fz * nmx;
-
-        if (!isArr && !isPermanent) {
-          o.hp = res.nextHp;
-          if (res.brokenNow) o.broken = true;
-          if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
-            o.hitCooldown = 0.45;
+      const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp });
+      const res = isPermanent
+        ? {
+            ...rawRes,
+            passThrough: false,
+            brokenNow: false,
+            damagedNow: impact >= Math.max(1.6, rawRes.mat.dentSpeed * 0.62),
+            nextHp: 1.0,
+            restitution: isTreeObs ? (s.airborne ? 0.46 : 0.18) : 0.04,
+            normalKeep: 0.0,
+            tangentKeep: headOn > 0.55 ? 0.42 : Math.max(0.48, rawRes.mat.tangentKeep * 0.78),
+            carDamageAdd: Math.max(isTreeObs && landedOnTop ? 0.09 : 0, rawRes.carDamageAdd * (isTreeObs ? 1.05 : 0.85)),
+            hitStun: impact > 3.2 ? Math.min(0.26, impact * 0.022) : 0,
           }
-        } else if (!isArr && isPermanent && (res.damagedNow || res.carDamageAdd > 0.005)) {
-          o.hitCooldown = 0.35;
+        : rawRes;
+      const cross = fx * nmz - fz * nmx;
+      const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
+
+      if (!isArr && !isPermanent) {
+        o.hp = res.nextHp;
+        if (res.brokenNow) o.broken = true;
+        if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
+          o.hitCooldown = 0.45;
         }
+      } else if (!isArr && isPermanent && (res.damagedNow || res.carDamageAdd > 0.005)) {
+        o.hitCooldown = 0.35;
+      }
 
-        const vtX = s.vx - vn * nmx;
-        const vtZ = s.vz - vn * nmz;
+      const vnIn = vn < 0 ? vn : 0;
+      const vtX = s.vx - vnIn * nmx;
+      const vtZ = s.vz - vnIn * nmz;
 
-        if (res.passThrough) {
-          s.vx = vtX * res.tangentKeep + (vn * res.normalKeep) * nmx;
-          s.vz = vtZ * res.tangentKeep + (vn * res.normalKeep) * nmz;
+      if (res.passThrough) {
+        s.vx = vtX * res.tangentKeep + (vnIn * res.normalKeep) * nmx;
+        s.vz = vtZ * res.tangentKeep + (vnIn * res.normalKeep) * nmz;
+        if (landedOnTop) {
+          s.vy = Math.max(-4.5, s.vy * res.normalKeep);
+        }
+      } else {
+        if (landedOnTop && !isTreeObs && s.y >= oTopY - 0.55) {
+          s.y = Math.max(s.y, oTopY + 0.04);
+          s.vy = Math.max(1.2, -s.vy * 0.25);
+          const bounceN = -vnIn * res.restitution;
+          s.vx = vtX * res.tangentKeep + nmx * bounceN;
+          s.vz = vtZ * res.tangentKeep + nmz * bounceN;
+        } else if (isTreeObs) {
+          // Permanent rigid tree: hard outward rejection outside exact 3D canopy/trunk envelope!
+          nx += nmx * (pen + (s.airborne ? 0.22 : 0.06));
+          nz += nmz * (pen + (s.airborne ? 0.22 : 0.06));
+          const minDeflect = s.airborne ? clamp(impact * 0.52, 5.2, 13.5) : (impact > 4.0 ? clamp(impact * 0.22, 1.4, 4.8) : 0);
+          const bounceN = Math.max(-vnIn * res.restitution, minDeflect);
+          s.vx = vtX * res.tangentKeep + nmx * bounceN;
+          s.vz = vtZ * res.tangentKeep + nmz * bounceN;
+          if (s.airborne && s.vy < 0) {
+            s.vy = Math.max(1.4, -s.vy * 0.22);
+          }
         } else {
-          nx = ox + nmx * minDist;
-          nz = oz + nmz * minDist;
-          const bounceN = -vn * res.restitution;
+          nx += nmx * pen;
+          nz += nmz * pen;
+          const bounceN = -vnIn * res.restitution;
           s.vx = vtX * res.tangentKeep + nmx * bounceN;
           s.vz = vtZ * res.tangentKeep + nmz * bounceN;
         }
+      }
 
-        if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
-          const hardAmt = 0.25 + 0.75 * res.mat.hardness;
-          s.pitchVel -= clamp(impact * 0.22 * hardAmt * (0.4 + 0.6 * headOn), 0, 2.8);
-          s.rollVel += clamp(cross * impact * 0.14 * hardAmt, -2.0, 2.0);
-          s.susV -= clamp(impact * 0.26 * hardAmt, 0, 2.2);
-          if (headOn < 0.88 && impact > 1.8) {
-            s.a += clamp(-cross * impact * 0.016 * hardAmt, -0.14, 0.14);
-          }
-          if (res.hitStun > 0) {
-            s.hitStun = Math.max(s.hitStun, res.hitStun);
-          }
-          if (res.carDamageAdd > 0.005) {
-            const dMult = query.damageMult !== undefined ? query.damageMult : 1.0;
-            s.carDamage = clamp(s.carDamage + res.carDamageAdd * dMult, 0, 1);
-            s.damageSide = clamp(s.damageSide * 0.7 + cross * 0.6, -1, 1);
-          }
-          if (impact > s.collisionImpact) {
-            s.collisionImpact = impact;
-            s.collisionX = ox + nmx * oRad;
-            s.collisionZ = oz + nmz * oRad;
-          }
+      if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
+        const hardAmt = 0.25 + 0.75 * res.mat.hardness;
+        const pitchSign = contactFwd >= 0 ? -1 : 1;
+        s.pitchVel += pitchSign * clamp(impact * 0.22 * hardAmt * (0.4 + 0.6 * headOn), 0, 2.8);
+        s.rollVel += clamp(cross * impact * 0.14 * hardAmt, -2.0, 2.0);
+        s.susV -= clamp(impact * 0.26 * hardAmt, 0, 2.2);
+        if (headOn < 0.88 && impact > 1.8) {
+          s.a += clamp(-cross * impact * 0.016 * hardAmt, -0.14, 0.14);
         }
-        if (!isArr && (res.brokenNow || res.damagedNow)) {
-          s.hitEvents.push({
-            obstacle: o,
-            type: oType,
-            permanent: isPermanent,
-            broken: res.brokenNow,
-            hp: res.nextHp,
+        if (res.hitStun > 0) {
+          s.hitStun = Math.max(s.hitStun, res.hitStun);
+        }
+        if (res.carDamageAdd > 0.005) {
+          const dMult = query.damageMult !== undefined ? query.damageMult : 1.0;
+          const dmgAdd = res.carDamageAdd * dMult;
+          s.carDamage = clamp(s.carDamage + dmgAdd, 0, 1);
+          s.damageSide = clamp(s.damageSide * 0.7 + cross * 0.6, -1, 1);
+          if (s.zoneDamage) accumulateZoneDamage(s.zoneDamage, hitZone, dmgAdd);
+        }
+        if (oType !== 'foliage' && impact >= CRASH_PART_THRESHOLD) {
+          const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vx / Math.hypot(s.vx, s.vz) : fx);
+          const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vz / Math.hypot(s.vx, s.vz) : fz);
+          s.lastHitZone = hitZone;
+          s.lastHitLocalX = contactRight;
+          s.lastHitLocalZ = contactFwd;
+          s.lastHitDirX = outDirX;
+          s.lastHitDirZ = outDirZ;
+          if (!s.crashEvents) s.crashEvents = [];
+          s.crashEvents.push({
+            zone: hitZone,
             impact,
-            dirX: -nmx,
-            dirZ: -nmz,
-            hitX: ox + nmx * oRad,
-            hitZ: oz + nmz * oRad,
-            debrisColor: res.mat.debrisColor,
-            debrisCount: isPermanent ? Math.max(3, Math.floor(res.mat.debrisCount * 0.5)) : res.mat.debrisCount,
-            hardness: res.mat.hardness,
+            dirX: outDirX,
+            dirZ: outDirZ,
+            localRight: contactRight,
+            localFwd: contactFwd,
+            hitX,
+            hitZ,
+            type: oType,
+            broken: res.brokenNow,
           });
         }
-      } else if (!s.airborne && (isArr || (!o.broken && o.type !== 'foliage'))) {
-        nx = ox + nmx * minDist;
-        nz = oz + nmz * minDist;
+        if (impact > s.collisionImpact) {
+          s.collisionImpact = impact;
+          s.collisionX = hitX;
+          s.collisionZ = hitZ;
+          s.collisionZone = hitZone;
+        }
       }
+      if (!isArr && (res.brokenNow || res.damagedNow || (oType === 'cliff' && impact >= res.mat.dentSpeed))) {
+        const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vx / Math.hypot(s.vx, s.vz) : fx);
+        const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vz / Math.hypot(s.vx, s.vz) : fz);
+        s.hitEvents.push({
+          obstacle: o,
+          type: oType,
+          permanent: isPermanent,
+          broken: res.brokenNow,
+          hp: res.nextHp,
+          impact,
+          dirX: outDirX,
+          dirZ: outDirZ,
+          hitX,
+          hitZ,
+          zone: hitZone,
+          debrisColor: res.mat.debrisColor,
+          debrisCount: isPermanent ? Math.max(3, Math.floor(res.mat.debrisCount * 0.5)) : res.mat.debrisCount,
+          hardness: res.mat.hardness,
+        });
+      }
+    } else if (isArr || isTreeObs || (!o.broken && oType !== 'foliage')) {
+      nx += nmx * pen;
+      nz += nmz * pen;
     }
   }
   s.x = nx;
@@ -1015,6 +1211,8 @@ export function stepVehiclePhysics(s, input, query, dtRaw) {
   s.waterEntryImpact = 0;
   if (s.hitEvents) s.hitEvents.length = 0;
   else s.hitEvents = [];
+  if (s.crashEvents) s.crashEvents.length = 0;
+  else s.crashEvents = [];
   s.hitStun = Math.max(0, (s.hitStun || 0) - dtTotal);
   s.throttle = !!(input && input.gas) && s.hitStun <= 0;
 

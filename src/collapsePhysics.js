@@ -13,8 +13,59 @@
 
 const G = 18.0;
 
+export const RESTORE_MIN_SEC = 10.0;
+export const RESTORE_MAX_SEC = 20.0;
+
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
+}
+
+function smoothstep01(t) {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Returns the displaced hold duration (strictly within 10..20 seconds) before an impacted
+ * rigid element begins automatically returning to its original position.
+ */
+export function getRestoreDelayForType(type = 'rock') {
+  switch (type) {
+    case 'post':
+      return 11.0;
+    case 'cliff':
+      return 12.0;
+    case 'fence':
+    case 'crate':
+    case 'barrel':
+      return 12.5;
+    case 'cairn':
+      return 13.5;
+    case 'rock':
+      return 14.5;
+    case 'terrace':
+      return 15.5;
+    case 'pine':
+    case 'spruce':
+    case 'broadleaf':
+      return 16.0;
+    case 'hut':
+    case 'temple':
+      return 17.5;
+    default:
+      return 14.0;
+  }
+}
+
+function createLifecycleFields(type) {
+  return {
+    displacedElapsed: 0,
+    restoreDelay: getRestoreDelayForType(type),
+    returning: false,
+    returnProgress: 0,
+    returnEase: 1.0,
+    restored: false,
+  };
 }
 
 /**
@@ -33,6 +84,7 @@ export function createCollapseBody({
   const nz = dirZ / len;
   const spd = clamp(impactSpeed, 1.5, 36);
   const forceNorm = clamp(spd / 16, 0.12, 2.2);
+  const life = createLifecycleFields(type);
 
   if (type === 'post') {
     return {
@@ -42,8 +94,8 @@ export function createCollapseBody({
       broken,
       dmgRatio,
       angle: 0,
-      targetAngle: broken ? Math.PI * 0.49 : clamp(dmgRatio * 0.42, 0.08, 0.42),
-      angVel: broken ? clamp(1.6 + forceNorm * 3.8, 1.8, 8.5) : forceNorm * 1.6,
+      targetAngle: broken ? Math.PI * 0.49 : clamp(dmgRatio * 0.42, 0.14, 0.42),
+      angVel: broken ? clamp(1.6 + forceNorm * 3.8, 1.8, 8.5) : forceNorm * 1.8,
       delay: 0,
       elapsed: 0,
       gravityScale: 2.8,
@@ -52,38 +104,40 @@ export function createCollapseBody({
       justHitGround: false,
       settled: false,
       slideDist: 0,
-      slideVel: broken ? clamp(spd * 0.38, 1.2, 8.5) : 0,
+      slideVel: broken ? clamp(spd * 0.38, 1.4, 8.5) : clamp(spd * 0.12, 0.35, 1.5),
       wobble: 0,
       dropY: 0,
       dropVel: 0,
+      ...life,
     };
   }
 
-  if (type === 'pine' || type === 'broadleaf') {
-    // High-speed slam snaps & drops fast; moderate hit makes wood creak/shudder before falling!
-    const delay = broken ? clamp(0.42 - forceNorm * 0.26, 0.04, 0.40) : 0;
-    const baseTilt = type === 'pine' ? Math.PI * 0.48 : Math.PI * 0.46;
+  if (type === 'pine' || type === 'spruce' || type === 'broadleaf') {
+    // Immediate snap-clear impulse when broken so falling trunks topple outward instead of clipping into hood
+    const delay = broken ? clamp(0.10 - forceNorm * 0.08, 0.0, 0.08) : 0;
+    const baseTilt = type === 'broadleaf' ? Math.PI * 0.46 : Math.PI * 0.48;
     return {
       type,
       nx,
       nz,
       broken,
       dmgRatio,
-      angle: 0,
-      targetAngle: broken ? baseTilt : clamp(dmgRatio * 0.34, 0.06, 0.34),
-      angVel: broken ? clamp(0.35 + forceNorm * 0.95, 0.35, 2.4) : clamp(0.3 + forceNorm * 0.5, 0.25, 1.2),
+      angle: broken ? 0.08 : 0,
+      targetAngle: broken ? baseTilt : clamp(0.12 + dmgRatio * 0.34, 0.12, 0.42),
+      angVel: broken ? clamp(1.1 + forceNorm * 1.45, 1.0, 3.6) : clamp(0.45 + forceNorm * 0.65, 0.35, 1.4),
       delay,
       elapsed: 0,
-      gravityScale: type === 'pine' ? 1.55 : 1.75,
+      gravityScale: type === 'broadleaf' ? 2.0 : 1.85,
       bounce: 0.16,
       bounced: false,
       justHitGround: false,
       settled: false,
       slideDist: 0,
-      slideVel: broken ? clamp(forceNorm * 0.45, 0.15, 1.1) : 0,
+      slideVel: broken ? clamp(forceNorm * 1.95, 1.1, 4.8) : clamp(forceNorm * 0.72, 0.30, 1.6),
       wobble: 0,
       dropY: 0,
       dropVel: 0,
+      ...life,
     };
   }
 
@@ -95,8 +149,8 @@ export function createCollapseBody({
       broken,
       dmgRatio,
       angle: 0,
-      targetAngle: broken ? 0.85 : clamp(dmgRatio * 0.42, 0.08, 0.42),
-      angVel: broken ? clamp(1.2 + forceNorm * 2.2, 1.2, 5.2) : clamp(0.6 + forceNorm * 1.1, 0.4, 2.5),
+      targetAngle: broken ? 0.92 : clamp(0.16 + dmgRatio * 0.42, 0.16, 0.52),
+      angVel: broken ? clamp(1.4 + forceNorm * 2.4, 1.4, 5.4) : clamp(0.8 + forceNorm * 1.2, 0.5, 2.8),
       delay: 0,
       elapsed: 0,
       gravityScale: 2.2,
@@ -105,10 +159,37 @@ export function createCollapseBody({
       justHitGround: false,
       settled: false,
       slideDist: 0,
-      slideVel: broken ? clamp(spd * 0.16, 0.6, 3.6) : 0,
+      slideVel: broken ? clamp(spd * 0.34, 1.5, 6.2) : clamp(spd * 0.18, 0.45, 2.4),
       wobble: 0,
       dropY: 0,
       dropVel: 0,
+      ...life,
+    };
+  }
+
+  if (type === 'cliff') {
+    return {
+      type,
+      nx,
+      nz,
+      broken: false,
+      dmgRatio,
+      angle: 0,
+      targetAngle: clamp(0.06 + forceNorm * 0.05, 0.05, 0.14),
+      angVel: clamp(0.5 + forceNorm * 0.8, 0.4, 1.8),
+      delay: 0,
+      elapsed: 0,
+      gravityScale: 1.8,
+      bounce: 0.08,
+      bounced: false,
+      justHitGround: false,
+      settled: false,
+      slideDist: 0,
+      slideVel: clamp(spd * 0.14, 0.4, 1.8),
+      wobble: 0,
+      dropY: 0,
+      dropVel: 0,
+      ...life,
     };
   }
 
@@ -120,8 +201,8 @@ export function createCollapseBody({
       broken,
       dmgRatio,
       angle: 0,
-      targetAngle: broken ? 0.24 : clamp(dmgRatio * 0.10, 0.03, 0.10),
-      angVel: broken ? clamp(0.25 + forceNorm * 0.45, 0.2, 1.2) : 0.18,
+      targetAngle: broken ? 0.24 : clamp(dmgRatio * 0.12, 0.05, 0.14),
+      angVel: broken ? clamp(0.25 + forceNorm * 0.45, 0.2, 1.2) : 0.22,
       delay: broken ? clamp(0.22 - forceNorm * 0.10, 0.04, 0.22) : 0,
       elapsed: 0,
       gravityScale: 1.4,
@@ -130,10 +211,11 @@ export function createCollapseBody({
       justHitGround: false,
       settled: false,
       slideDist: 0,
-      slideVel: broken ? clamp(forceNorm * 0.6, 0.2, 1.6) : 0,
+      slideVel: broken ? clamp(forceNorm * 1.55, 0.75, 3.4) : clamp(forceNorm * 0.85, 0.40, 1.5),
       wobble: 0,
       dropY: 0,
       dropVel: 0,
+      ...life,
     };
   }
 
@@ -145,8 +227,8 @@ export function createCollapseBody({
     broken,
     dmgRatio,
     angle: 0,
-    targetAngle: broken ? 0.45 : clamp(dmgRatio * 0.20, 0.04, 0.20),
-    angVel: clamp(0.35 + forceNorm * 0.75, 0.3, 1.8),
+    targetAngle: broken ? 0.45 : clamp(0.10 + dmgRatio * 0.22, 0.08, 0.28),
+    angVel: clamp(0.45 + forceNorm * 0.85, 0.35, 2.0),
     delay: broken ? clamp(0.25 - forceNorm * 0.12, 0.04, 0.25) : 0,
     elapsed: 0,
     gravityScale: 1.6,
@@ -155,15 +237,16 @@ export function createCollapseBody({
     justHitGround: false,
     settled: false,
     slideDist: 0,
-    slideVel: 0,
+    slideVel: broken ? clamp(forceNorm * 1.4, 0.6, 3.6) : clamp(forceNorm * 0.45, 0.2, 1.1),
     wobble: 0,
     dropY: 0,
     dropVel: 0,
+    ...life,
   };
 }
 
 /**
- * Advances a single falling obstacle (tree, post, rock, terrace) with inverted-pendulum physics.
+ * Advances a single falling obstacle (tree, post, rock, terrace, cliff) with inverted-pendulum physics.
  */
 export function stepCollapseBody(body, dtRaw) {
   body.justHitGround = false;
@@ -208,18 +291,79 @@ export function stepCollapseBody(body, dtRaw) {
       }
     }
   } else {
-    // Partial dent/lean: damped spring settling permanently at damaged angle
+    // Partial rigid impact: shifts & tilts outward visibly, settles cleanly until auto-return
+    if (body.slideVel > 0.01) {
+      body.slideDist += body.slideVel * dt;
+      body.slideVel *= Math.exp(-4.0 * dt);
+    }
     const k = 26.0;
     const c = 6.2;
     body.angVel += (k * (body.targetAngle - body.angle) - c * body.angVel) * dt;
     body.angle = clamp(body.angle + body.angVel * dt, -0.1, body.targetAngle + 0.14);
-    if (Math.abs(body.targetAngle - body.angle) < 0.004 && Math.abs(body.angVel) < 0.02) {
+    if (
+      Math.abs(body.targetAngle - body.angle) < 0.004 &&
+      Math.abs(body.angVel) < 0.02 &&
+      body.slideVel < 0.05
+    ) {
       body.angle = body.targetAngle;
       body.angVel = 0;
+      body.slideVel = 0;
       body.settled = true;
     }
   }
 
+  return body;
+}
+
+/**
+ * Tracks real-time displacement duration (10-20s) and smoothly returns the element back
+ * to its original rest position & orientation once clear of the vehicle.
+ */
+export function stepElementRestoreLifecycle(body, dtRaw, isSpotBlocked = false, returnDuration = 1.05) {
+  if (!body || body.restored) return true;
+  const dt = clamp(dtRaw || 0, 0, 0.1);
+  body.displacedElapsed += dt;
+
+  if (!body.returning) {
+    body.returnEase = 1.0;
+    if (body.settled && body.displacedElapsed >= body.restoreDelay && !isSpotBlocked) {
+      body.returning = true;
+      body.returnProgress = 0;
+    }
+    return false;
+  }
+
+  body.returnProgress = clamp(body.returnProgress + dt / Math.max(0.25, returnDuration), 0, 1);
+  body.returnEase = 1.0 - smoothstep01(body.returnProgress);
+  if (body.returnProgress >= 1.0) {
+    body.returnEase = 0.0;
+    body.restored = true;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Applies a secondary physical shove impulse to an already-displaced or settled rigid obstacle
+ * so crashing into it again keeps it moving above ground before its 10-20s auto-return finishes.
+ */
+export function shoveCollapseBody(body, dirX, dirZ, speed = 6.0) {
+  if (!body || body.restored || body.returning) return body;
+  const len = Math.hypot(dirX, dirZ) || 1;
+  const nx = dirX / len;
+  const nz = dirZ / len;
+  const kick = clamp(speed, 1.5, 14.0) * 0.42;
+  const curVx = body.nx * body.slideVel + nx * kick;
+  const curVz = body.nz * body.slideVel + nz * kick;
+  const outLen = Math.hypot(curVx, curVz) || 1;
+  body.nx = curVx / outLen;
+  body.nz = curVz / outLen;
+  body.slideVel = clamp(outLen, 1.2, 9.5);
+  body.angVel = Math.max(body.angVel, clamp(kick * 0.85, 0.8, 4.5));
+  body.targetAngle = Math.min(Math.PI * 0.49, Math.max(body.targetAngle, body.angle + 0.25));
+  body.settled = false;
+  // Reset part of the hold timer so the freshly shoved prop lingers naturally before returning
+  body.displacedElapsed = Math.min(body.displacedElapsed, Math.max(0, body.restoreDelay - 4.0));
   return body;
 }
 
@@ -430,41 +574,50 @@ export function stepHousePiece(piece, pos, rot, groundY, dtRaw) {
  * Pure mapping from normalized vehicle damage [0..1] to visible body deformation,
  * windshield cracks, headlight failure, hood smoke/fire rates, and wreck/restart state.
  */
-export function computeDamageVisualState(carDamage = 0, damageSide = 0, timeSec = 0) {
+export function computeDamageVisualState(carDamage = 0, damageSide = 0, timeSec = 0, zoneDamage = null) {
   const dmg = clamp(carDamage, 0, 1);
   const side = clamp(damageSide, -1, 1);
   const isWrecked = dmg >= 0.999;
 
+  const frontDmg = zoneDamage ? clamp(zoneDamage.front || 0, 0, 1) : dmg;
+  const rearDmg = zoneDamage ? clamp(zoneDamage.rear || 0, 0, 1) : dmg;
+  const leftDmg = zoneDamage ? clamp(zoneDamage.left || 0, 0, 1) : Math.max(0, -side) * dmg;
+  const rightDmg = zoneDamage ? clamp(zoneDamage.right || 0, 0, 1) : Math.max(0, side) * dmg;
+
   // Windshield crack stage: 0 clean, 1 spiderweb corner, 2 heavy across half, 3 shattered
   const crackStage = dmg >= 0.78 ? 3 : dmg >= 0.48 ? 2 : dmg >= 0.20 ? 1 : 0;
 
-  // Hood pops slightly open and tilts unevenly as front frame bends
-  const hoodPop = dmg > 0.12 ? clamp((dmg - 0.12) * 0.56, 0, 0.46) : 0;
-  const hoodTwist = side * dmg * 0.12;
+  // Hood pops open & twists weighted by front impact damage
+  const effFront = Math.max(frontDmg, dmg * 0.45);
+  const hoodPop = effFront > 0.12 ? clamp((effFront - 0.12) * 0.62, 0, 0.48) : 0;
+  const hoodTwist = (rightDmg - leftDmg) * 0.16 + side * dmg * 0.06;
 
-  // Front steel bumper sags & twists
-  const bumperDrop = dmg * 0.18;
-  const bumperTilt = side * dmg * 0.18;
-  const bumperShiftZ = dmg * 0.14;
+  // Front steel bumper sags & twists primarily on front hits
+  const bumperDrop = effFront * 0.20;
+  const bumperTilt = (rightDmg - leftDmg) * 0.20 + side * effFront * 0.10;
+  const bumperShiftZ = effFront * 0.15;
 
-  // Headlight flicker above 50% damage, broken/dead one side above 65%, both out when wrecked
+  // Rear spare & rack twist weighted by rear/side impact damage
+  const effRear = Math.max(rearDmg, dmg * 0.35);
+
+  // Headlight flicker above 45% front/overall damage, broken/dead on struck side above 65%, both out when wrecked
   let headLightL = 1.65;
   let headLightR = 1.65;
   if (isWrecked) {
     headLightL = 0.0;
     headLightR = 0.0;
-  } else if (dmg > 0.45) {
+  } else if (dmg > 0.45 || frontDmg > 0.35) {
     const flick = Math.sin(timeSec * 37.0) * Math.sin(timeSec * 19.0);
-    if (side <= 0.15) headLightL = flick > 0.1 ? 1.1 : 0.15;
-    if (side >= -0.15) headLightR = flick < -0.15 ? 1.1 : 0.15;
-    if (dmg > 0.72) {
-      if (side <= 0) headLightL = 0.05;
+    if (leftDmg > 0.25 || side <= 0.15) headLightL = flick > 0.1 ? 1.1 : 0.15;
+    if (rightDmg > 0.25 || side >= -0.15) headLightR = flick < -0.15 ? 1.1 : 0.15;
+    if (dmg > 0.72 || frontDmg > 0.68) {
+      if (leftDmg >= rightDmg) headLightL = 0.05;
       else headLightR = 0.05;
     }
   }
 
   // Wheel camber & slight wobble when suspension takes serious hits
-  const wheelCamber = dmg > 0.28 ? (dmg - 0.28) * 0.22 : 0;
+  const wheelCamber = dmg > 0.28 ? (dmg - 0.28) * 0.24 : 0;
 
   // Progressive engine smoke & fiery embers
   const smokeRate = dmg > 0.30 ? clamp((dmg - 0.30) / 0.70, 0, 1.0) : 0;
@@ -473,6 +626,10 @@ export function computeDamageVisualState(carDamage = 0, damageSide = 0, timeSec 
   return {
     dmg,
     side,
+    frontDmg,
+    rearDmg,
+    leftDmg,
+    rightDmg,
     isWrecked,
     crackStage,
     hoodPop,
@@ -485,8 +642,9 @@ export function computeDamageVisualState(carDamage = 0, damageSide = 0, timeSec 
     wheelCamber,
     smokeRate,
     fireRate,
-    cargoTilt: dmg * 0.24 * (side >= 0 ? 1 : -1),
-    chassisSquashZ: 1 - dmg * 0.075,
+    cargoTilt: dmg * 0.24 * (rightDmg >= leftDmg ? 1 : -1),
+    rearTwist: effRear * 0.22 * (rightDmg >= leftDmg ? 1 : -1),
+    chassisSquashZ: 1 - Math.max(frontDmg, rearDmg, dmg * 0.55) * 0.075,
     chassisDropY: dmg * 0.12,
   };
 }

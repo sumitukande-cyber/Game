@@ -7,7 +7,190 @@
  * Shares cached materials & geometries for low RAM & fast draw calls on Android.
  */
 import * as THREE from 'three';
-import { createHousePieceState, stepHousePiece } from './collapsePhysics.js';
+import { createHousePieceState, stepHousePiece, getRestoreDelayForType } from './collapsePhysics.js';
+import { deflectPointOutOfVehicleOBB } from './crashParts.js';
+
+const _structTmpPos = { x: 0, y: 0, z: 0 };
+const _structTmpVel = { vx: 0, vy: 0, vz: 0 };
+
+function wrapAngleDiff(target, from) {
+  let d = (target - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+const PIECE_RAD_BY_ROLE = {
+  plank: 0.56,
+  window: 0.44,
+  door: 0.58,
+  porchPost: 0.34,
+  pillar: 0.38,
+  beam: 0.65,
+  gable: 0.85,
+  roof: 1.35,
+  chimney: 0.46,
+  tier: 0.92,
+};
+
+const PIECE_RESIST_BY_ROLE = {
+  plank: 0.035,
+  window: 0.025,
+  door: 0.04,
+  porchPost: 0.045,
+  pillar: 0.08,
+  beam: 0.075,
+  gable: 0.085,
+  roof: 0.14,
+  chimney: 0.085,
+  tier: 0.16,
+};
+
+function stepStructLifecycle(record, pieces, x, y, z, cosR, sinR, dt, restoreDt, onGroundThud, vs, resetFn, groundAt = null) {
+  if (!record.hasActiveAnim && !record.displaced) return;
+  const rDt = Math.min(Math.max(restoreDt || dt || 0, 0), 0.1);
+
+  if (record.returning) {
+    record.returnProgress = Math.min(1, (record.returnProgress || 0) + rDt / 1.15);
+    const t = record.returnProgress;
+    const e = t * t * (3 - 2 * t);
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (!p.damaged || !p.retPos) continue;
+      p.curPos.x = p.retPos.x + (p.restPos.x - p.retPos.x) * e;
+      p.curPos.y = p.retPos.y + (p.restPos.y - p.retPos.y) * e;
+      p.curPos.z = p.retPos.z + (p.restPos.z - p.retPos.z) * e;
+      p.curRot.x = p.retRot.x + p.retDelta.x * e;
+      p.curRot.y = p.retRot.y + p.retDelta.y * e;
+      p.curRot.z = p.retRot.z + p.retDelta.z * e;
+      if (groundAt) {
+        const wx = x + p.curPos.x * cosR + p.curPos.z * sinR;
+        const wz = z - p.curPos.x * sinR + p.curPos.z * cosR;
+        const minLocalY = groundAt(wx, wz) - y + p.floorY;
+        if (p.curPos.y < minLocalY) p.curPos.y = minLocalY;
+      }
+      p.mesh.position.set(p.curPos.x, p.curPos.y, p.curPos.z);
+      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
+    }
+    if (record.returnProgress >= 1) {
+      resetFn();
+    }
+    return;
+  }
+
+  let anyActive = false;
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (!p.damaged || !p.phys) continue;
+
+    // Sample live terrain height directly underneath this exact piece's world coordinates!
+    const wx = x + p.curPos.x * cosR + p.curPos.z * sinR;
+    const wz = z - p.curPos.x * sinR + p.curPos.z * cosR;
+    const localFloorY = (groundAt ? groundAt(wx, wz) - y : 0) + p.floorY;
+
+    if (p.active) {
+      stepHousePiece(p.phys, p.curPos, p.curRot, localFloorY, dt);
+      if (groundAt && p.phys.released) {
+        const nwx = x + p.curPos.x * cosR + p.curPos.z * sinR;
+        const nwz = z - p.curPos.x * sinR + p.curPos.z * cosR;
+        const postFloorY = (groundAt(nwx, nwz) - y) + p.floorY;
+        if (p.curPos.y < postFloorY) p.curPos.y = postFloorY;
+      }
+    } else if (p.curPos.y < localFloorY) {
+      // Never sink underneath sloped terrain even when resting
+      p.curPos.y = localFloorY;
+    }
+
+    // Keep EVERY displaced piece (falling OR resting) physically rigid against the vehicle hull!
+    const shoved = resolveRigidPieceVsVehicle(p, x, y, z, cosR, sinR, localFloorY, vs, dt);
+    if (shoved) {
+      record.restoreTimer = Math.min(record.restoreTimer || 0, Math.max(0, (record.restoreDelay || 12) - 4.0));
+      p.active = true;
+    }
+
+    p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
+    p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
+    if (p.phys.justHitGround && onGroundThud) {
+      const hx = x + p.curPos.x * cosR + p.curPos.z * sinR;
+      const hz = z - p.curPos.x * sinR + p.curPos.z * cosR;
+      onGroundThud(hx, y + localFloorY + 0.25, hz, p.role);
+    }
+    if (p.phys.settled) p.active = false;
+    else anyActive = true;
+  }
+  record.hasActiveAnim = anyActive;
+
+  if (record.displaced) {
+    record.restoreTimer = (record.restoreTimer || 0) + rDt;
+    const delay = record.restoreDelay || getRestoreDelayForType(record.type);
+    if (!anyActive && record.restoreTimer >= delay) {
+      const blocked = Boolean(vs && Math.hypot(vs.x - x, vs.z - z) < (record.r || 2) + 2.6);
+      if (!blocked) {
+        record.returning = true;
+        record.returnProgress = 0;
+        record.hasActiveAnim = true;
+        for (let i = 0; i < pieces.length; i++) {
+          const p = pieces[i];
+          if (!p.damaged) continue;
+          p.retPos = { x: p.curPos.x, y: p.curPos.y, z: p.curPos.z };
+          p.retRot = { x: p.curRot.x, y: p.curRot.y, z: p.curRot.z };
+          p.retDelta = {
+            x: wrapAngleDiff(p.restRot.x, p.curRot.x),
+            y: wrapAngleDiff(p.restRot.y, p.curRot.y),
+            z: wrapAngleDiff(p.restRot.z, p.curRot.z),
+          };
+        }
+      }
+    }
+  }
+}
+
+function resolveRigidPieceVsVehicle(p, origX, origY, origZ, cosR, sinR, floorY, vs, dt) {
+  const phys = p.phys;
+  if (!vs || !phys) return false;
+  // Unreleased pieces sit on the intact structure; let structure collision handle them until detached
+  if (!phys.released) return false;
+
+  _structTmpPos.x = origX + p.curPos.x * cosR + p.curPos.z * sinR;
+  _structTmpPos.y = origY + p.curPos.y;
+  _structTmpPos.z = origZ - p.curPos.x * sinR + p.curPos.z * cosR;
+
+  _structTmpVel.vx = phys.vx * cosR + phys.vz * sinR;
+  _structTmpVel.vy = phys.vy;
+  _structTmpVel.vz = -phys.vx * sinR + phys.vz * cosR;
+
+  const pieceMargin = Math.max(0.32, p.hitR || PIECE_RAD_BY_ROLE[p.role] || 0.45);
+  if (!deflectPointOutOfVehicleOBB(_structTmpPos, _structTmpVel, vs, pieceMargin)) {
+    return false;
+  }
+
+  // Wake settled piece cleanly and kick it outward above terrain
+  phys.settled = false;
+  phys.bounces = Math.min(phys.bounces, 1);
+  const dx = _structTmpPos.x - origX;
+  const dz = _structTmpPos.z - origZ;
+  p.curPos.x = dx * cosR - dz * sinR;
+  p.curPos.y = Math.max(floorY, _structTmpPos.y - origY);
+  p.curPos.z = dx * sinR + dz * cosR;
+  phys.vx = _structTmpVel.vx * cosR - _structTmpVel.vz * sinR;
+  phys.vy = Math.max(1.1, _structTmpVel.vy);
+  phys.vz = _structTmpVel.vx * sinR + _structTmpVel.vz * cosR;
+
+  // Add believable spin & tactile vehicle resistance when shoving a rigid piece
+  const carSpd = Math.hypot(vs.vx || 0, vs.vz || 0);
+  if (carSpd > 0.8) {
+    const spinBoost = Math.min(8.0, 2.0 + carSpd * 0.35);
+    phys.rvx += (p.curPos.z >= 0 ? 1 : -1) * spinBoost * 0.25;
+    phys.rvz += (p.curPos.x >= 0 ? -1 : 1) * spinBoost * 0.25;
+    const resist = PIECE_RESIST_BY_ROLE[p.role] || 0.05;
+    const damp = Math.max(0.75, 1.0 - resist * Math.min(1.0, (dt || 0.016) * 24));
+    vs.vx *= damp;
+    vs.vz *= damp;
+    vs.v *= damp;
+    vs.susV = (vs.susV || 0) - resist * Math.min(2.2, carSpd * 0.14);
+  }
+  return true;
+}
 
 function applyUV2(geo, ensureUV2 = null) {
   if (ensureUV2) return ensureUV2(geo);
@@ -43,10 +226,11 @@ function makeGableGeo(width, height, depth) {
 /**
  * Creates a reusable piece descriptor storing its original rest transform & ground clearance.
  */
-function trackPiece(list, mesh, role, restFloorOffset = 0.14) {
+function trackPiece(list, mesh, role, restFloorOffset = 0.14, hitR = null) {
   list.push({
     mesh,
     role,
+    hitR: hitR !== null ? hitR : (PIECE_RAD_BY_ROLE[role] || 0.45),
     restPos: { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z },
     restRot: { x: mesh.rotation.x, y: mesh.rotation.y, z: mesh.rotation.z },
     curPos: { x: mesh.position.x, y: mesh.position.y, z: mesh.position.z },
@@ -256,6 +440,11 @@ export function buildDestructibleHut(
     origRotY: rotY,
     pieces,
     hasActiveAnim: false,
+    displaced: false,
+    restoreTimer: 0,
+    restoreDelay: getRestoreDelayForType('hut'),
+    returning: false,
+    returnProgress: 0,
   };
 
   function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
@@ -267,6 +456,10 @@ export function buildDestructibleHut(
     const hitLocalZ = -lz * 2.4;
 
     record.hasActiveAnim = true;
+    record.displaced = true;
+    record.restoreTimer = 0;
+    record.returning = false;
+    record.returnProgress = 0;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       if (p.damaged && !fullCollapse) continue;
@@ -291,35 +484,25 @@ export function buildDestructibleHut(
     }
   }
 
-  function step(dt, onGroundThud) {
-    if (!record.hasActiveAnim) return;
-    let anyActive = false;
-    for (let i = 0; i < pieces.length; i++) {
-      const p = pieces[i];
-      if (!p.active || !p.phys) continue;
-      stepHousePiece(p.phys, p.curPos, p.curRot, p.floorY, dt);
-      p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
-      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
-      if (p.phys.justHitGround && onGroundThud) {
-        const wx = x + p.curPos.x * cosR + p.curPos.z * sinR;
-        const wz = z - p.curPos.x * sinR + p.curPos.z * cosR;
-        onGroundThud(wx, y + p.floorY + 0.25, wz, p.role);
-      }
-      if (p.phys.settled) p.active = false;
-      else anyActive = true;
-    }
-    record.hasActiveAnim = anyActive;
+  function step(dt, onGroundThud, vs = null, restoreDt = dt, groundAt = null) {
+    stepStructLifecycle(record, pieces, x, y, z, cosR, sinR, dt, restoreDt, onGroundThud, vs, reset, groundAt);
   }
 
   function reset() {
     record.hp = 1;
     record.broken = false;
+    record.hitCooldown = 0;
     record.hasActiveAnim = false;
+    record.displaced = false;
+    record.restoreTimer = 0;
+    record.returning = false;
+    record.returnProgress = 0;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       p.active = false;
       p.damaged = false;
       p.phys = null;
+      p.retPos = null;
       p.curPos.x = p.restPos.x;
       p.curPos.y = p.restPos.y;
       p.curPos.z = p.restPos.z;
@@ -339,10 +522,22 @@ export function buildDestructibleHut(
  */
 function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
   scene.add(group);
-  const record = { x, z, r, type, hp: 1, broken: false, hitCooldown: 0, py: y, pieces, hasActiveAnim: false };
+  const rotY = group.rotation.y || 0;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+  const record = {
+    x, z, r, type, hp: 1, broken: false, hitCooldown: 0, py: y, pieces,
+    hasActiveAnim: false, displaced: false, restoreTimer: 0, restoreDelay: getRestoreDelayForType(type), returning: false, returnProgress: 0,
+  };
 
   function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
+    const lx = dirX * cosR - dirZ * sinR;
+    const lz = dirX * sinR + dirZ * cosR;
     record.hasActiveAnim = true;
+    record.displaced = true;
+    record.restoreTimer = 0;
+    record.returning = false;
+    record.returnProgress = 0;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       if (p.damaged && p.phys && p.phys.released) continue;
@@ -351,8 +546,8 @@ function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
       p.phys = createHousePieceState({
         role: p.role,
         impactSpeed,
-        dirX,
-        dirZ,
+        dirX: lx,
+        dirZ: lz,
         localDist: i * 0.65,
         rand: seed,
         fullCollapse,
@@ -362,22 +557,8 @@ function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
     }
   }
 
-  function step(dt, onGroundThud) {
-    if (!record.hasActiveAnim) return;
-    let anyActive = false;
-    for (let i = 0; i < pieces.length; i++) {
-      const p = pieces[i];
-      if (!p.active || !p.phys) continue;
-      stepHousePiece(p.phys, p.curPos, p.curRot, p.floorY, dt);
-      p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
-      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
-      if (p.phys.justHitGround && onGroundThud) {
-        onGroundThud(x + p.curPos.x, y + p.floorY + 0.2, z + p.curPos.z, p.role);
-      }
-      if (p.phys.settled) p.active = false;
-      else anyActive = true;
-    }
-    record.hasActiveAnim = anyActive;
+  function step(dt, onGroundThud, vs = null, restoreDt = dt, groundAt = null) {
+    stepStructLifecycle(record, pieces, x, y, z, cosR, sinR, dt, restoreDt, onGroundThud, vs, reset, groundAt);
   }
 
   function reset() {
@@ -385,11 +566,16 @@ function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
     record.broken = false;
     record.hitCooldown = 0;
     record.hasActiveAnim = false;
+    record.displaced = false;
+    record.restoreTimer = 0;
+    record.returning = false;
+    record.returnProgress = 0;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       p.active = false;
       p.damaged = false;
       p.phys = null;
+      p.retPos = null;
       p.curPos.x = p.restPos.x;
       p.curPos.y = p.restPos.y;
       p.curPos.z = p.restPos.z;
@@ -481,7 +667,7 @@ export function buildDestructibleBarrelStack(scene, x, z, y, redMat, metalMat, c
     }
     drumGroup.position.set(px, py, pz);
     group.add(drumGroup);
-    trackPiece(pieces, drumGroup, 'window', 0.38);
+    trackPiece(pieces, drumGroup, 'window', 0.46, 0.44);
   });
   return finalizePropStruct(scene, group, x, y, z, 1.35, 'barrel', pieces);
 }
@@ -531,10 +717,17 @@ export function buildDestructibleTemple(scene, x, z, y, { rockMat, brassRoofMat,
   trackPiece(pieces, spire, 'chimney', 0.35);
   scene.add(group);
 
-  const record = { x, z, r: 4.0, type: 'temple', hp: 1, broken: false, py: y, pieces, hasActiveAnim: false };
+  const record = {
+    x, z, r: 4.0, type: 'temple', hp: 1, broken: false, py: y, pieces,
+    hasActiveAnim: false, displaced: false, restoreTimer: 0, restoreDelay: getRestoreDelayForType('temple'), returning: false, returnProgress: 0,
+  };
 
   function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
     record.hasActiveAnim = true;
+    record.displaced = true;
+    record.restoreTimer = 0;
+    record.returning = false;
+    record.returnProgress = 0;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       if (!fullCollapse && i < 2) continue;
@@ -554,33 +747,25 @@ export function buildDestructibleTemple(scene, x, z, y, { rockMat, brassRoofMat,
     }
   }
 
-  function step(dt, onGroundThud) {
-    if (!record.hasActiveAnim) return;
-    let anyActive = false;
-    for (let i = 0; i < pieces.length; i++) {
-      const p = pieces[i];
-      if (!p.active || !p.phys) continue;
-      stepHousePiece(p.phys, p.curPos, p.curRot, p.floorY, dt);
-      p.mesh.position.set(p.curPos.x + p.phys.wobbleX, p.curPos.y, p.curPos.z + p.phys.wobbleZ);
-      p.mesh.rotation.set(p.curRot.x, p.curRot.y, p.curRot.z);
-      if (p.phys.justHitGround && onGroundThud) {
-        onGroundThud(x + p.curPos.x, y + p.floorY + 0.3, z + p.curPos.z, p.role);
-      }
-      if (p.phys.settled) p.active = false;
-      else anyActive = true;
-    }
-    record.hasActiveAnim = anyActive;
+  function step(dt, onGroundThud, vs = null, restoreDt = dt, groundAt = null) {
+    stepStructLifecycle(record, pieces, x, y, z, 1, 0, dt, restoreDt, onGroundThud, vs, reset, groundAt);
   }
 
   function reset() {
     record.hp = 1;
     record.broken = false;
+    record.hitCooldown = 0;
     record.hasActiveAnim = false;
+    record.displaced = false;
+    record.restoreTimer = 0;
+    record.returning = false;
+    record.returnProgress = 0;
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       p.active = false;
       p.damaged = false;
       p.phys = null;
+      p.retPos = null;
       p.curPos.x = p.restPos.x;
       p.curPos.y = p.restPos.y;
       p.curPos.z = p.restPos.z;

@@ -975,29 +975,32 @@ export function createAudioEngine() {
     }
     lastGear = p.gear;
 
+    const ts = clamp(state.timeScale !== undefined ? state.timeScale : 1.0, 0.2, 1.0);
+    const pitchMul = 0.56 + 0.44 * ts;
+
     // Smoothly pitch our real 4-cylinder combustion sample (0.78 idle -> 2.35 redline)
-    const rate = p.engineOn ? (effState.inLobby ? 0.74 : 0.78 + p.rpm * 1.55) : 0.78;
+    const rate = (p.engineOn ? (effState.inLobby ? 0.74 : 0.78 + p.rpm * 1.55) : 0.78) * pitchMul;
     engSrc.playbackRate.setTargetAtTime(rate, now, 0.055);
     engSubSrc.playbackRate.setTargetAtTime(rate * 0.5, now, 0.055);
-    engFilter.frequency.setTargetAtTime(effState.inLobby ? 175 : 195 + p.rpm * 560 + (effState.throttle ? 95 : 0), now, 0.06);
-    engGain.gain.setTargetAtTime(startGrace > 0.35 ? 0.06 : p.engineGain, now, 0.12);
+    engFilter.frequency.setTargetAtTime((effState.inLobby ? 175 : 195 + p.rpm * 560 + (effState.throttle ? 95 : 0)) * (0.65 + 0.35 * ts), now, 0.06);
+    engGain.gain.setTargetAtTime((startGrace > 0.35 ? 0.06 : p.engineGain) * (0.6 + 0.4 * ts), now, 0.12);
 
     intakeFilter.frequency.setTargetAtTime(520 + p.rpm * 640, now, 0.08);
-    intakeGain.gain.setTargetAtTime(p.turboGain, now, 0.08);
+    intakeGain.gain.setTargetAtTime(p.turboGain * ts, now, 0.08);
 
-    gravelFilter.frequency.setTargetAtTime(580 + Math.min(620, lastSpeed * 24), now, 0.07);
-    gravelGain.gain.setTargetAtTime(p.gravelGain, now, 0.07);
-    grassGain.gain.setTargetAtTime(p.grassGain, now, 0.08);
-    snowGain.gain.setTargetAtTime(p.snowGain, now, 0.08);
+    gravelFilter.frequency.setTargetAtTime((580 + Math.min(620, lastSpeed * 24)) * pitchMul, now, 0.07);
+    gravelGain.gain.setTargetAtTime(p.gravelGain * ts, now, 0.07);
+    grassGain.gain.setTargetAtTime(p.grassGain * ts, now, 0.08);
+    snowGain.gain.setTargetAtTime(p.snowGain * ts, now, 0.08);
 
-    mudFilter.frequency.setTargetAtTime(185 + Math.min(340, lastSpeed * 20) + Math.sin(now * 6.5) * 35, now, 0.08);
-    mudGain.gain.setTargetAtTime(p.mudGain, now, 0.08);
+    mudFilter.frequency.setTargetAtTime((185 + Math.min(340, lastSpeed * 20) + Math.sin(now * 6.5) * 35) * pitchMul, now, 0.08);
+    mudGain.gain.setTargetAtTime(p.mudGain * ts, now, 0.08);
 
-    skidFilter.frequency.setTargetAtTime(860 + p.rpm * 380, now, 0.05);
-    skidGain.gain.setTargetAtTime(p.skidGain, now, 0.05);
+    skidFilter.frequency.setTargetAtTime((860 + p.rpm * 380) * pitchMul, now, 0.05);
+    skidGain.gain.setTargetAtTime(p.skidGain * ts, now, 0.05);
 
-    waterFilter.frequency.setTargetAtTime(380 + Math.min(650, lastSpeed * 38), now, 0.07);
-    waterGain.gain.setTargetAtTime(p.waterGain, now, 0.07);
+    waterFilter.frequency.setTargetAtTime((380 + Math.min(650, lastSpeed * 38)) * pitchMul, now, 0.07);
+    waterGain.gain.setTargetAtTime(p.waterGain * ts, now, 0.07);
 
     // Gentle occasional gravel stone ping against wheel-well on fast gravel/rock trails
     if (!effState.inLobby && !effState.inWater && !effState.inMud && !effState.inSnow && lastSpeed > 7.5 && (effState.onRoad || effState.surf === 'rock')) {

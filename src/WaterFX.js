@@ -1,0 +1,184 @@
+import * as THREE from 'three';
+
+const N = 48, MAX = 1500, LIFE = 3;
+
+export class WaterFX {
+  constructor(scene, waterY = 0) {
+    this.waterY = waterY; this.t = 0; this.r = 0; this.p = 0;
+    this.timer = 0; this.wasIn = false;
+    this._o = { x: 0, z: 0 };
+
+    const isPhone = typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const segs = isPhone ? 96 : 144;
+
+    // Waves: a see-through grid that follows the car
+    this.ripples = Array.from({ length: N }, () => new THREE.Vector4(0, 0, -100, 0));
+    const g = new THREE.PlaneGeometry(36, 36, segs, segs).rotateX(-Math.PI / 2);
+    this.waves = new THREE.Mesh(g, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: { uR: { value: this.ripples }, uT: { value: 0 } },
+      vertexShader: `
+        uniform vec4 uR[${N}]; uniform float uT; varying float vH;
+        void main() {
+          vec4 w = modelMatrix * vec4(position, 1.0);
+          float h = 0.0;
+          for (int i = 0; i < ${N}; i++) {
+            float s = uR[i].w;
+            if (s <= 0.001) continue;
+            float age = uT - uR[i].z;
+            if (age < 0.0 || age > ${LIFE}.0) continue;
+            float d = distance(w.xz, uR[i].xy);
+            float x = d - age * 4.0;
+            h += s * exp(-x*x*1.5) * cos(x*4.0)
+                 * (1.0 - age/${LIFE}.0) / (1.0 + d*0.25);
+          }
+          vH = h; w.y += h;
+          gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
+      fragmentShader: `
+        varying float vH;
+        void main() {
+          float foam = smoothstep(0.05, 0.3, vH);
+          vec3 c = mix(vec3(0.05,0.12,0.14), vec3(0.85,0.92,0.95), foam);
+          gl_FragColor = vec4(c, clamp(abs(vH)*3.0, 0.0, 0.8));
+        }`
+    }));
+    this.waves.frustumCulled = false;
+    this.waves.renderOrder = 2;
+    this.waves.visible = false;
+    scene.add(this.waves);
+
+    // Spray droplets
+    this.pos = new Float32Array(MAX * 3);
+    this.vel = new Float32Array(MAX * 3);
+    this.life = new Float32Array(MAX);
+    const pg = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(this.pos, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const lifeAttr = new THREE.BufferAttribute(this.life, 1);
+    lifeAttr.setUsage(THREE.DynamicDrawUsage);
+    pg.setAttribute('position', posAttr);
+    pg.setAttribute('life', lifeAttr);
+    this.spray = new THREE.Points(pg, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      vertexShader: `
+        attribute float life; varying float vL;
+        void main() {
+          vL = life;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = life > 0.0 ? clamp(180.0 / max(-mv.z, 0.1), 2.0, 40.0) : 0.0;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying float vL;
+        void main() {
+          float d = length(gl_PointCoord - 0.5);
+          if (vL <= 0.0 || d > 0.5) discard;
+          gl_FragColor = vec4(0.9, 0.95, 1.0, (0.5-d) * min(vL, 1.0) * 1.4);
+        }`
+    }));
+    this.spray.frustumCulled = false;
+    this.spray.renderOrder = 3;
+    this.spray.visible = false;
+    scene.add(this.spray);
+  }
+
+  reset() {
+    for (let i = 0; i < N; i++) this.ripples[i].set(0, 0, -100, 0);
+    this.life.fill(0);
+    this.timer = 0;
+    this.wasIn = false;
+    this.waves.visible = false;
+    this.spray.visible = false;
+    this.spray.geometry.attributes.life.needsUpdate = true;
+  }
+
+  ripple(x, z, strength) {
+    this.ripples[this.r++ % N].set(x, z, this.t, strength);
+  }
+
+  emit(o, dx, dz, out, up) {
+    const i = this.p++ % MAX, k = i * 3;
+    this.pos[k]     = o.x + Math.random() - 0.5;
+    this.pos[k + 1] = this.waterY + 0.1;
+    this.pos[k + 2] = o.z + Math.random() - 0.5;
+    this.vel[k]     = dx * out + (Math.random() - 0.5) * 2;
+    this.vel[k + 1] = up * (0.5 + Math.random());
+    this.vel[k + 2] = dz * out + (Math.random() - 0.5) * 2;
+    this.life[i] = 0.6 + Math.random() * 0.8;
+  }
+
+  // car: Object3D, velocity: Vector3 (m/s), inWater: boolean
+  update(dt, car, velocity, inWater) {
+    this.t += dt; this.timer += dt;
+    this.waves.material.uniforms.uT.value = this.t;
+    this.waves.position.set(car.position.x, this.waterY + 0.03, car.position.z);
+
+    const c = car.position;
+    const speed = Math.hypot(velocity.x, velocity.z);
+    const fx = speed > 0.1 ? velocity.x / speed : 0;
+    const fz = speed > 0.1 ? velocity.z / speed : 1;
+
+    // Big burst on forceful entry
+    if (inWater && !this.wasIn && speed > 4) {
+      const force = Math.min(speed / 15, 1.5);
+      this.ripple(c.x, c.z, 0.8 * force);
+      for (let n = 0; n < 500 * force; n++) {
+        const a = Math.random() * Math.PI * 2;
+        this.emit(c, Math.cos(a) + fx, Math.sin(a) + fz, 4 * force, 7 * force);
+      }
+    }
+    this.wasIn = inWater;
+
+    // Bow spray to both sides, plus spreading V-wake waves
+    if (inWater && speed > 1) {
+      const o = this._o;
+      const sprayCount = Math.min(speed, 14);
+      for (let n = 0; n < sprayCount; n++) {
+        const s = n % 2 ? 1 : -1;
+        o.x = c.x + fx * 1.2 - fz * s;
+        o.z = c.z + fz * 1.2 + fx * s;
+        this.emit(o, -fz * s, fx * s, speed * 0.3, speed * 0.2);
+      }
+      const wakeInterval = speed > 8 ? 0.068 : 0.1;
+      if (this.timer > wakeInterval) {
+        this.timer = 0;
+        this.ripple(c.x + fx, c.z + fz, Math.min(speed * 0.025, 0.35));
+      }
+    }
+
+    let hasActiveRipples = false;
+    for (let i = 0; i < N; i++) {
+      const rp = this.ripples[i];
+      if (rp.w > 0.001) {
+        const age = this.t - rp.z;
+        if (age >= 0 && age <= LIFE) {
+          hasActiveRipples = true;
+          break;
+        }
+      }
+    }
+    this.waves.visible = hasActiveRipples;
+
+    let aliveCount = 0;
+    for (let i = 0; i < MAX; i++) {
+      if (this.life[i] <= 0) continue;
+      const k = i * 3;
+      this.life[i] -= dt;
+      this.vel[k + 1] -= 9.8 * dt;
+      for (let a = 0; a < 3; a++) this.pos[k + a] += this.vel[k + a] * dt;
+      if (this.pos[k + 1] < this.waterY || this.life[i] <= 0) {
+        this.life[i] = 0;
+      } else {
+        aliveCount++;
+      }
+    }
+    this.spray.visible = aliveCount > 0;
+    if (aliveCount > 0 || this._hadSpray) {
+      this.spray.geometry.attributes.position.needsUpdate = true;
+      this.spray.geometry.attributes.life.needsUpdate = true;
+    }
+    this._hadSpray = aliveCount > 0;
+  }
+}

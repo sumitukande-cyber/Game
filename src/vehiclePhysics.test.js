@@ -508,4 +508,94 @@ test('per-wheel waterSurfaceAt measures submergence vs terrain height and applie
   assert.ok(s.waterSplash > 0.2, `expected active water splash on front wheel entry, got ${s.waterSplash}`);
 });
 
+test('OBB collision prevents front/rear overhang from penetrating obstacles and records directional hit zone', () => {
+  // Front collision against rock at z = -2.6 (car heading 0 faces -Z)
+  const frontCar = createVehicleState(0, 0.5, 0, 0);
+  frontCar.vz = -14;
+  frontCar.v = 14;
+  stepVehiclePhysics(frontCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [{ x: 0, z: -2.6, r: 1.0, type: 'rock', hp: 1 }] }), 0.03);
+  assert.ok(frontCar.crashEvents.length > 0, 'front impact should emit crashEvent');
+  assert.ok(Math.abs(frontCar.z - (-2.6)) >= 1.0 + 1.94 - 0.05, `front bumper must stop outside rock OBB edge, got gap=${Math.abs(frontCar.z + 2.6)}`);
+  assert.equal(frontCar.lastHitZone, 'front');
+  assert.ok(frontCar.zoneDamage.front > 0 && frontCar.zoneDamage.rear === 0, 'front crash only damages front zone');
+
+  // Left broadside collision (car heading 0, obstacle on left -X)
+  const leftCar = createVehicleState(0, 0, 0, 0);
+  leftCar.vx = -10;
+  stepVehiclePhysics(leftCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [{ x: -2.1, z: 0, r: 1.0, type: 'rock', hp: 1 }] }), 0.03);
+  assert.ok(leftCar.crashEvents.length > 0, 'left impact should emit crashEvent');
+  assert.equal(leftCar.lastHitZone, 'left');
+  assert.ok(leftCar.zoneDamage.left > 0 && leftCar.zoneDamage.right === 0, 'left crash only damages left zone');
+
+  // Rear collision while reversing (car heading 0, reversing toward +Z rock)
+  const rearCar = createVehicleState(0, -3.0, 0, 0);
+  rearCar.vz = 10;
+  rearCar.v = -10;
+  stepVehiclePhysics(rearCar, { gas: 0, brk: 1, steerTarget: 0 }, flatQuery({ obstacles: [{ x: 0, z: 0, r: 1.0, type: 'rock', hp: 1 }] }), 0.03);
+  assert.ok(rearCar.crashEvents.length > 0, 'rear impact should emit crashEvent');
+  assert.equal(rearCar.lastHitZone, 'rear');
+  assert.ok(rearCar.zoneDamage.rear > 0 && rearCar.zoneDamage.front === 0, 'rear crash only damages rear zone');
+});
+
+test('playtest: permanent rigid trees block and deflect airborne cars off canopy and trunk with crash damage', () => {
+  // Scenario A: Vehicle airborne off jump slams toward a tree trunk/crown
+  const treeObs = { x: 0, z: -8, r: 1.2, type: 'pine', hp: 1, broken: false, sW: 1.4, sH: 1.5 };
+  const airCar = createVehicleState(0, -2.5, 4.5, 0);
+  airCar.airborne = true;
+  airCar.vz = -18;
+  airCar.vy = -2.2;
+  airCar.v = 18;
+  let carTookCrash = false;
+  let deflectedOut = false;
+  let minCenterDist = Infinity;
+  for (let i = 0; i < 20; i++) {
+    stepVehiclePhysics(airCar, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [treeObs] }), 0.02);
+    const dist = Math.hypot(airCar.x - treeObs.x, airCar.z - treeObs.z);
+    if (dist < minCenterDist) minCenterDist = dist;
+    if (airCar.carDamage > 0.05 && airCar.crashEvents.length > 0) carTookCrash = true;
+    if (airCar.vz > 1.0) deflectedOut = true;
+  }
+  assert.equal(treeObs.broken, false, 'trees must stay permanently rigid and never break');
+  assert.equal(treeObs.hp, 1, 'trees must remain at full HP');
+  assert.equal(carTookCrash, true, 'airborne hit against tree must crash and damage the car');
+  assert.equal(deflectedOut, true, 'airborne hit against tree must deflect the vehicle outward');
+  assert.ok(minCenterDist >= treeObs.r + 1.0, `airborne car must never clip inside tree center, minDist=${minCenterDist.toFixed(2)}`);
+
+  // Scenario B: Vehicle dropping vertically from the air onto wide upper tree canopy
+  const dropTree = { x: 0, z: -10, r: 1.1, type: 'pine', hp: 1, broken: false, sW: 1.5, sH: 1.3 };
+  const dropCar = createVehicleState(0, -10.8, 12.6, 0);
+  dropCar.airborne = true;
+  dropCar.vz = -4;
+  dropCar.vy = -10.5;
+  dropCar.v = 4;
+  let dropHit = false;
+  for (let i = 0; i < 25; i++) {
+    stepVehiclePhysics(dropCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [dropTree] }), 0.02);
+    if (dropCar.hitEvents.length > 0) dropHit = true;
+  }
+  assert.equal(dropTree.broken, false, 'canopy-struck tree must remain permanently rigid');
+  assert.equal(dropHit, true, 'landing from air onto a tree canopy must trigger impact event');
+  assert.ok(dropCar.carDamage > 0.05, 'airborne landing onto tree canopy must inflict crash damage');
+  assert.ok(Math.hypot(dropCar.x - dropTree.x, dropCar.z - dropTree.z) >= dropTree.r + 1.2, 'car dropping onto tree must be pushed clear outside trunk/canopy');
+});
+
+test('playtest: displaced rigid obstacle stays solid at live position and shoves on second impact', () => {
+  const displacedRock = {
+    x: 0, z: -20, curX: 0, curZ: -6.0, curGroundY: 0,
+    r: 1.1, type: 'rock', hp: 0, broken: true, hitCooldown: 0,
+  };
+  const car = createVehicleState(0, -1.5, 0, 0);
+  car.vz = -14;
+  car.v = 14;
+  let gotShove = false;
+  for (let i = 0; i < 15; i++) {
+    stepVehiclePhysics(car, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [displacedRock], activeCollapses: [displacedRock] }), 0.02);
+    if (car.hitEvents.some((e) => e.shove && e.obstacle === displacedRock)) {
+      gotShove = true;
+      break;
+    }
+  }
+  assert.equal(gotShove, true, 'second pass into displaced rock must collide rigidly and emit shove event');
+});
+
 

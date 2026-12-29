@@ -53,6 +53,14 @@
       <span id="spd">0 km/h</span>
     </span>
   </div>
+  <div id="navCompass" class="hidden" aria-label="Next target direction">
+    <span id="navArrowDial">
+      <svg id="navArrowSvg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M12 2.2L20 19.8L12 15.6L4 19.8Z" fill="currentColor" stroke="#1a1210" stroke-width="1.6" stroke-linejoin="round"/>
+      </svg>
+    </span>
+    <span id="navDist">0 m</span>
+  </div>
 
   <div id="hitVig"></div>
   <div id="zone"></div>
@@ -60,6 +68,22 @@
   <button class="p" id="brk" type="button" aria-label="Brake and reverse">BRAKE</button>
   <button class="p" id="gas" type="button" aria-label="Race throttle">RACE</button>
   <canvas id="map" width="130" height="130"></canvas>
+
+  <!-- Cinematic Widescreen Letterbox & Post-Wreck Reveal Bar -->
+  <div id="cinemaBars" aria-hidden="true">
+    <div class="cinemaBar top"></div>
+    <div class="cinemaBar bot"></div>
+  </div>
+  <div id="wreckBar" aria-live="polite" aria-label="Vehicle wrecked summary and actions">
+    <div id="wreckInfo">
+      <h2 id="wreckTitle">VEHICLE WRECKED</h2>
+      <div id="wreckMeta">Stage 1 · 0/4 Checkpoints · Peak 0 km/h</div>
+    </div>
+    <div id="wreckActions">
+      <button id="wreckRestartBtn" type="button">Restart Stage</button>
+      <button id="wreckStagesBtn" type="button">All Stages</button>
+    </div>
+  </div>
 
   <!-- Live Interactive 3D Lobby Overlay -->
   <div id="lobby" aria-label="3D Rally Lobby">

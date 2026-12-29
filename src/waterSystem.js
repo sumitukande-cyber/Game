@@ -221,58 +221,6 @@ export function createReactiveWater(
         }
       }
 
-      if (uCarInWater > 0.01) {
-        vec2 rel = p - uCarPos;
-        float along = dot(rel, uCarDir);
-        vec2 rightDir = vec2(-uCarDir.y, uCarDir.x);
-        float signedAcross = dot(rel, rightDir);
-        float across = abs(signedAcross);
-        // Hydrodynamic wave displacement scales strongly with speed^2 AND depth
-        float spdLin = clamp(uCarSpeed / 10.5, 0.12, 2.35);
-        float depthBoost = 0.65 + clamp(uCarDepth / 0.72, 0.0, 1.05);
-        float force = clamp((0.24 + spdLin * spdLin * 1.18) * depthBoost, 0.24, 3.8);
-        // Steering-asymmetric wave surge throws a higher wall toward the outer tires
-        float steerBias = 1.0 + clamp(-sign(signedAcross) * uCarSteer * 0.74, -0.38, 0.85);
-
-        // Curling bow wave crest pushed forward ahead of front bumper & fenders
-        float bowDist = length(vec2(along - 1.72, across * 0.68));
-        float bow = exp(-bowDist * bowDist * 0.58) * 0.34 * force * uCarInWater;
-        h += bow;
-        foam += bow * 5.2;
-
-        // Twin V-shaped side spray wings erupting outward from front wheels
-        float frontWing = exp(-pow((along - 0.88) / 1.42, 2.0)) * exp(-pow((across - (1.12 + spdLin * 0.36)) / 0.64, 2.0));
-        h += frontWing * 0.28 * force * steerBias * uCarInWater;
-        foam += frontWing * 2.15 * force * uCarInWater;
-
-        // Carved dual tire trenches immediately behind FL/FR/RL/RR wheels
-        if (along < 1.4 && along > -13.5) {
-          float tBack = 1.4 - along;
-          float trench = exp(-pow((across - 1.0) / 0.46, 2.0)) * exp(-tBack * 0.21) * force * uCarInWater;
-          h -= trench * 0.20;
-          foam += trench * 1.38;
-        }
-
-        // Rear bumper suction trough / depression
-        float troughDist = length(vec2(along + 1.25, across * 0.88));
-        float trough = exp(-troughDist * troughDist * 0.96) * 0.21 * force * uCarInWater;
-        h -= trough;
-
-        // Divergent Kelvin V-wake arms (~39° wedge) with rolling turbulent crests
-        if (along < 2.4 && along > -26.0) {
-          float back = 2.4 - along;
-          float wakeX = 1.08 + back * (0.36 + spdLin * 0.13);
-          float arm = exp(-pow((across - wakeX) / (0.48 + back * 0.115), 2.0)) * exp(-back * 0.105) * force * steerBias * uCarInWater;
-          float osc = 0.48 + 0.52 * sin(back * 4.8 - t * (6.8 + spdLin * 3.0));
-          h += arm * osc * 0.29;
-          foam += arm * (0.65 + 0.35 * osc) * 1.34;
-
-          // Lingering aerated center trail drifting behind rear axle
-          float track = exp(-pow(across / (1.42 + spdLin * 0.24), 2.0)) * exp(-back * 0.135) * force * uCarInWater;
-          foam += track * 1.05;
-        }
-      }
-
       return h;
     }
 
@@ -455,21 +403,6 @@ export function createReactiveWater(
         }
       }
 
-      // Add subtle Kelvin wake normal slopes around the moving SUV
-      if (uCarInWater > 0.01) {
-        vec2 rel = p - uCarPos;
-        float along = dot(rel, uCarDir);
-        vec2 rightDir = vec2(-uCarDir.y, uCarDir.x);
-        float across = dot(rel, rightDir);
-        if (along < 2.8 && along > -18.0 && abs(across) < 10.0) {
-          float back = max(0.0, 2.2 - along);
-          float wakeX = 1.08 + back * 0.40;
-          float distArm = abs(across) - wakeX;
-          float slopeArm = -sign(across) * sign(distArm) * exp(-distArm * distArm * 1.4) * exp(-back * 0.14) * 0.32 * uCarInWater * clamp(uCarSpeed / 10.0, 0.25, 1.8);
-          grad += rightDir * slopeArm;
-        }
-      }
-
       // Blend high-res 0.125m WaterSim wave slope & foam normals directly onto reflection/lighting normal
       float liveSimFoam = 0.0;
       if (vSimEdge > 0.001 && uSimActive > 0.01) {
@@ -644,7 +577,6 @@ export function createReactiveWater(
     groundHeightAt = heightAt,
     wheelOffsets = DEFAULT_WHEEL_OFFSETS
   ) {
-    const safeDt = Math.min(Math.max(dt || 1 / 60, 0.001), 0.08);
     uniforms.uTime.value = timeSec;
     uniforms.uCarPos.value.set(carX, carZ);
     uniforms.uCarDir.value.set(dirX, dirZ);
@@ -652,100 +584,9 @@ export function createReactiveWater(
     uniforms.uCarSteer.value += (steer - uniforms.uCarSteer.value) * 0.20;
     uniforms.uCarDepth.value += (Math.max(0, depth) - uniforms.uCarDepth.value) * 0.20;
     uniforms.uCarInWater.value += ((inWater ? 1 : 0) - uniforms.uCarInWater.value) * 0.22;
-
-    const absSpd = Math.abs(speed);
-    if (inWater || depth > 0.01) {
-      waterSim.recenter(carX, carZ);
-    }
-
-    // Per-wheel WaterSim.disturb & Spray.emit using actual terrain ground height
-    const rightX = -dirZ;
-    const rightZ = dirX;
-    const wList = Array.isArray(wheelOffsets)
-      ? wheelOffsets
-      : [wheelOffsets.FL, wheelOffsets.FR, wheelOffsets.RL, wheelOffsets.RR];
-    for (let wi = 0; wi < wList.length; wi++) {
-      const w = wList[wi];
-      if (!w) continue;
-      const wx = carX + dirX * w.fwd + rightX * w.right;
-      const wz = carZ + dirZ * w.fwd + rightZ * w.right;
-      const surfY = waterLevel + waterSim.surface(wx, wz);
-      const terrY = groundHeightAt(wx, wz);
-      const wd = Math.max(0, Math.min(1.5, surfY - terrY));
-      if (wd > 0.03 && absSpd > 0.3) {
-        waterSim.disturb(wx, wz, dirX, dirZ, absSpd, wd, safeDt);
-        const frontGain = w.fwd > 0 ? 170 : 80;
-        const exactDrops = absSpd * Math.min(wd, 0.45) * frontGain * safeDt + sprayFrac[wi];
-        const emitN = Math.floor(exactDrops);
-        sprayFrac[wi] = exactDrops - emitN;
-        if (emitN > 0) {
-          spray.emit(
-            emitN,
-            wx,
-            surfY + 0.05,
-            wz,
-            dirX * speed,
-            dirZ * speed,
-            Math.sign(w.right),
-            absSpd
-          );
-        }
-      } else {
-        sprayFrac[wi] = 0;
-      }
-    }
-
-    waterSim.update(safeDt);
-    spray.update(safeDt, waterLevel);
-
-    if (waterSim.isActive) {
-      uniforms.uSimOrigin.value.set(waterSim.originX, waterSim.originZ);
-      uniforms.uSimActive.value = 1.0;
-      waterSim.packToRGBA(simBytes);
-      simTex.needsUpdate = true;
-      wasSimActive = true;
-    } else if (wasSimActive) {
-      uniforms.uSimActive.value = 0.0;
-      waterSim.packToRGBA(simBytes);
-      simTex.needsUpdate = true;
-      wasSimActive = false;
-    }
-
-    if (spray.activeCount > 0) {
-      let ptr = 0;
-      let count = 0;
-      const sPos = spray.position;
-      const sLife = spray.life;
-      for (let i = 0; i < spray.max; i++) {
-        if (sLife[i] <= 0) continue;
-        const sp = i * 3;
-        sprayDrawBuf[ptr++] = sPos[sp];
-        sprayDrawBuf[ptr++] = sPos[sp + 1];
-        sprayDrawBuf[ptr++] = sPos[sp + 2];
-        count++;
-      }
-      sprayGeo.setDrawRange(0, count);
-      sprayPosAttr.needsUpdate = true;
-      sprayPoints.visible = count > 0;
-    } else if (sprayPoints.visible) {
+    if (sprayPoints.visible) {
       sprayGeo.setDrawRange(0, 0);
       sprayPoints.visible = false;
-    }
-
-    const cadence = Math.max(0.044, 0.18 - absSpd * 0.0072);
-    if (inWater && absSpd > 0.5 && timeSec - lastEmitTime > cadence) {
-      lastEmitTime = timeSec;
-      const force = Math.min(1.7, 0.40 + (absSpd * absSpd) / 112 + depth * 0.36);
-      emitSide = (emitSide + 1) % 4;
-      if (emitSide === 0) {
-        addRipple(carX + dirX * 1.25 - rightX * 1.0, carZ + dirZ * 1.25 - rightZ * 1.0, force);
-      } else if (emitSide === 1) {
-        addRipple(carX + dirX * 1.25 + rightX * 1.0, carZ + dirZ * 1.25 + rightZ * 1.0, force);
-      } else if (emitSide === 2) {
-        addRipple(carX - dirX * 1.15 - rightX * 0.96, carZ - dirZ * 1.15 - rightZ * 0.96, force * 0.78);
-      } else {
-        addRipple(carX - dirX * 1.15 + rightX * 0.96, carZ - dirZ * 1.15 + rightZ * 0.96, force * 0.78);
-      }
     }
   }
 

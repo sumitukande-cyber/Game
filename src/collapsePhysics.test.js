@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  RESTORE_MIN_SEC,
+  RESTORE_MAX_SEC,
+  getRestoreDelayForType,
   createCollapseBody,
   stepCollapseBody,
+  stepElementRestoreLifecycle,
   createHousePieceState,
   stepHousePiece,
   computeDamageVisualState,
@@ -89,3 +93,26 @@ test('computeDamageVisualState escalates cracks, hood pop, smoke, fire, and wrec
   assert.equal(dead.headLightL, 0);
   assert.equal(dead.headLightR, 0);
 });
+
+test('every rigid element shifts on impact, stays displaced for 10-20s, and auto-returns cleanly', () => {
+  for (const type of ['post', 'pine', 'rock', 'terrace', 'cliff']) {
+    const delay = getRestoreDelayForType(type);
+    assert.ok(delay >= RESTORE_MIN_SEC && delay <= RESTORE_MAX_SEC, `${type} restoreDelay (${delay}) outside 10-20s`);
+    const body = createCollapseBody({ type, impactSpeed: 14, dirX: 1, dirZ: 0, broken: type !== 'cliff', dmgRatio: 0.8 });
+    let totalReal = 0;
+    for (let i = 0; i < 400; i++) {
+      if (!body.settled) stepCollapseBody(body, 0.02);
+      const done = stepElementRestoreLifecycle(body, 0.05, false);
+      totalReal += 0.05;
+      if (totalReal < 9.8) {
+        assert.equal(done, false, `${type} restored too early at ${totalReal.toFixed(2)}s`);
+      }
+      if (done) break;
+    }
+    assert.ok(body.slideDist > 0.15, `${type} must shift away on impact, got ${body.slideDist}`);
+    assert.equal(body.restored, true, `${type} must finish restoring within 20s`);
+    assert.equal(body.returnEase, 0, `${type} returnEase must reach 0 (original pose)`);
+    assert.ok(totalReal >= RESTORE_MIN_SEC && totalReal <= RESTORE_MAX_SEC, `${type} total restore time ${totalReal.toFixed(2)}s must stay within 10-20s`);
+  }
+});
+

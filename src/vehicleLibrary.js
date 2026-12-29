@@ -30,6 +30,7 @@ function loadGlb(loader, url) {
 function makeDummyMat() {
   return { emissiveIntensity: 0, color: new THREE.Color(0xffffff) };
 }
+const _crackTintColor = new THREE.Color(0xcfd6de);
 
 function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = false } = {}) {
   const root = new THREE.Group();
@@ -49,6 +50,7 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
   rawScene.updateMatrixWorld(true);
 
   const paintMats = [];
+  const glassMats = [];
   const bodyRoughEntries = [];
   let headlightMat = null;
   let brakeLightMat = null;
@@ -94,6 +96,12 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
           m.roughness = 0.08;
           m.metalness = 0.15;
           m.envMapIntensity = 1.5;
+          glassMats.push({
+            mat: m,
+            baseColor: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+            baseOpacity: 0.42,
+            baseRough: 0.08,
+          });
         } else if (mn.includes('chrome') || mn.includes('alloy')) {
           m.envMapIntensity = 1.25;
         } else if (mn.includes('tyre') || mn.includes('rubber')) {
@@ -122,8 +130,8 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
   }
   const groundShiftY = Number.isFinite(minWheelBottom) ? -minWheelBottom : 0;
 
-  // Move non-wheel meshes into modelWrap (inside body so suspension pitch/roll moves chassis)
-  const chassisParts = topNodes.filter((c) => !wheelNodes.includes(c));
+  // Move non-wheel/non-hood meshes into modelWrap (inside body so suspension pitch/roll moves chassis)
+  const chassisParts = topNodes.filter((c) => !wheelNodes.includes(c) && c !== hoodNode);
   for (const part of chassisParts) {
     modelWrap.add(part);
   }
@@ -168,13 +176,181 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     }
   }
 
-  // Keep GLB hood node intact in chassis; use safe pivot stub to avoid clipping on impact
+  // Real articulated GLB hood mounted on cowl hinge in body (-Z forward) space!
   const hoodPivot = new THREE.Group();
-  const baseHoodRotX = 0;
+  const baseHoodPos = new THREE.Vector3(0, 1.39, -0.96);
+  if (hoodNode) {
+    baseHoodPos.set(-hoodNode.position.x, hoodNode.position.y, -hoodNode.position.z);
+    hoodPivot.position.copy(baseHoodPos);
+    const hoodOrient = new THREE.Group();
+    hoodOrient.rotation.y = Math.PI;
+    hoodNode.position.set(0, 0, 0);
+    hoodOrient.add(hoodNode);
+    hoodPivot.add(hoodOrient);
+  }
+  body.add(hoodPivot);
+
+  // Shared lightweight rugged off-road materials matched to GLB silhouette & dimensions
+  const isPickup = spec.id === 'pickup';
+  const trimBlackMat = new THREE.MeshStandardMaterial({ color: 0x1e2126, roughness: 0.82, metalness: 0.16 });
+  const trimMetalMat = new THREE.MeshStandardMaterial({ color: 0x383e46, roughness: 0.45, metalness: 0.62 });
+  const podGlowMat = new THREE.MeshStandardMaterial({ color: 0xfff8e2, emissive: 0xffe4aa, emissiveIntensity: 1.45, roughness: 0.12 });
+  const tailTrimMat = new THREE.MeshStandardMaterial({ color: 0x9c1b14, emissive: 0xff1e10, emissiveIntensity: 0.35, roughness: 0.25 });
+  const cargoPackMat = new THREE.MeshStandardMaterial({ color: 0x8d3428, roughness: 0.84, metalness: 0.05 });
+  const jerryOliveMat = new THREE.MeshStandardMaterial({ color: 0x3b4a31, roughness: 0.56, metalness: 0.28 });
+
+  const addTrimBox = (parent, w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz);
+    m.castShadow = !isLowEnd;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  };
+  const addTrimCyl = (parent, rt, rb, len, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, len, 10), mat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz);
+    m.castShadow = !isLowEnd;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  };
+
+  // Vehicle-calibrated coordinates from real GLB bounding boxes
+  const frontZ = isPickup ? -2.36 : -1.92;
+  const rearZ = isPickup ? 2.46 : 1.82;
+  const halfBodyX = isPickup ? 0.88 : 0.92;
+  const fAxleZ = isPickup ? -1.55 : -1.45;
+  const rAxleZ = isPickup ? 1.55 : 1.25;
+  const roofY = isPickup ? 2.20 : 2.02;
+  const roofZ = isPickup ? -0.35 : -0.34;
+  const mirZ = isPickup ? -0.82 : -0.62;
+  const mirY = isPickup ? 1.52 : 1.38;
+
+  // Front steel bull-bar / pre-runner stinger bumper
   const frontBumperPivot = new THREE.Group();
-  const cargoGroup = new THREE.Group();
+  const baseFrontBumperPos = new THREE.Vector3(0, 0.66, frontZ);
+  frontBumperPivot.position.copy(baseFrontBumperPos);
+  addTrimBox(frontBumperPivot, 1.94, 0.18, 0.22, trimBlackMat, 0, 0, 0);
+  addTrimCyl(frontBumperPivot, 0.036, 0.036, 0.84, trimMetalMat, 0, 0.34, -0.08, 0, 0, Math.PI / 2);
+  for (const sx of [-0.42, 0.42]) {
+    addTrimCyl(frontBumperPivot, 0.034, 0.034, 0.36, trimMetalMat, sx, 0.18, -0.08);
+    addTrimCyl(frontBumperPivot, 0.065, 0.065, 0.05, podGlowMat, sx * 1.4, 0.02, -0.11, Math.PI / 2, 0, 0);
+  }
+  body.add(frontBumperPivot);
+
+  // Roof LED rally light bar
+  const roofLightsGroup = new THREE.Group();
+  roofLightsGroup.position.set(0, roofY, roofZ);
+  addTrimBox(roofLightsGroup, 1.22, 0.06, 0.08, trimBlackMat, 0, -0.02, 0);
+  for (let i = -1.5; i <= 1.5; i += 1) {
+    addTrimCyl(roofLightsGroup, 0.072, 0.072, 0.08, trimBlackMat, i * 0.26, 0.03, 0, Math.PI / 2, 0, 0);
+    addTrimCyl(roofLightsGroup, 0.056, 0.056, 0.03, podGlowMat, i * 0.26, 0.03, -0.045, Math.PI / 2, 0, 0);
+  }
+  body.add(roofLightsGroup);
+
+  // Side rock sliders / nerf bars, flared fenders, mirrors, mudflaps
+  const sideStepGroups = {};
+  const fenderGroups = {};
+  const mudFlapGroups = {};
+  const mirrorGroups = {};
+  for (const sx of [-1, 1]) {
+    const sk = sx < 0 ? 'L' : 'R';
+    const stepG = new THREE.Group();
+    stepG.position.set(sx * (halfBodyX + 0.06), 0.56, 0.02);
+    addTrimBox(stepG, 0.16, 0.07, isPickup ? 1.55 : 1.18, trimBlackMat, 0, 0, 0);
+    body.add(stepG);
+    sideStepGroups[sk] = stepG;
+
+    for (const [fKey, fz] of [['F' + sk, fAxleZ], ['R' + sk, rAxleZ]]) {
+      const fg = new THREE.Group();
+      fg.position.set(sx * (halfBodyX + 0.07), 0.96, fz);
+      addTrimBox(fg, 0.22, 0.09, 0.96, trimBlackMat, 0, 0.08, 0);
+      addTrimBox(fg, 0.20, 0.26, 0.08, trimBlackMat, 0, -0.06, -0.45, -0.30, 0, 0);
+      addTrimBox(fg, 0.20, 0.26, 0.08, trimBlackMat, 0, -0.06, 0.45, 0.30, 0, 0);
+      body.add(fg);
+      fenderGroups[fKey] = fg;
+    }
+
+    const mirG = new THREE.Group();
+    mirG.position.set(sx * (halfBodyX + 0.10), mirY, mirZ);
+    addTrimBox(mirG, 0.16, 0.04, 0.04, trimBlackMat, -sx * 0.05, -0.02, 0);
+    addTrimBox(mirG, 0.11, 0.16, 0.12, trimBlackMat, sx * 0.05, 0.02, 0);
+    body.add(mirG);
+    mirrorGroups[sk] = mirG;
+
+    const mfG = new THREE.Group();
+    mfG.position.set(sx * (halfBodyX + 0.03), 0.42, rearZ - 0.32);
+    addTrimBox(mfG, 0.34, 0.30, 0.04, trimBlackMat, 0, 0, 0, 0.08, 0, 0);
+    body.add(mfG);
+    mudFlapGroups[sk] = mfG;
+  }
+
+  // Right-side A-pillar snorkel
+  const snorkelGroup = new THREE.Group();
+  snorkelGroup.position.set(halfBodyX + 0.06, mirY + 0.20, mirZ - 0.05);
+  addTrimCyl(snorkelGroup, 0.048, 0.048, 0.68, trimBlackMat, 0, -0.08, 0, 0.18, 0, 0);
+  addTrimBox(snorkelGroup, 0.12, 0.12, 0.15, trimBlackMat, 0, 0.28, 0.05);
+  body.add(snorkelGroup);
+
+  // Rear steel bumper / cage guard
+  const rearBumperGroup = new THREE.Group();
+  rearBumperGroup.position.set(0, 0.64, rearZ);
+  addTrimBox(rearBumperGroup, 1.92, 0.20, 0.20, trimBlackMat, 0, 0, 0);
+  for (const sx of [-0.76, 0.76]) {
+    addTrimBox(rearBumperGroup, 0.22, 0.06, 0.04, tailTrimMat, sx, 0, 0.11);
+  }
+  body.add(rearBumperGroup);
+
+  // Rear spare tire assembly
   const spareGroup = new THREE.Group();
+  const baseSparePos = new THREE.Vector3(0, isPickup ? 1.24 : 1.22, rearZ + (isPickup ? 0.02 : -0.10));
+  spareGroup.position.copy(baseSparePos);
+  addTrimCyl(spareGroup, 0.44, 0.44, 0.28, trimBlackMat, 0, 0, 0, Math.PI / 2, 0, 0);
+  addTrimCyl(spareGroup, 0.24, 0.24, 0.30, trimMetalMat, 0, 0, 0, Math.PI / 2, 0, 0);
+  body.add(spareGroup);
+
+  // Rear-right flexible whip antenna
   const antennaPivot = new THREE.Group();
+  antennaPivot.position.set(halfBodyX - 0.04, 1.34, rearZ - 0.16);
+  addTrimCyl(antennaPivot, 0.012, 0.02, 1.38, trimBlackMat, 0, 0.68, 0);
+  body.add(antennaPivot);
+
+  // Expedition bed/roof cargo packs
+  const cargoGroup = new THREE.Group();
+  const roofCrateL = new THREE.Group();
+  roofCrateL.position.set(-0.36, isPickup ? 1.44 : roofY + 0.12, isPickup ? 1.48 : 0.34);
+  addTrimBox(roofCrateL, 0.52, 0.26, 0.64, cargoPackMat, 0, 0, 0);
+  cargoGroup.add(roofCrateL);
+  const jerryCanR = new THREE.Group();
+  jerryCanR.position.set(0.38, isPickup ? 1.44 : roofY + 0.12, isPickup ? 1.48 : 0.34);
+  addTrimBox(jerryCanR, 0.26, 0.30, 0.38, jerryOliveMat, 0, 0, 0);
+  cargoGroup.add(jerryCanR);
+  body.add(cargoGroup);
+
+  const parts = {
+    frontBumper: frontBumperPivot,
+    hood: hoodPivot,
+    roofLights: roofLightsGroup,
+    fenderFL: fenderGroups.FL,
+    fenderFR: fenderGroups.FR,
+    fenderRL: fenderGroups.RL,
+    fenderRR: fenderGroups.RR,
+    mirrorL: mirrorGroups.L,
+    mirrorR: mirrorGroups.R,
+    snorkel: snorkelGroup,
+    sideStepL: sideStepGroups.L,
+    sideStepR: sideStepGroups.R,
+    mudFlapL: mudFlapGroups.L,
+    mudFlapR: mudFlapGroups.R,
+    roofCrateL,
+    jerryCanR,
+    rearBumper: rearBumperGroup,
+    spareWheel: spareGroup,
+    antenna: antennaPivot,
+  };
 
   const primaryPaintMat = paintMats[0] || new THREE.MeshStandardMaterial({ color: spec.defaultColor });
   const headlightLMat = headlightMat || makeDummyMat();
@@ -195,11 +371,13 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     bodyRestY,
     hoodPivot,
     frontBumperPivot,
+    frontBumperRestPos: baseFrontBumperPos,
     cargoGroup,
     spareGroup,
     antennaPivot,
     wheels,
     axles: null,
+    parts,
     paintMat: primaryPaintMat,
     baseColorHex: spec.defaultColor,
     headlightLMat,
@@ -207,7 +385,25 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     headlightMat: resolvedHeadlightMat,
     brakeLightMat: resolvedBrakeMat,
     reverseLightMat,
-    setCrackStage() {},
+    setCrackStage(stage = 0) {
+      const s = Math.max(0, Math.min(3, stage | 0));
+      for (const g of glassMats) {
+        g.mat.opacity = Math.min(0.84, g.baseOpacity + s * 0.13);
+        g.mat.roughness = Math.min(0.68, g.baseRough + s * 0.18);
+        if (g.mat.color) {
+          g.mat.color.copy(g.baseColor).lerp(_crackTintColor, s * 0.22);
+        }
+      }
+    },
+    setDamageTint(sc = 1) {
+      const f = Math.max(0.4, Math.min(1, sc));
+      for (const m of paintMats) {
+        m.color.setHex(api.baseColorHex).multiplyScalar(f);
+      }
+      if (!paintMats.length && api.paintMat && api.paintMat.color) {
+        api.paintMat.color.setHex(api.baseColorHex).multiplyScalar(f);
+      }
+    },
     setPaintColor(hex) {
       api.baseColorHex = hex;
       for (const m of paintMats) {
@@ -228,10 +424,22 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
       }
     },
     resetDamage() {
+      for (const pk in parts) {
+        if (parts[pk]) parts[pk].visible = true;
+      }
       api.setPaintColor(api.baseColorHex);
+      api.setCrackStage(0);
       if (headlightMat) headlightMat.emissiveIntensity = 1.45;
       if (brakeLightMat) brakeLightMat.emissiveIntensity = 0.45;
-      hoodPivot.rotation.set(baseHoodRotX, 0, 0);
+      podGlowMat.emissiveIntensity = 1.45;
+      hoodPivot.position.copy(baseHoodPos);
+      hoodPivot.rotation.set(0, 0, 0);
+      frontBumperPivot.position.copy(baseFrontBumperPos);
+      frontBumperPivot.rotation.set(0, 0, 0);
+      cargoGroup.position.set(0, 0, 0);
+      cargoGroup.rotation.set(0, 0, 0);
+      spareGroup.position.copy(baseSparePos);
+      spareGroup.rotation.set(0, 0, 0);
       body.scale.set(1, 1, 1);
     },
   };
