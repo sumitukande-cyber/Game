@@ -92,8 +92,8 @@ jobs:
       - name: Build Vite web app (dist/)
         run: npm run build
 
-      - name: Run physics, material, collapse, audio, GPU scaler & shader math tests
-        run: npx --yes tsx --test src/vehiclePhysics.test.js src/levels.test.js src/materialPhysics.test.js src/collapsePhysics.test.js src/noise.test.js src/motionBlur.test.js src/audioEngine.test.js src/androidGpuScaler.test.js
+      - name: Run physics, course, material, collapse, audio, GPU scaler & shader math tests
+        run: npx --yes tsx --test src/*.test.js
 
       - name: Install Capacitor Android tooling
         run: npm install --no-save --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
@@ -212,6 +212,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import re
+          import textwrap
           from pathlib import Path
 
           # 1. Android 12+ Game Mode opt-in config (asks OS scheduler to favor GPU performance)
@@ -274,117 +275,138 @@ jobs:
               ma_path = java_candidates[0]
               pkg_match = re.search(r"package\s+([\w.]+);", ma_path.read_text(encoding="utf-8"))
               pkg = pkg_match.group(1) if pkg_match else "com.kashmirrally.game"
-              ma_code = f"""package {pkg};
+              ma_code = textwrap.dedent(f"""\
+              package {pkg};
 
-          import android.content.Context;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.os.PowerManager;
-          import android.view.View;
-          import android.view.Window;
-          import android.view.WindowInsets;
-          import android.view.WindowInsetsController;
-          import android.view.WindowManager;
-          import android.webkit.WebSettings;
-          import android.webkit.WebView;
-          import com.getcapacitor.BridgeActivity;
+              import android.content.Context;
+              import android.graphics.Rect;
+              import android.os.Build;
+              import android.os.Bundle;
+              import android.os.PowerManager;
+              import android.view.View;
+              import android.view.Window;
+              import android.view.WindowInsets;
+              import android.view.WindowInsetsController;
+              import android.view.WindowManager;
+              import android.webkit.WebSettings;
+              import android.webkit.WebView;
+              import com.getcapacitor.Bridge;
+              import com.getcapacitor.BridgeActivity;
+              import java.util.Arrays;
 
-          public class MainActivity extends BridgeActivity {{
+              public class MainActivity extends BridgeActivity {{
 
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {{
-                  super.onCreate(savedInstanceState);
-                  Window window = getWindow();
-                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {{
-                      WindowManager.LayoutParams lp = window.getAttributes();
-                      lp.layoutInDisplayCutoutMode =
-                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                      window.setAttributes(lp);
-                  }}
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {{
-                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                      if (pm != null && pm.isSustainedPerformanceModeSupported()) {{
-                          window.setSustainedPerformanceMode(true);
+                  @Override
+                  public void onCreate(Bundle savedInstanceState) {{
+                      super.onCreate(savedInstanceState);
+                      Window window = getWindow();
+                      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {{
+                          WindowManager.LayoutParams lp = window.getAttributes();
+                          lp.layoutInDisplayCutoutMode =
+                                  WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                          window.setAttributes(lp);
                       }}
-                  }}
-                  applyImmersiveMode();
-                  configureGameWebView();
-              }}
-
-              private void configureGameWebView() {{
-                  if (this.bridge == null) return;
-                  WebView webView = this.bridge.getWebView();
-                  if (webView == null) return;
-                  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-                  webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                      webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
-                  }}
-                  WebSettings settings = webView.getSettings();
-                  settings.setDomStorageEnabled(true);
-                  settings.setMediaPlaybackRequiresUserGesture(false);
-                  settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-              }}
-
-              private void applyImmersiveMode() {{
-                  Window window = getWindow();
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
-                      window.setDecorFitsSystemWindows(false);
-                      WindowInsetsController ctrl = window.getInsetsController();
-                      if (ctrl != null) {{
-                          ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                          ctrl.setSystemBarsBehavior(
-                                  WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {{
+                          PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                          if (pm != null && pm.isSustainedPerformanceModeSupported()) {{
+                              window.setSustainedPerformanceMode(true);
+                          }}
                       }}
-                  }} else {{
-                      window.getDecorView().setSystemUiVisibility(
-                              View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                              | View.SYSTEM_UI_FLAG_FULLSCREEN
-                              | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                              | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                              | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                              | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
-                  }}
-              }}
-
-              @Override
-              public void onResume() {{
-                  super.onResume();
-                  applyImmersiveMode();
-                  configureGameWebView();
-                  if (this.bridge != null && this.bridge.getWebView() != null) {{
-                      this.bridge.getWebView().onResume();
-                      this.bridge.getWebView().resumeTimers();
-                  }}
-              }}
-
-              @Override
-              public void onPause() {{
-                  if (this.bridge != null && this.bridge.getWebView() != null) {{
-                      this.bridge.getWebView().pauseTimers();
-                  }}
-                  super.onPause();
-              }}
-
-              @Override
-              public void onTrimMemory(int level) {{
-                  super.onTrimMemory(level);
-                  // Free WebView memory caches immediately on low-RAM Android devices
-                  if (level >= TRIM_MEMORY_RUNNING_LOW && this.bridge != null && this.bridge.getWebView() != null) {{
-                      this.bridge.getWebView().clearCache(false);
-                  }}
-              }}
-
-              @Override
-              public void onWindowFocusChanged(boolean hasFocus) {{
-                  super.onWindowFocusChanged(hasFocus);
-                  if (hasFocus) {{
                       applyImmersiveMode();
+                      configureGameWebView();
+                  }}
+
+                  private void configureGameWebView() {{
+                      Bridge capBridge = getBridge();
+                      if (capBridge == null) return;
+                      WebView webView = capBridge.getWebView();
+                      if (webView == null) return;
+                      webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                      webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                          webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+                      }}
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+                          webView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {{
+                              int w = r - l;
+                              int h = b - t;
+                              if (w > 0 && h > 0) {{
+                                  int band = Math.min(h / 2, (int) (220 * getResources().getDisplayMetrics().density));
+                                  v.setSystemGestureExclusionRects(Arrays.asList(
+                                      new Rect(0, h - band, w / 3, h),
+                                      new Rect((w * 2) / 3, h - band, w, h)
+                                  ));
+                              }}
+                          }});
+                      }}
+                      WebSettings settings = webView.getSettings();
+                      settings.setDomStorageEnabled(true);
+                      settings.setMediaPlaybackRequiresUserGesture(false);
+                      settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+                  }}
+
+                  private void applyImmersiveMode() {{
+                      Window window = getWindow();
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+                          window.setDecorFitsSystemWindows(false);
+                          WindowInsetsController ctrl = window.getInsetsController();
+                          if (ctrl != null) {{
+                              ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                              ctrl.setSystemBarsBehavior(
+                                      WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                          }}
+                      }} else {{
+                          window.getDecorView().setSystemUiVisibility(
+                                  View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                  | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                  | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+                      }}
+                  }}
+
+                  @Override
+                  public void onResume() {{
+                      super.onResume();
+                      applyImmersiveMode();
+                      configureGameWebView();
+                      Bridge capBridge = getBridge();
+                      if (capBridge != null && capBridge.getWebView() != null) {{
+                          capBridge.getWebView().onResume();
+                          capBridge.getWebView().resumeTimers();
+                      }}
+                  }}
+
+                  @Override
+                  public void onPause() {{
+                      Bridge capBridge = getBridge();
+                      if (capBridge != null && capBridge.getWebView() != null) {{
+                          capBridge.getWebView().pauseTimers();
+                      }}
+                      super.onPause();
+                  }}
+
+                  @Override
+                  public void onTrimMemory(int level) {{
+                      super.onTrimMemory(level);
+                      // Free WebView memory caches immediately on low-RAM Android devices
+                      Bridge capBridge = getBridge();
+                      if (level >= TRIM_MEMORY_RUNNING_LOW && capBridge != null && capBridge.getWebView() != null) {{
+                          capBridge.getWebView().clearCache(false);
+                      }}
+                  }}
+
+                  @Override
+                  public void onWindowFocusChanged(boolean hasFocus) {{
+                      super.onWindowFocusChanged(hasFocus);
+                      if (hasFocus) {{
+                          applyImmersiveMode();
+                      }}
                   }}
               }}
-          }}
-          """
+              """)
               ma_path.write_text(ma_code, encoding="utf-8")
               print(f"Updated {ma_path} for package {pkg}")
           else:

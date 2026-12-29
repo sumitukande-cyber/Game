@@ -441,3 +441,43 @@ test('landing from high jump triggers progressive grip recovery back to full tra
   assert.ok(s.landGripRecover > 0.98, `expected traction to recover progressively to ~1.0, got ${s.landGripRecover.toFixed(2)}`);
 });
 
+test('per-level gripScale and mudDrag scale traction and mud resistance cleanly', () => {
+  const sNormal = createVehicleState(0, 0, 0, 0);
+  const sLowGrip = createVehicleState(0, 0, 0, 0);
+  sNormal.vx = 6; sNormal.vz = -16; sNormal.v = 16;
+  sLowGrip.vx = 6; sLowGrip.vz = -16; sLowGrip.v = 16;
+  runSteps(sNormal, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ surfaceAt: () => 'gravel', onRoadAt: () => false, gripScale: 1.0 }), 12, 0.03);
+  runSteps(sLowGrip, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ surfaceAt: () => 'gravel', onRoadAt: () => false, gripScale: 0.72 }), 12, 0.03);
+  assert.ok(Math.abs(sLowGrip.slipAngle) > Math.abs(sNormal.slipAngle), 'lower gripScale produces wider drift slip angle');
+
+  const mEasy = createVehicleState(0, 0, 0, 0);
+  const mHeavy = createVehicleState(0, 0, 0, 0);
+  mEasy.vz = -12; mEasy.v = 12;
+  mHeavy.vz = -12; mHeavy.v = 12;
+  runSteps(mEasy, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ surfaceAt: () => 'mud', onRoadAt: () => false, mudDrag: 1.0 }), 25, 0.03);
+  runSteps(mHeavy, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ surfaceAt: () => 'mud', onRoadAt: () => false, mudDrag: 1.45 }), 25, 0.03);
+  assert.ok(mHeavy.v < mEasy.v, `higher mudDrag slows vehicle more in mud: heavy=${mHeavy.v.toFixed(2)}, easy=${mEasy.v.toFixed(2)}`);
+});
+
+test('mid-air steering rolls and turns smoothly without complete flipping', () => {
+  const dropQ = flatQuery({ groundAt: (x, z) => (z < -1 ? 0 : 8) });
+  const s = createVehicleState(0, 0, 8, 0);
+  s.vx = 0; s.vz = -20; s.v = 20;
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, dropQ, 4, 0.03);
+  assert.ok(s.airborne, 'expected airborne state');
+  const yawStart = s.a;
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 1 }, dropQ, 8, 0.03);
+  assert.ok(s.a > yawStart + 0.04, 'expected mid-air steer yaw adjustment');
+  assert.ok(Math.abs(s.pitch) < 0.65 && Math.abs(s.roll) < 0.60, 'expected pitch and roll bounded without full flip');
+});
+
+test('instant brake bite decelerates strongly on the very first frame of input', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ surfaceAt: () => 'road' });
+  s.vz = -22; s.v = 22;
+  stepVehiclePhysics(s, { gas: 0, brk: 1, steerTarget: 0 }, q, 0.03);
+  const firstFrameDrop = 22 - s.v;
+  assert.ok(firstFrameDrop >= 0.45, `expected strong immediate first-frame brake bite >= 0.45 m/s, got ${firstFrameDrop.toFixed(3)}`);
+  assert.equal(s.braking, true, 'expected braking flag immediately active');
+});
+

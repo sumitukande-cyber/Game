@@ -214,7 +214,7 @@ function makeFourCylinderEngineBuffer(ctx) {
 /** Pre-baked granular pebble/gravel tire roll buffer (natural discrete tiny rock ticks). */
 function makeGravelTextureBuffer(ctx) {
   const sr = ctx.sampleRate;
-  const len = Math.floor(sr * 3.0);
+  const len = Math.floor(sr * 1.8);
   const buf = ctx.createBuffer(1, len, sr);
   const d = buf.getChannelData(0);
 
@@ -224,14 +224,14 @@ function makeGravelTextureBuffer(ctx) {
     lp = lp * 0.82 + (Math.random() * 2 - 1) * 0.18;
     d[i] = lp * 0.16;
   }
-  // Scatter hundreds of individual pebble crunch taps
-  const pebbles = 420;
+  // Scatter discrete pebble crunch taps
+  const pebbles = 220;
   for (let p = 0; p < pebbles; p++) {
-    const start = Math.floor(Math.random() * (len - 220));
+    const start = Math.floor(Math.random() * (len - 200));
     const amp = 0.2 + Math.random() * 0.65;
     const decay = 0.03 + Math.random() * 0.09;
     const freq = 0.28 + Math.random() * 0.48;
-    for (let k = 0; k < 200; k++) {
+    for (let k = 0; k < 160; k++) {
       const env = Math.exp(-k * decay);
       d[start + k] += Math.sin(k * freq) * env * amp * (0.45 + 0.55 * Math.random());
     }
@@ -242,7 +242,7 @@ function makeGravelTextureBuffer(ctx) {
 /** Pre-baked calm rainfall droplet-on-leaves buffer (sparse organic taps, soothing not static). */
 function makeRainDropletBuffer(ctx) {
   const sr = ctx.sampleRate;
-  const len = Math.floor(sr * 4.5);
+  const len = Math.floor(sr * 2.5);
   const buf = ctx.createBuffer(1, len, sr);
   const d = buf.getChannelData(0);
 
@@ -253,13 +253,13 @@ function makeRainDropletBuffer(ctx) {
     d[i] = b0 * 0.14;
   }
   // Sparse distinct leaf raindrops
-  const drops = 520;
+  const drops = 260;
   for (let i = 0; i < drops; i++) {
-    const s = Math.floor(Math.random() * (len - 360));
+    const s = Math.floor(Math.random() * (len - 260));
     const amp = 0.08 + Math.random() * 0.26;
     const tau = 35 + Math.random() * 85;
     const w = (850 + Math.random() * 2200) * Math.PI * 2 / sr;
-    for (let k = 0; k < 340; k++) {
+    for (let k = 0; k < 240; k++) {
       d[s + k] += Math.sin(k * w) * Math.exp(-k / tau) * amp;
     }
   }
@@ -276,6 +276,8 @@ export function createAudioEngine() {
   let rainBuf = null;
 
   let initialized = false;
+  let graphsBuilt = false;
+  let graphScheduled = false;
   let muted = false;
   let paused = false;
   let engineOn = true;
@@ -321,45 +323,12 @@ export function createAudioEngine() {
     return { src, filter, gain };
   }
 
-  function init() {
-    if (initialized) return;
-    if (typeof window === 'undefined') return;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    try {
-      ctx = new AudioCtx();
-    } catch (_) {
-      return;
-    }
-    initialized = true;
+  function buildAudioGraph() {
+    if (graphsBuilt || !ctx || !master) return;
+    graphsBuilt = true;
 
-    master = ctx.createGain();
-    master.gain.value = muted || paused ? 0 : 0.78;
-
-    // Gentle mastering low-shelf + soft compressor for warm, full, speaker-safe real-world sound
-    const warmShelf = ctx.createBiquadFilter();
-    warmShelf.type = 'lowshelf';
-    warmShelf.frequency.value = 140;
-    warmShelf.gain.value = 3.0;
-
-    const airCut = ctx.createBiquadFilter();
-    airCut.type = 'lowpass';
-    airCut.frequency.value = 6800; // removes brittle digital fizz
-
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -12;
-    comp.knee.value = 16;
-    comp.ratio.value = 4;
-    comp.attack.value = 0.008;
-    comp.release.value = 0.22;
-
-    master.connect(warmShelf);
-    warmShelf.connect(airCut);
-    airCut.connect(comp);
-    comp.connect(ctx.destination);
-
-    noisePink = makeNaturalNoiseBuffer(ctx, 4.0, false);
-    noiseBrown = makeNaturalNoiseBuffer(ctx, 4.0, true);
+    noisePink = makeNaturalNoiseBuffer(ctx, 2.5, false);
+    noiseBrown = makeNaturalNoiseBuffer(ctx, 2.5, true);
     engBuf = makeFourCylinderEngineBuffer(ctx);
     gravelBuf = makeGravelTextureBuffer(ctx);
     rainBuf = makeRainDropletBuffer(ctx);
@@ -448,6 +417,49 @@ export function createAudioEngine() {
     forestBedGain = fbed.gain;
   }
 
+  function init() {
+    if (initialized) return;
+    if (typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      ctx = new AudioCtx();
+    } catch (_) {
+      return;
+    }
+    initialized = true;
+
+    master = ctx.createGain();
+    master.gain.value = muted || paused ? 0 : 0.78;
+
+    // Gentle mastering low-shelf + soft compressor for warm, full, speaker-safe real-world sound
+    const warmShelf = ctx.createBiquadFilter();
+    warmShelf.type = 'lowshelf';
+    warmShelf.frequency.value = 140;
+    warmShelf.gain.value = 3.0;
+
+    const airCut = ctx.createBiquadFilter();
+    airCut.type = 'lowpass';
+    airCut.frequency.value = 6800; // removes brittle digital fizz
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -12;
+    comp.knee.value = 16;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.008;
+    comp.release.value = 0.22;
+
+    master.connect(warmShelf);
+    warmShelf.connect(airCut);
+    airCut.connect(comp);
+    comp.connect(ctx.destination);
+
+    if (!graphScheduled) {
+      graphScheduled = true;
+      setTimeout(buildAudioGraph, 0);
+    }
+  }
+
   function unlock() {
     if (!initialized) init();
     if (ctx && ctx.state === 'suspended' && !paused) {
@@ -476,7 +488,7 @@ export function createAudioEngine() {
   }
 
   function ready() {
-    return !!(ctx && master && !muted && !paused && ctx.state === 'running');
+    return !!(graphsBuilt && ctx && master && !muted && !paused && ctx.state === 'running');
   }
 
   function playNoiseBurst(buf, duration, freqStart, freqEnd, gainPeak, q = 0.8, type = 'lowpass') {
@@ -882,7 +894,7 @@ export function createAudioEngine() {
     if (gravelPingCooldown > 0) gravelPingCooldown -= dt;
     if (creakCooldown > 0) creakCooldown -= dt;
     if (startGrace > 0) startGrace -= dt;
-    if (!ctx || !initialized || muted || paused || ctx.state !== 'running') return;
+    if (!ready()) return;
 
     const effState = { ...state, engineOn: state.engineOn !== undefined ? state.engineOn : engineOn };
     const p = computeAudioParams(effState);

@@ -9,9 +9,16 @@
 import * as THREE from 'three';
 import { createHousePieceState, stepHousePiece } from './collapsePhysics.js';
 
+function applyUV2(geo, ensureUV2 = null) {
+  if (ensureUV2) return ensureUV2(geo);
+  if (geo && geo.attributes && geo.attributes.uv && !geo.attributes.uv2) {
+    geo.setAttribute('uv2', geo.attributes.uv);
+  }
+  return geo;
+}
+
 function makeBox(parent, w, h, d, mat, x, y, z, rx = 0, ry = 0, rz = 0, castSh = true, ensureUV2 = null) {
-  const geo = new THREE.BoxGeometry(w, h, d);
-  if (ensureUV2) ensureUV2(geo);
+  const geo = applyUV2(new THREE.BoxGeometry(w, h, d), ensureUV2);
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
@@ -30,7 +37,7 @@ function makeGableGeo(width, height, depth) {
   shape.closePath();
   const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
   geo.translate(0, 0, -depth * 0.5);
-  return geo;
+  return applyUV2(geo);
 }
 
 /**
@@ -449,16 +456,25 @@ export function buildDestructibleCrateStack(scene, x, z, y, woodLight, woodDark,
 export function buildDestructibleBarrelStack(scene, x, z, y, redMat, metalMat, castSh = false) {
   const group = new THREE.Group();
   group.position.set(x, y, z);
-  const geo = new THREE.CylinderGeometry(0.38, 0.38, 1.02, 10);
+  const geo = applyUV2(new THREE.CylinderGeometry(0.38, 0.38, 1.02, 14));
+  const hoopGeo = new THREE.TorusGeometry(0.385, 0.022, 6, 14);
   const pieces = [];
   const positions = [[-0.44, 0.51, 0.18], [0.44, 0.51, 0.14], [0.02, 0.51, -0.52], [-0.04, 1.52, 0.04]];
   positions.forEach(([px, py, pz], i) => {
+    const drumGroup = new THREE.Group();
     const m = new THREE.Mesh(geo, i % 2 === 0 ? redMat : metalMat);
-    m.position.set(px, py, pz);
     m.castShadow = castSh;
     m.receiveShadow = true;
-    group.add(m);
-    trackPiece(pieces, m, 'window', 0.38);
+    drumGroup.add(m);
+    for (const hy of [-0.18, 0.18]) {
+      const hoop = new THREE.Mesh(hoopGeo, metalMat);
+      hoop.rotation.x = Math.PI / 2;
+      hoop.position.y = hy;
+      drumGroup.add(hoop);
+    }
+    drumGroup.position.set(px, py, pz);
+    group.add(drumGroup);
+    trackPiece(pieces, drumGroup, 'window', 0.38);
   });
   return finalizePropStruct(scene, group, x, y, z, 1.35, 'barrel', pieces);
 }
@@ -489,7 +505,7 @@ export function buildDestructibleTemple(scene, x, z, y, { rockMat, brassRoofMat,
   for (let i = 0; i < 3; i++) {
     const base = makeBox(group, 7 - i * 2, 2, 7 - i * 2, stoneM, 0, 1 + i * 2.6, 0, 0, 0, 0, castSh);
     trackPiece(pieces, base, 'tier', 1.0);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(6 - i * 1.6, 1.2, 4), brassRoofMat);
+    const roof = new THREE.Mesh(applyUV2(new THREE.ConeGeometry(6 - i * 1.6, 1.2, 4)), brassRoofMat);
     roof.position.set(0, 2.5 + i * 2.6, 0);
     roof.rotation.y = Math.PI / 4;
     roof.castShadow = castSh;

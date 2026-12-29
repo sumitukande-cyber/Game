@@ -7,6 +7,7 @@ import {
   getLevelsForMap,
   isMapUnlocked,
   getLevelById,
+  getLevelDifficultyProfile,
   isLevelUnlocked,
   getHighestUnlockedLevel,
   TESTING_UNLOCK_ALL,
@@ -33,6 +34,7 @@ test('campaign contains 20 levels across 2 maps with Level 10 at 3:20 (200s)', (
     assert.equal(lv.id, i + 1);
     assert.ok(LEVEL_TIERS[lv.tier], `unknown tier ${lv.tier}`);
     assert.ok(lv.checkpoints.length >= 4, `level ${lv.id} needs >= 4 checkpoints`);
+    assert.ok(typeof lv.courseStyle === 'string' && lv.courseStyle.length > 0, `level ${lv.id} needs courseStyle`);
     assert.ok(Math.abs(lv.spawn.x) <= 320 && Math.abs(lv.spawn.z) <= 320);
     for (const cp of lv.checkpoints) {
       assert.ok(Math.abs(cp.x) <= 320 && Math.abs(cp.z) <= 320, `level ${lv.id} cp out of bounds`);
@@ -46,19 +48,30 @@ test('campaign contains 20 levels across 2 maps with Level 10 at 3:20 (200s)', (
       assert.ok(tierOrder[lv.tier] >= tierOrder[prev.tier], `level ${lv.id} tier must progress monotonically`);
       assert.ok(lv.damageMult >= prev.damageMult, `level ${lv.id} damageMult should scale upward`);
       assert.ok(lv.fogScale <= prev.fogScale, `level ${lv.id} fog visibility should tighten or stay equal`);
+      assert.ok(lv.gripScale <= prev.gripScale, `level ${lv.id} gripScale should tighten across levels`);
+      assert.ok(lv.mudDrag >= prev.mudDrag, `level ${lv.id} mudDrag should scale upward`);
+      assert.ok(lv.hazardLevel > prev.hazardLevel, `level ${lv.id} hazardLevel should advance each stage`);
     }
   }
 });
 
-test('getLevelById, computeStars, and formatTime work cleanly', () => {
+test('getLevelById, getLevelDifficultyProfile, computeStars, and formatTime work cleanly', () => {
   assert.equal(getLevelById(5).name, 'Deep Jungle Trail');
   assert.equal(getLevelById(11).map, 'forest');
   assert.equal(getLevelById(999).id, 1);
+  const p1 = getLevelDifficultyProfile(1);
+  const p10 = getLevelDifficultyProfile(10);
+  const p20 = getLevelDifficultyProfile(20);
+  assert.ok(p10.gripScale < p1.gripScale);
+  assert.ok(p20.mudDrag > p1.mudDrag);
   const lv1 = getLevelById(1);
   assert.equal(computeStars(lv1, lv1.timeLimit * 0.55, 0.1), 3);
   assert.equal(computeStars(lv1, lv1.timeLimit * 0.30, 0.5), 2);
   assert.equal(computeStars(lv1, 5, 0.8), 1);
+  const lv10 = getLevelById(10);
+  assert.equal(lv10.timeLimit, 200);
   assert.equal(formatTime(75.2), '1:16');
+  assert.equal(formatTime(200), '3:20');
   assert.equal(formatTime(0), '0:00');
 });
 

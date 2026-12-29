@@ -10,7 +10,7 @@
  */
 import * as THREE from 'three';
 
-export function createMotionParticles(scene, particleTex, { maxParticles = 420 } = {}) {
+export function createMotionParticles(scene, particleTex, { maxParticles = 420, maxPointSize = 84.0 } = {}) {
   const pos = new Float32Array(maxParticles * 3);
   const col = new Float32Array(maxParticles * 3);
   const size = new Float32Array(maxParticles);
@@ -40,13 +40,15 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420 }
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: particleTex },
-      uPixelScale: { value: Math.min(window.devicePixelRatio || 1, 2) * 260.0 },
+      uPixelScale: { value: Math.min(window.devicePixelRatio || 1, 2) * 235.0 },
+      uMaxPointSize: { value: maxPointSize },
     },
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
       attribute float aSize;
       attribute float aAlpha;
       uniform float uPixelScale;
+      uniform float uMaxPointSize;
       varying vec3 vColor;
       varying float vAlpha;
       void main() {
@@ -54,7 +56,7 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420 }
         vAlpha = aAlpha;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         float dist = max(-mv.z, 0.5);
-        gl_PointSize = clamp(aSize * uPixelScale / dist, 1.0, 128.0);
+        gl_PointSize = clamp(aSize * uPixelScale / dist, 1.0, uMaxPointSize);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -146,9 +148,9 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420 }
       pos[o + 1] += vel[o + 1] * dt;
       pos[o + 2] += vel[o + 2] * dt;
 
-      // Soft ramp-in then natural dissipation fade
+      // Soft ramp-in then crisp natural dissipation fade (never lingers in mid-air!)
       const fadeIn = Math.min(1.0, p / 0.12);
-      const fadeOut = Math.pow(1.0 - p, 1.4);
+      const fadeOut = Math.pow(1.0 - p, 1.75);
       alpha[i] = baseAlpha[i] * fadeIn * fadeOut;
       size[i] = baseSize[i] + growRate[i] * p;
     }

@@ -233,11 +233,15 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   quadScene.add(quad);
 
+  let postBypass = false;
+
   function setSize(w, h, ratio = dpr) {
     const rw = Math.max(1, Math.floor(w * ratio));
     const rh = Math.max(1, Math.floor(h * ratio));
-    target.setSize(rw, rh);
-    maskTarget.setSize(Math.max(1, Math.floor(rw * 0.5)), Math.max(1, Math.floor(rh * 0.5)));
+    if (!postBypass) {
+      target.setSize(rw, rh);
+      maskTarget.setSize(Math.max(1, Math.floor(rw * 0.5)), Math.max(1, Math.floor(rh * 0.5)));
+    }
     uniforms.uTexel.value.set(1 / rw, 1 / rh);
   }
 
@@ -268,6 +272,15 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
   }
 
   function render(scene, camera, params, impactFlash = 0, foregroundObject = null) {
+    if (postBypass) {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+      return;
+    }
+    renderer.toneMapping = THREE.NoToneMapping;
+
     const prevStrength = uniforms.uStrength.value;
     const prevPan = uniforms.uPan.value.x;
     const prevChroma = uniforms.uChroma.value;
@@ -301,9 +314,10 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     quad.geometry.dispose();
   }
 
-  function setQuality({ blurSamples = 10, bloomEnabled = true } = {}) {
+  function setQuality({ blurSamples = 10, bloomEnabled = true, postBypass: nextBypass = false } = {}) {
     uniforms.uSampleCount.value = Math.max(4, Math.min(10, blurSamples));
     uniforms.uBloomEnabled.value = bloomEnabled ? 1.0 : 0.0;
+    postBypass = Boolean(nextBypass);
   }
 
   return { render, setSize, setQuality, dispose, uniforms };

@@ -341,8 +341,10 @@ function stepSingle(s, input, query, dt) {
     s.landGripRecover = Math.min(1.0, s.landGripRecover + dt * 3.1);
   }
 
-  // Surface grip & buoyancy-adjusted traction
-  const baseMu = surf.mu;
+  // Surface grip & buoyancy-adjusted traction (scaled by stage gripScale)
+  const stageGripScale = clamp(query.gripScale !== undefined ? query.gripScale : 1.0, 0.65, 1.15);
+  const stageMudDrag = clamp(query.mudDrag !== undefined ? query.mudDrag : 1.0, 0.80, 1.80);
+  const baseMu = surf.mu * stageGripScale;
   const surfaceMu = baseMu * waterInfo.muMult * s.landGripRecover;
   const buoyancyLoad = 1.0 - waterInfo.deepRatio * 0.16;
   const tractionFactor = clamp(surfaceMu * (0.35 + 0.65 * cosNormal) * buoyancyLoad, 0.22, 1.05);
@@ -429,12 +431,12 @@ function stepSingle(s, input, query, dt) {
         const maxBrake = (surfaceName === 'snow' ? 11.5 : surfaceName === 'mud' ? 12.2 : road ? 22.8 : 17.8) * waterInfo.muMult;
         const gripWeight = 0.45 + 0.55 * cosNormal;
         const effBias = 0.82 + 0.36 * s.frontWeightRatio;
-        const bDecel = maxBrake * (0.28 + 0.72 * s.brakePressure) * gripWeight * effBias * s.landGripRecover;
+        const bDecel = maxBrake * (0.78 + 0.22 * s.brakePressure) * gripWeight * effBias * s.landGripRecover;
         fwdSpeed = Math.max(0, fwdSpeed - bDecel * dt);
         appliedLongAccel -= bDecel;
       } else if (fwdSpeed > -10.5) {
         // Strong 4x4 low-range reverse torque to back out of ravines/riverbanks
-        const revAccel = 11.8 * Math.max(tractionFactor, 0.82) * (0.45 + 0.55 * s.brakePressure);
+        const revAccel = 11.8 * Math.max(tractionFactor, 0.82) * (0.85 + 0.15 * s.brakePressure);
         fwdSpeed -= revAccel * dt;
         appliedLongAccel -= revAccel;
       }
@@ -445,7 +447,8 @@ function stepSingle(s, input, query, dt) {
     const slopePullLat = GRAVITY * sinRight * 0.48;
 
     // Surface rolling resistance (kept realistic so road hits 119 km/h cleanly while mud drags heavily)
-    const baseRoll = road ? 0.068 : rocky > 0.35 ? 0.28 : (0.14 + surf.roll * 2.1);
+    const mudMult = surfaceName === 'mud' ? stageMudDrag : 1.0;
+    const baseRoll = road ? 0.068 : rocky > 0.35 ? 0.28 : (0.14 + surf.roll * 2.1 * mudMult);
     const rollResist = baseRoll + waterInfo.rollResistAdd;
 
     // Natural gear engine braking when off throttle (stronger downhill & in lower gears)
@@ -481,7 +484,7 @@ function stepSingle(s, input, query, dt) {
 
     // Combined Pacejka-lite traction circle + rear-axle trail-brake/power oversteer feel
     const loadRatio = clamp(Math.abs(appliedLongAccel) / 26.0, 0, 0.42);
-    const baseGrip = surf.latGrip * waterInfo.muMult * s.landGripRecover;
+    const baseGrip = surf.latGrip * stageGripScale * waterInfo.muMult * s.landGripRecover;
     const grip = baseGrip * (0.45 + 0.55 * cosNormal) * (1 - loadRatio) * (0.58 + 0.42 * pacejkaLat);
     latSpeed *= Math.exp(-grip * dt);
 
@@ -503,10 +506,11 @@ function stepSingle(s, input, query, dt) {
     s.braking = false;
     s.reversing = false;
     s.drifting = false;
-    // Aerodynamic drag & minimal mid-air yaw control
+    // Aerodynamic drag & subtle directional mid-air steering feel for smooth landings
     fwdSpeed *= Math.exp(-0.10 * dt);
     latSpeed *= Math.exp(-0.16 * dt);
-    s.a += s.st * 0.22 * clamp(fwdSpeed / 10, -1, 1) * dt;
+    const airSteerScale = clamp(Math.abs(fwdSpeed) / 10, 0.25, 1) * Math.sign(fwdSpeed || 1);
+    s.a += s.st * 0.44 * airSteerScale * dt;
     s.yawRate = (s.a - prevA) / Math.max(dt, 0.001);
   }
 
@@ -733,8 +737,12 @@ function stepSingle(s, input, query, dt) {
   const tRear = (wHeights.RL + wHeights.RR) * 0.5;
   const tLeft = (wHeights.FL + wHeights.RL) * 0.5;
   const tRight = (wHeights.FR + wHeights.RR) * 0.5;
-  const terrainPitch = s.airborne ? clamp(s.vy * 0.032, -0.28, 0.28) : Math.atan2(tFront - tRear, WHEELBASE);
-  const terrainRoll = s.airborne ? s.roll * 0.96 : Math.atan2(tRight - tLeft, TRACK_WIDTH);
+  const terrainPitch = s.airborne
+    ? clamp(s.vy * 0.032 + (gas ? 0.075 : 0) - (brk ? 0.095 : 0), -0.32, 0.32)
+    : Math.atan2(tFront - tRear, WHEELBASE);
+  const terrainRoll = s.airborne
+    ? clamp(s.roll * 0.94 + s.st * 0.14, -0.26, 0.26)
+    : Math.atan2(tRight - tLeft, TRACK_WIDTH);
 
   // Weight transfer torques: rear squat under gas, front dive under brake, natural body roll in turns
   const squatDivePitch = clamp(s.longAccel * 0.0072, -0.13, 0.105);

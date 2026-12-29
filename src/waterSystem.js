@@ -45,6 +45,7 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
   const reflCam = new THREE.PerspectiveCamera();
   const _camPos = new THREE.Vector3();
   const _lookDir = new THREE.Vector3();
+  const _reflDir = new THREE.Vector3();
   const _up = new THREE.Vector3();
   const _target = new THREE.Vector3();
 
@@ -223,30 +224,24 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       );
     }
     float fbm(vec2 p) {
-      float s = 0.0;
-      float a = 0.5;
-      for (int i = 0; i < 3; i++) {
-        s += a * vnoise(p);
-        p = p * 2.07 + vec2(1.7, 9.2);
-        a *= 0.5;
-      }
+      float s = 0.55 * vnoise(p);
+      p = p * 2.13 + vec2(1.7, 9.2);
+      s += 0.30 * vnoise(p);
       return s;
     }
 
-    float baseRipple(vec2 p, float t) {
-      float h = fbm(p * 0.65 + vec2(t * 0.42, -t * 0.28)) * 0.24;
-      h += fbm(p * 1.45 - vec2(t * 0.58, t * 0.36)) * 0.14;
-      h += sin(p.x * 0.27 + t * 1.45) * 0.06 + sin(p.y * 0.34 - t * 1.25) * 0.05;
-      return h;
+    vec2 baseWaveGrad(vec2 p, float t) {
+      // Analytic wave normal gradient + single micro-ripple detail (eliminates 6x fbm finite-diff stalls on mobile!)
+      float gx = cos(p.x * 0.27 + t * 1.45) * 0.08 + cos(p.x * 0.72 + p.y * 0.55 - t * 1.8) * 0.05;
+      float gz = cos(p.y * 0.34 - t * 1.25) * 0.07 + cos(p.y * 0.85 - p.x * 0.42 + t * 1.6) * 0.05;
+      float micro = (vnoise(p * 1.45 + vec2(t * 0.45, -t * 0.32)) - 0.5) * 0.22;
+      float micro2 = (vnoise(p * 2.65 - vec2(t * 0.62, t * 0.41)) - 0.5) * 0.14;
+      return vec2(gx + micro, gz + micro2) * 1.35;
     }
 
     void main() {
       vec2 p = vWorldPos.xz;
-      float eps = 0.18;
-      float hc = baseRipple(p, uTime);
-      float hx = baseRipple(p + vec2(eps, 0.0), uTime);
-      float hz = baseRipple(p + vec2(0.0, eps), uTime);
-      vec2 grad = vec2(hc - hx, hc - hz) * 1.45;
+      vec2 grad = baseWaveGrad(p, uTime);
 
       // Single-pass analytic ripple gradient so HDRI sky reflections bend across every car wake ring
       for (int i = 0; i < ${MAX_RIPPLES}; i++) {
@@ -283,7 +278,7 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
 
       vec3 R = reflect(-V, N);
       float rElev = clamp(R.y, 0.0, 1.0);
-      vec3 skyRefl = mix(vec3(0.816, 0.847, 0.871), vec3(0.26, 0.44, 0.69), pow(rElev, 0.58));
+      vec3 skyRefl = mix(vec3(0.875, 0.525, 0.282), vec3(0.24, 0.29, 0.44), pow(rElev, 0.58));
 
       // Projective planar reflection perturbed by live wave & wake normals
       vec2 ndc = vClipPos.xy / max(vClipPos.w, 0.001);
@@ -295,11 +290,11 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       vec3 envRefl = mix(skyRefl, planarCol, reflBlend);
 
       vec3 H = normalize(uSunDir + V);
-      float specTight = pow(max(dot(N, H), 0.0), 195.0) * 2.6;
-      float specSoft  = pow(max(dot(N, H), 0.0), 28.0) * 0.36;
-      // Crisp dancing sun sparkles on churned turbulent wake crests
+      float specTight = pow(max(dot(N, H), 0.0), 195.0) * 2.8;
+      float specSoft  = pow(max(dot(N, H), 0.0), 28.0) * 0.42;
+      // Crisp dancing golden-orange sun sparkles on churned turbulent wake crests
       float glintNoise = smoothstep(0.66, 0.94, fbm(p * 3.8 + vec2(uTime * 1.4, -uTime * 1.1)));
-      vec3 sunGlint = vec3(1.0, 0.95, 0.86) * (specTight + specSoft + glintNoise * vWaveFoam * 0.48);
+      vec3 sunGlint = vec3(1.0, 0.78, 0.48) * (specTight + specSoft + glintNoise * vWaveFoam * 0.52);
 
       float reflWeight = clamp(mix(0.26, 0.92, fresnel), 0.0, 0.93);
       vec3 col = mix(waterCol, envRefl, reflWeight) + sunGlint;
@@ -315,8 +310,8 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       float aerated = smoothstep(0.25, 1.15, vWaveFoam) * 0.48;
       float carFoam = clamp(max(vWaveFoam * lace, aerated), 0.0, 1.0);
       float totalFoam = clamp(max(shoreFoam, carFoam), 0.0, 1.0);
-      // Clean sunlit whitewater foam tint matching Himalayan daylight
-      vec3 foamCol = mix(vec3(0.84, 0.90, 0.95), vec3(0.99, 0.97, 0.93), clamp(dot(N, uSunDir) * 0.7 + 0.3, 0.0, 1.0));
+      // Warm evening sunlit whitewater foam tint
+      vec3 foamCol = mix(vec3(0.84, 0.80, 0.78), vec3(1.00, 0.90, 0.78), clamp(dot(N, uSunDir) * 0.7 + 0.3, 0.0, 1.0));
       col = mix(col, foamCol, totalFoam * 0.90);
 
       float edgeAlpha = smoothstep(0.0, 0.26, vDepth);
@@ -400,7 +395,8 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
     _up.set(0, 1, 0).applyQuaternion(mainCamera.quaternion);
 
     reflCam.position.set(_camPos.x, 2 * waterLevel - _camPos.y, _camPos.z);
-    _target.copy(reflCam.position).add(new THREE.Vector3(_lookDir.x, -_lookDir.y, _lookDir.z));
+    _reflDir.set(_lookDir.x, -_lookDir.y, _lookDir.z);
+    _target.copy(reflCam.position).add(_reflDir);
     // Keep camera up pointing +Y so horizontal right (+X) matches mainCam; shader flips V (0.5 - ndc.y * 0.5)
     reflCam.up.set(_up.x, _up.y, _up.z);
     reflCam.lookAt(_target);

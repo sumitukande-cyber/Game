@@ -1,35 +1,40 @@
 /**
- * Pure, deterministic Adaptive GPU Performance Scaler for Android & low-power devices.
+ * Pure, deterministic Adaptive GPU & 480p/720p Resolution Scaler for Android devices.
  *
- * Uses a rolling EWMA frame-time average with hysteresis cooldowns so resolution
- * and shader quality step down smoothly when the phone GPU heats up or throttles,
- * and step back up cleanly when headroom returns — with zero flickering or thrashing.
+ * Caps internal WebGL render height strictly to 480p–720p (never wasting GPU fill-rate on 4K)
+ * so mid- and low-end Android phones sustain 30–60 FPS with generous view distances and zero overheating.
  */
 
 export const GPU_TIERS = [
   {
     name: 'eco',
     dprScale: 0.72,
+    targetHeight: 480, // crisp 480p (854x480) for low-end / thermal-throttled Android GPUs
     blurSamples: 4,
     bloomEnabled: false,
-    waterReflEvery: 0, // 0 = skip planar reflection pass; Fresnel + HDRI sky still shine
-    vegDistScale: 0.62,
+    postBypass: true,  // direct-to-screen render (skips heavy offscreen RT copy)
+    waterReflEvery: 0, // 0 = skip offscreen planar pass; Fresnel + evening sky dome shine
+    vegDistScale: 0.80,
   },
   {
     name: 'balanced',
     dprScale: 0.88,
+    targetHeight: 576, // smooth ~576p (1024x576) sweet-spot for Android 45-60 FPS
     blurSamples: 6,
     bloomEnabled: true,
-    waterReflEvery: 2, // render planar water reflection every 2nd frame
-    vegDistScale: 0.82,
+    postBypass: true,  // fast single-pass direct rendering on mobile
+    waterReflEvery: 3, // planar water reflection every 3rd frame when close to water
+    vegDistScale: 0.94,
   },
   {
     name: 'high',
     dprScale: 1.0,
-    blurSamples: 10,
+    targetHeight: 720, // sharp 720p HD cap (1280x720) — zero wasteful 4K rendering
+    blurSamples: 8,
     bloomEnabled: true,
-    waterReflEvery: 1, // render planar water reflection every frame
-    vegDistScale: 1.0,
+    postBypass: false,
+    waterReflEvery: 2,
+    vegDistScale: 1.08,
   },
 ];
 
@@ -38,24 +43,41 @@ function clamp(v, min, max) {
 }
 
 /**
+ * Compute internal WebGL framebuffer dimensions clamped cleanly to 480p–720p
+ * while preserving viewport aspect ratio and aligning to even pixels for mobile GPUs.
+ */
+export function computeRenderResolution(
+  cssWidth = 1280,
+  cssHeight = 720,
+  { dpr = 1, maxHeight = 720, minHeight = 360 } = {}
+) {
+  const safeW = Math.max(1, Number(cssWidth) || 1280);
+  const safeH = Math.max(1, Number(cssHeight) || 720);
+  const aspect = Math.max(0.5, safeW / safeH);
+  const targetH = clamp(Math.round(safeH * Math.max(0.5, dpr)), minHeight, maxHeight);
+  const h = Math.max(2, Math.round(targetH / 2) * 2);
+  const w = Math.max(2, Math.round((h * aspect) / 2) * 2);
+  return { w, h };
+}
+
+/**
  * Create a pure GPU scaler state object.
- * @param {object} opts
- * @param {number} opts.baseDpr   Initial target pixel ratio cap
- * @param {number} opts.minDpr    Hard floor pixel ratio (keeps text/car crisp)
- * @param {number} opts.startTier Initial tier index (0=eco, 1=balanced, 2=high)
  */
 export function createGpuScalerState({
-  baseDpr = 1.25,
-  minDpr = 0.75,
-  startTier = 2,
+  baseDpr = 1.0,
+  minDpr = 0.72,
+  startTier = 1,
+  maxTier = GPU_TIERS.length - 1,
 } = {}) {
-  const tier = Math.max(0, Math.min(GPU_TIERS.length - 1, startTier));
+  const clampedMax = Math.max(0, Math.min(GPU_TIERS.length - 1, maxTier));
+  const tier = Math.max(0, Math.min(clampedMax, startTier));
   return {
     baseDpr,
     minDpr,
+    maxTier: clampedMax,
     tier,
     emaMs: 16.67,
-    cooldownSec: 1.5, // wait a moment on startup before judging shaders
+    cooldownSec: 1.5,
     sampleCount: 0,
     frameCounter: 0,
   };
@@ -75,8 +97,10 @@ export function getGpuTierSettings(state) {
     tier: state.tier,
     name: preset.name,
     dpr,
+    targetHeight: preset.targetHeight,
     blurSamples: preset.blurSamples,
     bloomEnabled: preset.bloomEnabled,
+    postBypass: Boolean(preset.postBypass),
     waterReflEvery: preset.waterReflEvery,
     vegDistScale: preset.vegDistScale,
   };
@@ -87,27 +111,25 @@ export function getGpuTierSettings(state) {
  * Returns { changed, settings, renderWaterRefl }.
  */
 export function stepGpuScaler(state, frameMs) {
-  // Ignore paused tabs, startup stalls, or invalid values
   const dtMs = Number.isFinite(frameMs) ? clamp(frameMs, 4, 120) : 16.67;
   const dtSec = dtMs * 0.001;
 
   state.frameCounter++;
   state.sampleCount++;
-  // Smooth EWMA (~18 frames time constant) so one tiny GC hiccup doesn't downgrade graphics
   const alpha = state.sampleCount < 6 ? 0.35 : 0.08;
   state.emaMs = state.emaMs + (dtMs - state.emaMs) * alpha;
 
   let changed = false;
   state.cooldownSec = Math.max(0, state.cooldownSec - dtSec);
 
+  const maxAllowedTier = state.maxTier !== undefined ? state.maxTier : GPU_TIERS.length - 1;
   if (state.cooldownSec <= 0 && state.sampleCount >= 18) {
-    // Drop a tier promptly if frame time exceeds ~22.5 ms (< ~44 FPS)
-    if (state.emaMs > 22.5 && state.tier > 0) {
+    // Drop a tier promptly if frame time exceeds ~24 ms (< ~41 FPS) to keep 30–60 FPS rock steady
+    if (state.emaMs > 24.0 && state.tier > 0) {
       state.tier -= 1;
       state.cooldownSec = 2.5;
       changed = true;
-    } else if (state.emaMs < 15.2 && state.tier < GPU_TIERS.length - 1) {
-      // Promote back up conservatively only when comfortably faster than 65 FPS
+    } else if (state.emaMs < 15.2 && state.tier < maxAllowedTier) {
       state.tier += 1;
       state.cooldownSec = 4.0;
       changed = true;
