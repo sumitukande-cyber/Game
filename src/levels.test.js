@@ -3,17 +3,31 @@ import assert from 'node:assert/strict';
 import {
   LEVELS,
   LEVEL_TIERS,
+  MAPS,
+  getLevelsForMap,
+  isMapUnlocked,
   getLevelById,
   isLevelUnlocked,
   getHighestUnlockedLevel,
+  TESTING_UNLOCK_ALL,
   sanitizeCheckpointPositions,
   computeStars,
   formatTime,
 } from './levels.js';
 
-test('campaign contains exactly 10 progressively harder levels across 4 tiers', () => {
-  assert.equal(LEVELS.length, 10);
-  const tierOrder = { SIMPLE: 0, HARD: 1, HARDER: 2, EXTREME: 3 };
+test('campaign contains 20 levels across 2 maps with Level 10 at 3:20 (200s)', () => {
+  assert.equal(LEVELS.length, 20);
+  assert.equal(MAPS.valley.id, 'valley');
+  assert.equal(MAPS.forest.id, 'forest');
+
+  const valley = getLevelsForMap('valley');
+  const forest = getLevelsForMap('forest');
+  assert.equal(valley.length, 10);
+  assert.equal(forest.length, 10);
+  assert.equal(getLevelById(10).timeLimit, 200);
+  assert.equal(formatTime(getLevelById(10).timeLimit), '3:20');
+
+  const tierOrder = { SIMPLE: 0, EASY: 0, MEDIUM: 1, HARD: 1, HARDER: 2, EXTREME: 3 };
   for (let i = 0; i < LEVELS.length; i++) {
     const lv = LEVELS[i];
     assert.equal(lv.id, i + 1);
@@ -23,9 +37,13 @@ test('campaign contains exactly 10 progressively harder levels across 4 tiers', 
     for (const cp of lv.checkpoints) {
       assert.ok(Math.abs(cp.x) <= 320 && Math.abs(cp.z) <= 320, `level ${lv.id} cp out of bounds`);
     }
-    if (i > 0) {
-      const prev = LEVELS[i - 1];
-      assert.ok(tierOrder[lv.tier] >= tierOrder[prev.tier], 'tiers must progress monotonically');
+  }
+
+  for (const group of [valley, forest]) {
+    for (let i = 1; i < group.length; i++) {
+      const prev = group[i - 1];
+      const lv = group[i];
+      assert.ok(tierOrder[lv.tier] >= tierOrder[prev.tier], `level ${lv.id} tier must progress monotonically`);
       assert.ok(lv.damageMult >= prev.damageMult, `level ${lv.id} damageMult should scale upward`);
       assert.ok(lv.fogScale <= prev.fogScale, `level ${lv.id} fog visibility should tighten or stay equal`);
     }
@@ -34,6 +52,7 @@ test('campaign contains exactly 10 progressively harder levels across 4 tiers', 
 
 test('getLevelById, computeStars, and formatTime work cleanly', () => {
   assert.equal(getLevelById(5).name, 'Deep Jungle Trail');
+  assert.equal(getLevelById(11).map, 'forest');
   assert.equal(getLevelById(999).id, 1);
   const lv1 = getLevelById(1);
   assert.equal(computeStars(lv1, lv1.timeLimit * 0.55, 0.1), 3);
@@ -43,21 +62,36 @@ test('getLevelById, computeStars, and formatTime work cleanly', () => {
   assert.equal(formatTime(0), '0:00');
 });
 
-test('levels unlock strictly sequentially only after completing the previous level', () => {
+test('levels and Dense Forest map unlock strictly sequentially after Level 10', () => {
+  if (TESTING_UNLOCK_ALL) {
+    assert.equal(isMapUnlocked('valley', {}), true);
+    assert.equal(isMapUnlocked('forest', {}), true);
+    assert.equal(isLevelUnlocked(1, {}), true);
+    assert.equal(isLevelUnlocked(10, {}), true);
+    assert.equal(isLevelUnlocked(11, {}), true);
+    assert.equal(isLevelUnlocked(20, {}), true);
+    assert.equal(getHighestUnlockedLevel({}), 20);
+    return;
+  }
   assert.equal(isLevelUnlocked(1, {}), true);
   assert.equal(isLevelUnlocked(2, {}), false);
   assert.equal(isLevelUnlocked(10, {}), false);
+  assert.equal(isLevelUnlocked(11, {}), false);
+  assert.equal(isMapUnlocked('valley', {}), true);
+  assert.equal(isMapUnlocked('forest', {}), false);
   assert.equal(getHighestUnlockedLevel({}), 1);
 
-  const after1 = { 1: { stars: 2, bestTime: 48 } };
-  assert.equal(isLevelUnlocked(2, after1), true);
-  assert.equal(isLevelUnlocked(3, after1), false);
-  assert.equal(getHighestUnlockedLevel(after1), 2);
+  const after9 = {};
+  for (let id = 1; id <= 9; id++) after9[id] = { stars: 2, bestTime: 80 };
+  assert.equal(isLevelUnlocked(10, after9), true);
+  assert.equal(isMapUnlocked('forest', after9), false);
+  assert.equal(isLevelUnlocked(11, after9), false);
 
-  const after1And2 = { 1: { stars: 3, bestTime: 40 }, 2: { stars: 1, bestTime: 78 } };
-  assert.equal(isLevelUnlocked(3, after1And2), true);
-  assert.equal(isLevelUnlocked(4, after1And2), false);
-  assert.equal(getHighestUnlockedLevel(after1And2), 3);
+  const after10 = { ...after9, 10: { stars: 3, bestTime: 185 } };
+  assert.equal(isMapUnlocked('forest', after10), true);
+  assert.equal(isLevelUnlocked(11, after10), true);
+  assert.equal(isLevelUnlocked(12, after10), false);
+  assert.equal(getHighestUnlockedLevel(after10), 11);
 });
 
 test('sanitizeCheckpointPositions moves checkpoints clear of every obstacle radius + margin', () => {

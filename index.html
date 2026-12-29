@@ -4,19 +4,130 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Kashmir Rally</title>
+<meta name="description" content="Off-road pahadi exploring game">
+<meta property="og:title" content="Kashmir Rally">
+<meta property="og:description" content="Off-road pahadi exploring game">
 <link rel="icon" type="image/png" href="/assets/kashmir-rally-logo.png">
 <link rel="apple-touch-icon" href="/assets/kashmir-rally-logo.png">
 </head>
 <body>
+<div id="loadScreen" role="status" aria-live="polite" aria-label="Loading Kashmir Rally">
+  <div id="loadBackdrop">
+    <svg id="loadMountains" viewBox="0 0 1200 320" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 320 L0 190 L130 120 L250 175 L390 88 L540 165 L690 72 L830 148 L960 95 L1090 155 L1200 112 L1200 320 Z" fill="#2a1b17" opacity="0.65"/>
+      <path d="M0 320 L0 225 L170 155 L320 212 L480 128 L640 205 L780 132 L940 198 L1080 146 L1200 205 L1200 320 Z" fill="#1a110e" opacity="0.92"/>
+    </svg>
+  </div>
+  <div id="loadCard">
+    <img id="loadLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="84" height="84" referrerpolicy="no-referrer">
+    <h1 id="loadTitle">KASHMIR RALLY</h1>
+    <p id="loadSub">Himalayan 4x4 Off-Road Expedition</p>
+    <div id="loadBarTrack">
+      <div id="loadBarFill"></div>
+    </div>
+    <div id="loadMeta">
+      <span id="loadStatus">Preparing terrain &amp; PBR textures…</span>
+      <span id="loadPct">0%</span>
+    </div>
+  </div>
+</div>
+
 <div id="stage">
-<div id="hud"><span id="hudL"><span id="pos">Lv 1 · 0/4</span><button id="snd" class="hBtn" type="button" aria-label="Toggle sound"><svg id="sndIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg></button><button id="recBtn" class="hBtn" type="button" aria-label="Recover to road" title="Recover (R)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button><button id="lvBtn" class="hBtn" type="button" aria-label="Select level" title="Levels"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button><span id="dmgWrap" aria-label="Vehicle integrity"><span id="dmgBar"></span></span></span><span id="hudC"><span id="dist">Village Exit</span><span id="timer">1:35</span></span><span id="spd">0 km/h</span></div>
-<div id="hitVig"></div>
-<div id="zone"></div>
-<svg id="wheel" viewBox="0 0 100 100" role="img" aria-label="Steering wheel" fill="none" stroke="#241a17" stroke-width="10"><circle cx="50" cy="50" r="43"/><path d="M8 50H92M50 50V93" stroke-width="8"/><circle cx="50" cy="50" r="12" fill="#b8321f" stroke-width="4"/><path d="M50 3v10" stroke="#f2b92e" stroke-width="7"/></svg>
-<button class="p" id="brk" style="right:148px;height:80px">BRAKE</button>
-<button class="p" id="gas" style="right:48px;height:124px">RACE</button>
-<canvas id="map" width="130" height="130" style="position:absolute;right:12px;top:48px;border-radius:12px"></canvas>
-<div id="over"><div id="overHead"><div id="overTitleRow"><img id="gameLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="42" height="42" referrerpolicy="no-referrer"><h1 id="t">KASHMIR RALLY</h1></div><p id="m">10 off-road stages from Simple to Extreme. Complete each stage to unlock the next. Tap Recover if ever stuck.</p></div><div id="lvlGrid" role="list" aria-label="Select rally level"></div><div id="overActions"><button id="go">Play Level 1</button><button id="replayBtn" type="button" style="display:none">Replay</button><button id="allLvBtn" type="button" style="display:none">All Levels</button></div></div>
+  <div id="hud">
+    <span id="hudL">
+      <span id="pos">Lv 1 · 0/4</span>
+      <button id="snd" class="hBtn" type="button" aria-label="Toggle sound" title="Sound"><svg id="sndIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg></button>
+      <button id="hornBtn" class="hBtn" type="button" aria-label="Rally horn" title="Horn (H)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l12-5v12L3 13v-2z"/><path d="M15 9a3 3 0 0 1 0 6"/><path d="M7 14l1 5"/></svg></button>
+      <button id="recBtn" class="hBtn" type="button" aria-label="Recover to road" title="Recover (R)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+      <button id="lvBtn" class="hBtn" type="button" aria-label="Select level" title="Levels"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
+      <button id="lobbyHudBtn" class="hBtn" type="button" aria-label="Return to 3D lobby" title="Lobby"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg></button>
+      <span id="dmgWrap" aria-label="Vehicle integrity"><span id="dmgBar"></span></span>
+    </span>
+    <span id="hudC">
+      <span id="dist">Village Exit</span>
+      <span id="timer">1:35</span>
+    </span>
+    <span id="hudR">
+      <span id="gear">1</span>
+      <span id="spd">0 km/h</span>
+    </span>
+  </div>
+
+  <div id="hitVig"></div>
+  <div id="zone"></div>
+  <svg id="wheel" viewBox="0 0 100 100" role="img" aria-label="Steering wheel" fill="none" stroke="#241a17" stroke-width="10"><circle cx="50" cy="50" r="43"/><path d="M8 50H92M50 50V93" stroke-width="8"/><circle cx="50" cy="50" r="12" fill="#b8321f" stroke-width="4"/><path d="M50 3v10" stroke="#f2b92e" stroke-width="7"/></svg>
+  <button class="p" id="brk" type="button" aria-label="Brake and reverse">BRAKE</button>
+  <button class="p" id="gas" type="button" aria-label="Race throttle">RACE</button>
+  <canvas id="map" width="130" height="130"></canvas>
+
+  <!-- Live Interactive 3D Lobby Overlay -->
+  <div id="lobby" aria-label="3D Rally Lobby">
+    <div id="lobbyTop">
+      <div id="lobbyBrand">
+        <img id="lobbyLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="44" height="44" referrerpolicy="no-referrer">
+        <div>
+          <h1 id="lobbyTitle">KASHMIR RALLY</h1>
+          <div id="lobbySub">3D GARAGE · DRAG TO ORBIT</div>
+        </div>
+      </div>
+      <div id="lobbyTopRight">
+        <div id="lobbyStageBadge">
+          <span id="lobbyTierTag">SIMPLE</span>
+          <span id="lobbyStageName">Stage 1 · Village Warmup</span>
+        </div>
+        <button id="lobbySndBtn" class="hBtn" type="button" aria-label="Toggle sound" title="Sound">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="lobbyDock">
+      <div id="paintGroup" role="group" aria-label="Select 4x4 paint color">
+        <span class="dockLabel">PAINT</span>
+        <div id="paintSwatches">
+          <button type="button" class="swatch active" data-color="#e05a1b" style="background:#e05a1b" aria-label="Expedition Orange"></button>
+          <button type="button" class="swatch" data-color="#3d4348" style="background:#3d4348" aria-label="Gunmetal Grey"></button>
+          <button type="button" class="swatch" data-color="#4d5738" style="background:#4d5738" aria-label="Expedition Olive"></button>
+          <button type="button" class="swatch" data-color="#b8321f" style="background:#b8321f" aria-label="Crimson Red"></button>
+          <button type="button" class="swatch" data-color="#e8e2d5" style="background:#e8e2d5" aria-label="Alpine White"></button>
+          <button type="button" class="swatch" data-color="#d89624" style="background:#d89624" aria-label="Saffron Gold"></button>
+          <button type="button" class="swatch" data-color="#3f5a38" style="background:#3f5a38" aria-label="Deodar Olive"></button>
+          <button type="button" class="swatch" data-color="#2c5f8a" style="background:#2c5f8a" aria-label="Glacier Blue"></button>
+        </div>
+      </div>
+      <div id="lobbyStats">
+        <span class="statItem"><span class="statVal">119</span><span class="statLbl">KM/H</span></span>
+        <span class="statItem"><span class="statVal">4×4</span><span class="statLbl">LOW</span></span>
+        <span class="statItem"><span class="statVal" id="lobbyProgressVal">1/20</span><span class="statLbl">OPEN</span></span>
+      </div>
+      <div id="lobbyActions">
+        <button id="lobbyLevelsBtn" type="button">Stages</button>
+        <button id="lobbyPlayBtn" type="button">Play Stage 1</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Existing Level Select / Stage Results Overlay -->
+  <div id="over" style="display:none">
+    <div id="overHead">
+      <div id="overTitleRow">
+        <img id="gameLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="42" height="42" referrerpolicy="no-referrer">
+        <h1 id="t">KASHMIR RALLY</h1>
+      </div>
+      <p id="m">20 stages across 2 maps. Beat Level 10 (3:20) to unlock the Dense Forest (Levels 11–20).</p>
+    </div>
+    <div id="mapTabs" role="tablist" aria-label="Select rally map era">
+      <button type="button" class="mapTab active" data-map="valley" role="tab" aria-selected="true">Himalayan Valley (1–10)</button>
+      <button type="button" class="mapTab locked" data-map="forest" role="tab" aria-selected="false">Dense Forest (11–20) · Locked</button>
+    </div>
+    <div id="lvlGrid" role="list" aria-label="Select rally level"></div>
+    <div id="overActions">
+      <button id="go">Play Level 1</button>
+      <button id="replayBtn" type="button" style="display:none">Replay</button>
+      <button id="allLvBtn" type="button" style="display:none">All Levels</button>
+      <button id="toLobbyBtn" type="button">3D Lobby</button>
+    </div>
+  </div>
 </div>
 <script type="module" src="/src/main.js"></script>
 </body>

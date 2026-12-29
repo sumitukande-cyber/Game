@@ -31,8 +31,8 @@ export function computeMotionBlurParams({ speed = 0, turnRate = 0, slip = 0, imp
   const impactBoost = clamp(impact * 0.22, 0, 0.28);
   const strength = clamp(radial + slipBoost + impactBoost, 0, 1.0);
 
-  // Subtle horizontal smear vector following camera yaw turn direction
-  const rawPanX = clamp(-turnRate * 0.012, -0.028, 0.028) * clamp(absSpeed / 8.0 + 0.25, 0, 1.2);
+  // Controlled horizontal smear vector following camera yaw turn direction
+  const rawPanX = clamp(-turnRate * 0.0085, -0.022, 0.022) * clamp(absSpeed / 8.0 + 0.25, 0, 1.15);
   const panX = rawPanX === 0 ? 0 : rawPanX;
 
   // Subtle high-speed RGB fringe near screen corners (> ~55 km/h)
@@ -125,41 +125,41 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
         return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
       }
 
-      // Cheap 4-tap golden-hour bloom/halation on intense sunlit highlights (car chrome & sky)
+      // Cheap 4-tap sunlit highlight bloom/halation (neutral-warm, no heavy yellow cast)
       vec3 softGoldenBloom(vec2 uv) {
-        vec2 o = uTexel * 6.5;
+        vec2 o = uTexel * 6.0;
         vec3 s = texture2D(tDiffuse, clamp(uv + vec2(o.x, o.y), vec2(0.001), vec2(0.999))).rgb;
         s += texture2D(tDiffuse, clamp(uv + vec2(-o.x, o.y), vec2(0.001), vec2(0.999))).rgb;
         s += texture2D(tDiffuse, clamp(uv + vec2(o.x, -o.y), vec2(0.001), vec2(0.999))).rgb;
         s += texture2D(tDiffuse, clamp(uv + vec2(-o.x, -o.y), vec2(0.001), vec2(0.999))).rgb;
         s *= 0.25;
         float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
-        float glow = smoothstep(0.68, 1.18, lum);
-        return s * glow * vec3(1.16, 0.96, 0.72) * 0.22;
+        float glow = smoothstep(0.78, 1.25, lum);
+        return s * glow * vec3(1.04, 0.99, 0.93) * 0.14;
       }
 
-      // Feature-film 5:30 PM Kashmir evening golden-hour color grade
+      // Natural balanced Himalayan ACES Filmic color grade
       vec3 colorGrade(vec3 col, vec2 uv) {
         if (uBloomEnabled > 0.5) {
           col += softGoldenBloom(uv);
         }
-        col *= 1.06;
+        col *= 1.04;
         col = acesFilm(col);
 
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
 
-        // Authentic 5-6 PM split-tone: cool indigo-slate shadows vs warm amber-gold highlights
-        vec3 shadowTint = vec3(0.87, 0.91, 1.08);
-        vec3 highlightTint = vec3(1.12, 0.98, 0.82);
-        vec3 split = mix(shadowTint, highlightTint, smoothstep(0.14, 0.72, lum));
-        col *= mix(vec3(1.0), split, 0.72);
+        // Subtle photographic split-tone: clean slate shadows vs soft sunlit ivory highlights
+        vec3 shadowTint = vec3(0.94, 0.97, 1.03);
+        vec3 highlightTint = vec3(1.04, 1.01, 0.97);
+        vec3 split = mix(shadowTint, highlightTint, smoothstep(0.16, 0.74, lum));
+        col *= mix(vec3(1.0), split, 0.42);
 
-        // Rich filmic S-curve contrast without crushing tree shadows
-        col = mix(col, col * col * (3.0 - 2.0 * col), 0.28);
+        // Balanced filmic S-curve contrast preserving shadow detail in pines & rocks
+        col = mix(col, col * col * (3.0 - 2.0 * col), 0.20);
 
-        // Calibrated natural vibrance so land stays earthy & crimson jeep glows cleanly
+        // Natural restrained vibrance without artificial oversaturation
         float sat = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
-        float vibAmt = 0.20 * (1.0 - sat * 0.68);
+        float vibAmt = 0.14 * (1.0 - sat * 0.65);
         col = mix(vec3(lum), col, 1.0 + vibAmt);
 
         // Subtle impact shock desaturation flash on heavy crash
@@ -167,10 +167,10 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
           col = mix(col, vec3(lum) * 0.85, clamp(uImpact * 0.28, 0.0, 0.30));
         }
 
-        // Delicate warm-edged evening cinema vignette
+        // Delicate natural lens vignette
         vec2 vd = uv - vec2(0.5);
-        float vig = 1.0 - dot(vd, vd) * (0.38 + uImpact * 0.34 + uStrength * 0.14);
-        col *= clamp(vig, 0.68, 1.0);
+        float vig = 1.0 - dot(vd, vd) * (0.26 + uImpact * 0.30 + uStrength * 0.12);
+        col *= clamp(vig, 0.74, 1.0);
 
         return clamp(col, 0.0, 1.0);
       }
@@ -186,8 +186,8 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
         vec3 col = sharpCol;
         // Apply motion blur STRICTLY to background pixels (car silhouette stays 100% razor sharp!)
         if (carMask < 0.45 && (uStrength >= 0.004 || abs(uPan.x) >= 0.0004)) {
-          vec2 radVel = toEdge * (uStrength * 0.062 * (0.30 + 0.70 * edgeMask));
-          vec2 vel = radVel + uPan * (0.55 + 0.45 * edgeMask);
+          vec2 radVel = toEdge * (uStrength * 0.042 * (0.28 + 0.72 * edgeMask));
+          vec2 vel = radVel + uPan * (0.45 + 0.55 * edgeMask);
 
           vec3 acc = vec3(0.0);
           float wSum = 0.0;

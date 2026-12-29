@@ -95,9 +95,9 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: treadTex },
-      uFogColor: { value: new THREE.Color(0xe2ccb0) },
-      uFogNear: { value: 105.0 },
-      uFogFar: { value: 470.0 },
+      uFogColor: { value: new THREE.Color(0xcad2da) },
+      uFogNear: { value: 52.0 },
+      uFogFar: { value: 210.0 },
     },
     vertexShader: /* glsl */ `
       attribute vec4 color;
@@ -195,10 +195,13 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
 
       const wy = query.groundAt(wx, wz);
       const isSnow = query.snowAt(wx, wz, wy);
-      const onRoad = query.onRoadAt(wx, wz);
+      const surfName = vs.surface || (isSnow ? 'snow' : query.onRoadAt(wx, wz) ? 'road' : 'grass');
+      const isMud = surfName === 'mud';
+      const isGravel = surfName === 'gravel';
+      const isRoad = surfName === 'road' || (!vs.surface && query.onRoadAt(wx, wz));
 
-      // Tire width widens slightly when skidding or digging deep ruts in mud/snow
-      const halfW = 0.29 + (isSkid ? 0.09 : 0) + (isSnow ? 0.06 : 0);
+      // Tire width widens when skidding or digging deep ruts in mud/snow/gravel
+      const halfW = 0.29 + (isSkid ? 0.09 : 0) + (isSnow || isMud ? 0.07 : 0) + (isGravel ? 0.03 : 0);
       const lx = wx - rx * halfW;
       const lz = wz - rz * halfW;
       const rxp = wx + rx * halfW;
@@ -209,23 +212,22 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       // Surface-specific scratch color & high-contrast carved intensity
       let cr, cg, cb, ca;
       if (isSnow) {
-        // Deep crisp blue-tinted snow tire groove
-        cr = 0.50;
-        cg = 0.60;
-        cb = 0.74;
+        cr = 0.50; cg = 0.60; cb = 0.74;
         ca = Math.min(0.94, 0.66 + skidBoost * 0.28);
-      } else if (onRoad) {
-        // Road surface scratching: crisp dark carved dirt rut, turning charcoal-black on heavy brake/drift!
+      } else if (isMud) {
+        cr = 0.14; cg = 0.09; cb = 0.05;
+        ca = Math.min(0.98, 0.76 + skidBoost * 0.22);
+      } else if (isGravel) {
+        cr = 0.24; cg = 0.20; cb = 0.16;
+        ca = Math.min(0.94, 0.62 + skidBoost * 0.30);
+      } else if (isRoad) {
         const darkT = Math.min(1, skidBoost * 0.9);
         cr = 0.16 - darkT * 0.10;
         cg = 0.11 - darkT * 0.07;
         cb = 0.07 - darkT * 0.05;
         ca = Math.min(0.96, 0.64 + skidBoost * 0.32);
       } else {
-        // Meadow grass / dirt: deep muddy dark earth gouges
-        cr = 0.15;
-        cg = 0.11;
-        cb = 0.06;
+        cr = 0.15; cg = 0.11; cb = 0.06;
         ca = Math.min(0.92, 0.58 + skidBoost * 0.32);
       }
 

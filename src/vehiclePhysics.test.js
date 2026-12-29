@@ -339,3 +339,105 @@ test('minimum airtime criteria keeps jeep planted on normal rolling hills and bu
     `expected jeep to stay firmly planted over rolling bumps below minimum airtime threshold, got ${airborneFrames} air frames`
   );
 });
+
+test('normal flat road reaches configured 119 km/h maximum speed and never overshoots it', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ surfaceAt: () => 'road', onRoadAt: () => true });
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 400, 1 / 30);
+  const kmh = s.v * 3.6;
+  assert.ok(kmh >= 117.0 && kmh <= 119.05, `expected flat road max speed near 119 km/h, got ${kmh.toFixed(2)} km/h`);
+  assert.equal(s.gear, 5, `expected 5th gear engaged at top speed, got gear ${s.gear}`);
+});
+
+test('progressive gearbox shifts sequentially upward during full-throttle acceleration', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ surfaceAt: () => 'road' });
+  const gearsSeen = new Set([s.gear]);
+  for (let i = 0; i < 300; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 30);
+    gearsSeen.add(s.gear);
+  }
+  for (const g of [1, 2, 3, 4, 5]) {
+    assert.ok(gearsSeen.has(g), `expected gearbox to shift through gear ${g}, saw ${[...gearsSeen]}`);
+  }
+});
+
+test('brake button builds progressive brake pressure and releases immediately on lift', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ surfaceAt: () => 'road' });
+  s.vz = -22; s.v = 22;
+  stepVehiclePhysics(s, { gas: 0, brk: 1, steerTarget: 0 }, q, 0.03);
+  const p1 = s.brakePressure;
+  runSteps(s, { gas: 0, brk: 1, steerTarget: 0 }, q, 8, 0.03);
+  const p2 = s.brakePressure;
+  assert.ok(p1 > 0 && p1 < 0.5, `expected initial progressive brake pressure, got ${p1}`);
+  assert.ok(p2 > p1, `expected brake pressure to ramp up while held: p1=${p1}, p2=${p2}`);
+  assert.ok(s.frontWeightRatio > 0.5, `expected forward weight transfer under braking, got ${s.frontWeightRatio}`);
+
+  stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, q, 0.016);
+  assert.equal(s.brakePressure, 0, 'expected brake pressure to drop immediately to 0 when released');
+  assert.equal(s.braking, false, 'expected braking state off immediately when released');
+});
+
+test('releasing race throttle turns throttle OFF immediately and coasts naturally', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ surfaceAt: () => 'road' });
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 45, 0.03);
+  const speedBefore = s.v;
+  stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, q, 0.016);
+  assert.equal(s.throttle, false, 'expected throttle OFF immediately when Race button released');
+  const speedAfterOne = s.v;
+  assert.ok(speedAfterOne > speedBefore * 0.96, `expected natural coasting instead of sudden stop: before=${speedBefore}, after=${speedAfterOne}`);
+  runSteps(s, { gas: 0, brk: 0, steerTarget: 0 }, q, 40, 0.03);
+  assert.ok(s.v < speedBefore && s.v > 4.0, `expected smooth gradual deceleration during coast: ${s.v.toFixed(2)}`);
+});
+
+test('pump road pitches front up first and dump road dips front down first', () => {
+  // Pump road: smooth mound ahead at z = -10
+  const pumpQ = flatQuery({ groundAt: (x, z) => Math.exp(-((z + 10) ** 2) / 14) * 1.15 });
+  const sp = createVehicleState(0, -6.5, pumpQ.groundAt(0, -6.5), 0);
+  sp.vz = -10; sp.v = 10;
+  runSteps(sp, { gas: 1, brk: 0, steerTarget: 0 }, pumpQ, 8, 0.025);
+  assert.ok(sp.pitch > 0.08, `expected nose-up pitch climbing pump road, got ${sp.pitch.toFixed(3)}`);
+
+  // Dump road: smooth dip ahead at z = -10
+  const dumpQ = flatQuery({ groundAt: (x, z) => -Math.exp(-((z + 10) ** 2) / 14) * 1.15 });
+  const sd = createVehicleState(0, -6.5, dumpQ.groundAt(0, -6.5), 0);
+  sd.vz = -10; sd.v = 10;
+  runSteps(sd, { gas: 0, brk: 0, steerTarget: 0 }, dumpQ, 8, 0.025);
+  assert.ok(sd.pitch < -0.08, `expected nose-down pitch descending dump road, got ${sd.pitch.toFixed(3)}`);
+});
+
+test('surface physics differentiate road, gravel, grass, and mud traction and wheel spin', () => {
+  const runSurf = (surf) => {
+    const s = createVehicleState(0, 0, 0, 0);
+    const q = flatQuery({ surfaceAt: () => surf, onRoadAt: () => surf === 'road' });
+    runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 60, 0.03);
+    return s;
+  };
+  const road = runSurf('road');
+  const gravel = runSurf('gravel');
+  const grass = runSurf('grass');
+  const mud = runSurf('mud');
+  assert.ok(road.v > gravel.v, `road (${road.v.toFixed(2)}) > gravel (${gravel.v.toFixed(2)})`);
+  assert.ok(gravel.v > mud.v, `gravel (${gravel.v.toFixed(2)}) > mud (${mud.v.toFixed(2)})`);
+  assert.ok(grass.v > mud.v, `grass (${grass.v.toFixed(2)}) > mud (${mud.v.toFixed(2)})`);
+  assert.ok(mud.wheelSlip > gravel.wheelSlip, `mud wheelSlip (${mud.wheelSlip.toFixed(2)}) > gravel wheelSlip (${gravel.wheelSlip.toFixed(2)})`);
+});
+
+test('landing from high jump triggers progressive grip recovery back to full traction', () => {
+  const s = createVehicleState(0, 0, 5.5, 0);
+  const dropQ = flatQuery({ groundAt: (x, z) => (z < -1 ? 0 : 5.5) });
+  s.vz = -19; s.v = 19;
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, dropQ, 6, 0.03);
+  assert.ok(s.airborne, 'expected vehicle airborne off high lip');
+
+  let minGripOnLand = 1.0;
+  for (let i = 0; i < 60; i++) {
+    stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, dropQ, 0.025);
+    if (!s.airborne && s.landGripRecover < minGripOnLand) minGripOnLand = s.landGripRecover;
+  }
+  assert.ok(minGripOnLand < 0.95, `expected softened traction right after hard landing, got ${minGripOnLand.toFixed(2)}`);
+  assert.ok(s.landGripRecover > 0.98, `expected traction to recover progressively to ~1.0, got ${s.landGripRecover.toFixed(2)}`);
+});
+

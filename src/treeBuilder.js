@@ -367,7 +367,7 @@ function organicTrunk(baseR, topR, height, curveX, curveZ, radialSegs = 8) {
     const bend = t * t;
     p.setXYZ(i, vx * rootLobe + bend * curveX, vy, vz * rootLobe + bend * curveZ);
   }
-  geo.translate(0, height * 0.5, 0);
+  geo.translate(0, height * 0.5 - 0.24, 0);
   geo.computeVertexNormals();
   return geo;
 }
@@ -414,35 +414,76 @@ function leafCard(w, h, cx, cy, cz, rx, ry, rz) {
  * - foliage: 34 multi-tiered drooping alpha-cutout needle-spray cards with baked spherical normals
  */
 export function buildPineTreeLayers() {
-  const trunkParts = [organicTrunk(0.32, 0.055, 6.2, 0.14, -0.07, 8)];
-  for (let i = 0; i < 4; i++) {
-    const b = new THREE.CylinderGeometry(0.03, 0.07, 1.35, 5);
-    b.rotateZ(1.15);
-    b.rotateY(i * 1.57 + 0.4);
-    b.translate(0, 1.55 + i * 0.5, 0);
+  const trunkParts = [organicTrunk(0.36, 0.055, 7.6, 0.16, -0.09, 8)];
+  for (let i = 0; i < 5; i++) {
+    const b = new THREE.CylinderGeometry(0.03, 0.075, 1.55, 5);
+    b.rotateZ(1.16);
+    b.rotateY(i * 1.28 + 0.4);
+    b.translate(0, 1.65 + i * 0.62, 0);
     trunkParts.push(b);
   }
   const trunk = mergeSimple(trunkParts);
 
   const cards = [];
   const tiers = [
-    { y: 1.75, n: 6, w: 2.35, len: 2.55, pitch: 1.24, sag: 0.46, twist: 0.0 },
-    { y: 2.45, n: 6, w: 2.05, len: 2.25, pitch: 1.18, sag: 0.42, twist: 0.52 },
-    { y: 3.15, n: 5, w: 1.80, len: 1.98, pitch: 1.10, sag: 0.36, twist: 0.21 },
-    { y: 3.85, n: 5, w: 1.55, len: 1.72, pitch: 0.98, sag: 0.30, twist: 0.85 },
-    { y: 4.52, n: 5, w: 1.26, len: 1.48, pitch: 0.84, sag: 0.24, twist: 0.39 },
-    { y: 5.15, n: 4, w: 0.98, len: 1.25, pitch: 0.65, sag: 0.16, twist: 0.72 },
-    { y: 5.65, n: 3, w: 0.78, len: 1.15, pitch: 0.28, sag: 0.08, twist: 0.15 },
+    { y: 1.85, n: 6, w: 2.65, len: 2.90, pitch: 1.24, sag: 0.52, twist: 0.0 },
+    { y: 2.65, n: 6, w: 2.38, len: 2.60, pitch: 1.18, sag: 0.46, twist: 0.52 },
+    { y: 3.45, n: 5, w: 2.08, len: 2.28, pitch: 1.10, sag: 0.40, twist: 0.21 },
+    { y: 4.25, n: 5, w: 1.78, len: 1.98, pitch: 0.99, sag: 0.34, twist: 0.85 },
+    { y: 5.05, n: 5, w: 1.48, len: 1.70, pitch: 0.86, sag: 0.26, twist: 0.39 },
+    { y: 5.82, n: 4, w: 1.18, len: 1.42, pitch: 0.68, sag: 0.18, twist: 0.72 },
+    { y: 6.52, n: 3, w: 0.92, len: 1.25, pitch: 0.36, sag: 0.10, twist: 0.15 },
+    { y: 7.05, n: 3, w: 0.72, len: 1.08, pitch: 0.20, sag: 0.06, twist: 0.95 },
   ];
   for (const t of tiers) {
     for (let i = 0; i < t.n; i++) {
-      const yaw = t.twist + (i / t.n) * Math.PI * 2 + (Math.sin(i * 4.3 + t.y) * 0.16);
-      const jitterPitch = t.pitch + Math.cos(i * 3.1 + t.y) * 0.08;
+      const yaw = t.twist + (i / t.n) * Math.PI * 2 + (Math.sin(i * 4.3 + t.y) * 0.18);
+      const jitterPitch = t.pitch + Math.cos(i * 3.1 + t.y) * 0.09;
       cards.push(boughCard(t.w, t.len, t.y, yaw, jitterPitch, t.sag));
     }
   }
   const foliage = mergeSimple(cards);
-  bakeSphericalNormals(foliage, 3.6, 2.8, 0.58);
+  bakeSphericalNormals(foliage, 4.2, 3.2, 0.58);
+
+  return { trunk, foliage };
+}
+
+/**
+ * 3rd distinct species: tall, slender windswept Himalayan Alpine Spruce / Cypress
+ * providing dramatic vertical variety against wider Deodar pines and Chinar trees.
+ */
+export function buildAlpineSpruceLayers() {
+  const trunkParts = [organicTrunk(0.30, 0.04, 9.2, -0.14, 0.11, 7)];
+  for (let i = 0; i < 4; i++) {
+    const b = new THREE.CylinderGeometry(0.025, 0.055, 1.05, 5);
+    b.rotateZ(-1.08);
+    b.rotateY(i * 1.55 + 0.3);
+    b.translate(0, 2.1 + i * 0.85, 0);
+    trunkParts.push(b);
+  }
+  const trunk = mergeSimple(trunkParts);
+
+  const cards = [];
+  const tiers = [
+    { y: 2.0, n: 5, w: 1.75, len: 1.95, pitch: 1.18, sag: 0.38, twist: 0.1 },
+    { y: 2.9, n: 5, w: 1.58, len: 1.78, pitch: 1.12, sag: 0.34, twist: 0.6 },
+    { y: 3.8, n: 5, w: 1.42, len: 1.62, pitch: 1.05, sag: 0.30, twist: 0.25 },
+    { y: 4.7, n: 4, w: 1.28, len: 1.48, pitch: 0.96, sag: 0.25, twist: 0.85 },
+    { y: 5.55, n: 4, w: 1.12, len: 1.32, pitch: 0.85, sag: 0.20, twist: 0.42 },
+    { y: 6.4, n: 4, w: 0.96, len: 1.18, pitch: 0.72, sag: 0.16, twist: 0.92 },
+    { y: 7.2, n: 3, w: 0.80, len: 1.05, pitch: 0.52, sag: 0.12, twist: 0.31 },
+    { y: 7.95, n: 3, w: 0.64, len: 0.95, pitch: 0.30, sag: 0.08, twist: 0.74 },
+    { y: 8.55, n: 2, w: 0.52, len: 0.92, pitch: 0.14, sag: 0.04, twist: 0.15 },
+  ];
+  for (const t of tiers) {
+    for (let i = 0; i < t.n; i++) {
+      const yaw = t.twist + (i / t.n) * Math.PI * 2 + Math.sin(i * 5.7 + t.y) * 0.2;
+      const jitterPitch = t.pitch + Math.cos(i * 2.9 + t.y) * 0.08;
+      cards.push(boughCard(t.w, t.len, t.y, yaw, jitterPitch, t.sag));
+    }
+  }
+  const foliage = mergeSimple(cards);
+  bakeSphericalNormals(foliage, 5.2, 3.8, 0.55);
 
   return { trunk, foliage };
 }
@@ -550,3 +591,115 @@ export function buildWildflowerCardGeo() {
   bakeSphericalNormals(merged, 0.35, 0.5, 1.0);
   return merged;
 }
+
+/** Angular low-poly granite pebble/cobble geometry for grounded roadside gravel scatter. */
+export function buildRoadsideStoneGeo() {
+  const g = new THREE.DodecahedronGeometry(0.24, 0);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const squash = y > 0 ? 0.58 : 0.42;
+    const j = 0.85 + Math.sin(x * 13 + z * 17) * 0.18;
+    p.setXYZ(i, x * j * 1.15, y * squash, z * j);
+  }
+  g.translate(0, 0.03, 0);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Smooth flattened wet river boulder geometry for mossy alpine stream & riverbanks. */
+export function buildMossyBoulderGeo() {
+  const g = new THREE.DodecahedronGeometry(1.0, 1);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const n = 0.88 + Math.sin(x * 3.1 + z * 2.7) * 0.11 + Math.cos(y * 4.2 - x * 1.9) * 0.07;
+    const flatY = y > 0 ? y * 0.56 : y * 0.42;
+    p.setXYZ(i, x * n * 1.18, flatY * n, z * n * 0.96);
+  }
+  g.translate(0, 0.12, 0);
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * Ultra-low-poly 2-plane crossed silhouette card (4 triangles total) matching the exact
+ * height/width proportions of each hero tree species for seamless mid-distance LOD1 streaming.
+ */
+export function buildTreeLodGeo(type = 'pine') {
+  const w = type === 'spruce' ? 3.8 : type === 'broadleaf' ? 5.6 : 5.4;
+  const h = type === 'spruce' ? 9.4 : type === 'broadleaf' ? 6.6 : 7.8;
+  const parts = [];
+  for (let i = 0; i < 2; i++) {
+    const p = new THREE.PlaneGeometry(w, h, 1, 1);
+    p.translate(0, h * 0.5 - 0.24, 0);
+    p.rotateY(i * Math.PI * 0.5);
+    parts.push(p);
+  }
+  const merged = mergeSimple(parts);
+  bakeSphericalNormals(merged, h * 0.52, h * 0.48, 0.55);
+  return merged;
+}
+
+/** Procedural 256x256 alpha-cutout full-tree silhouette card for zero-pop LOD1 transitions. */
+export function createTreeLodTexture(type = 'pine', maxAniso = 2) {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+  const rng = makeRng(type === 'spruce' ? 5511 : type === 'broadleaf' ? 6621 : 4419);
+
+  // Subtle woody trunk inside silhouette base
+  ctx.fillStyle = '#3b2b1e';
+  ctx.fillRect(size * 0.465, type === 'broadleaf' ? size * 0.48 : size * 0.22, size * 0.07, size * 0.78);
+
+  if (type === 'broadleaf') {
+    // Airy rounded Chinar / birch cluster crown
+    for (let i = 0; i < 38; i++) {
+      const a = rng() * Math.PI * 2;
+      const r = Math.pow(rng(), 0.65) * size * 0.34;
+      const lx = size * 0.5 + Math.cos(a) * r;
+      const ly = size * 0.38 + Math.sin(a) * r * 0.74;
+      const rad = 16 + rng() * 20;
+      const shade = ly < size * 0.34 ? 2 : ly < size * 0.48 ? 1 : 0;
+      ctx.fillStyle = shade === 2 ? '#5d8639' : shade === 1 ? '#41692d' : '#2b4a20';
+      ctx.beginPath();
+      ctx.arc(lx, ly, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Tiered drooping conifer silhouette (wider Deodar pine vs narrow tall Alpine spruce)
+    const tiers = type === 'spruce' ? 11 : 9;
+    const maxW = type === 'spruce' ? size * 0.38 : size * 0.46;
+    for (let t = 0; t < tiers; t++) {
+      const u = t / (tiers - 1); // 0 top, 1 bottom
+      const ty = size * (0.06 + u * 0.72);
+      const tw = maxW * (0.18 + Math.pow(u, 0.85) * 0.82);
+      const th = size * (type === 'spruce' ? 0.13 : 0.15);
+      const col = u < 0.35 ? '#356145' : u < 0.70 ? '#244732' : '#183222';
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(size * 0.5, ty - th * 0.55);
+      ctx.quadraticCurveTo(size * 0.5 + tw * 0.55, ty + th * 0.1, size * 0.5 + tw, ty + th * 0.65);
+      ctx.lineTo(size * 0.5 + tw * 0.25, ty + th * 0.42);
+      ctx.lineTo(size * 0.5, ty + th * 0.58);
+      ctx.lineTo(size * 0.5 - tw * 0.25, ty + th * 0.42);
+      ctx.lineTo(size * 0.5 - tw, ty + th * 0.65);
+      ctx.quadraticCurveTo(size * 0.5 - tw * 0.55, ty + th * 0.1, size * 0.5, ty - th * 0.55);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = Math.min(maxAniso, 2);
+  tex.needsUpdate = true;
+  return tex;
+}
+

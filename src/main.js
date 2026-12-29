@@ -13,6 +13,7 @@ import {
   createTerrainTextures,
   createRoadTextures,
   createRockTextures,
+  createMossyRockTextures,
   createFoliageTextures,
   createWoodTextures,
   createRoofTextures,
@@ -20,6 +21,10 @@ import {
   createParticleTexture,
   createMetalMaps,
   createTireMaps,
+  createVehicleWearMaps,
+  createRearGlassMudMap,
+  createTireSidewallMap,
+  createPuddleTexture,
   createClothMaps,
   createFurrowMaps,
   createContactAOTexture,
@@ -41,10 +46,15 @@ import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
 import {
   buildPineTreeLayers,
+  buildAlpineSpruceLayers,
   buildBroadleafTreeLayers,
   buildGrassTuftGeo,
   buildShrubCardGeo,
   buildWildflowerCardGeo,
+  buildRoadsideStoneGeo,
+  buildMossyBoulderGeo,
+  buildTreeLodGeo,
+  createTreeLodTexture,
   createPineNeedleCardTexture,
   createBroadleafCardTexture,
   createGrassTuftTexture,
@@ -55,9 +65,22 @@ import { createMotionBlurPost, computeMotionBlurParams } from './motionBlur.js';
 import { createAudioEngine } from './audioEngine.js';
 import { createGpuScalerState, getGpuTierSettings, stepGpuScaler } from './androidGpuScaler.js';
 import {
+  LOD_NEAR,
+  LOD_MID,
+  LOD_HIDDEN,
+  computePredictiveFocus,
+  groupItemsIntoChunks,
+  classifyChunkLod,
+  stepStreamingBudget,
+  computeAtmosphericFog,
+} from './worldStreamer.js';
+import {
   LEVELS,
   LEVEL_TIERS,
+  MAPS,
   getLevelById,
+  getLevelsForMap,
+  isMapUnlocked,
   isLevelUnlocked,
   getHighestUnlockedLevel,
   sanitizeCheckpointPositions,
@@ -66,8 +89,17 @@ import {
   loadLevelProgress,
   saveLevelProgress,
 } from './levels.js';
+import { createDenseForestMap } from './denseForestMap.js';
 
 const T=THREE,$=id=>document.getElementById(id);
+const loadScreenEl=$('loadScreen'),loadBarFillEl=$('loadBarFill'),loadStatusEl=$('loadStatus'),loadPctEl=$('loadPct');
+function setLoadProgress(pct,text){
+  const p=Math.max(0,Math.min(100,Math.round(pct)));
+  if(loadBarFillEl)loadBarFillEl.style.width=p+'%';
+  if(loadPctEl)loadPctEl.textContent=p+'%';
+  if(loadStatusEl&&text)loadStatusEl.textContent=text;
+}
+setLoadProgress(12,'Initializing WebGL renderer…');
 
 const isSoftwareGl=(()=>{
   try{
@@ -86,10 +118,10 @@ const isSoftwareGl=(()=>{
 const isMobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'');
 const isLowRam=(typeof navigator!=='undefined'&&navigator.deviceMemory&&navigator.deviceMemory<=4)||isMobile;
 const baseDpr=isSoftwareGl?1:Math.min(devicePixelRatio||1,isLowRam?1.15:1.75);
-// Minimized render distance dissolved seamlessly into dense 5:30 PM golden-hour fog (fast on Android!)
-const FOG_COLOR=0xd8a074,FOG_NEAR=isMobile?42:52,FOG_FAR=isMobile?168:210;
+// Short-distance misty alpine fog seamlessly blended into the overcast-bright mountain sky (fast on Android!)
+const FOG_COLOR=0xd0d8de,FOG_NEAR=isMobile?38:46,FOG_FAR=isMobile?148:192;
 const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.Fog(FOG_COLOR,FOG_NEAR,FOG_FAR);
-const cam=new T.PerspectiveCamera(62,1,.5,isMobile?205:255);
+const cam=new T.PerspectiveCamera(62,1,.5,isMobile?185:230);
 const ren=new T.WebGLRenderer({
   antialias:!isSoftwareGl&&!isMobile,
   powerPreference:'high-performance',
@@ -105,22 +137,29 @@ $('stage').prepend(ren.domElement);
 const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isMobile?2:4);
 
 // Procedural noise texture library (all generated in memory, zero external files)
+setLoadProgress(28,'Synthesizing PBR terrain & road textures…');
 const terrainTex=createTerrainTextures(maxAniso);
 const roadTex=createRoadTextures(maxAniso);
 const rockTex=createRockTextures(maxAniso);
+const mossyRockTex=createMossyRockTextures(maxAniso);
 const foliageTex=createFoliageTextures(maxAniso);
 const woodTex=createWoodTextures(maxAniso);
 const roofTex=createRoofTextures(maxAniso);
-// Low 5:30 PM evening sun vector (~15 deg elevation) raking long golden shadows & gleaming rays across the car
-const sunVec=new T.Vector3(-22,7.2,-11);
+// Crisp late-afternoon Himalayan sun (~27 deg elevation) for balanced contrast and natural shadows
+const sunVec=new T.Vector3(-24,13.5,-14);
 const sunDir=sunVec.clone().normalize();
 const hdriSkyMap=createHDRISkyTexture(sunDir,maxAniso);
 const particleTex=createParticleTexture();
 const metalTex=createMetalMaps(maxAniso);
 const tireTex=createTireMaps(maxAniso);
+const wearTex=createVehicleWearMaps(maxAniso);
+const rearMudMap=createRearGlassMudMap(maxAniso);
+const sidewallMap=createTireSidewallMap(maxAniso);
+const puddleMap=createPuddleTexture();
 const clothTex=createClothMaps(maxAniso);
 const furrowTex=createFurrowMaps(maxAniso);
 const contactAOMap=createContactAOTexture();
+setLoadProgress(50,'Sculpting Himalayan valley & riverbeds…');
 const contactAOMat=new T.MeshBasicMaterial({
   map:contactAOMap,
   transparent:true,
@@ -152,6 +191,7 @@ const gpuScaler=createGpuScalerState({
 });
 const initGpuCfg=getGpuTierSettings(gpuScaler);
 let curRenderDpr=isSoftwareGl?baseDpr:initGpuCfg.dpr;
+let curVegDistScale=initGpuCfg.vegDistScale||1.0;
 const motionBlur=createMotionBlurPost(ren,innerWidth||1280,innerHeight||720,{maxPixelRatio:curRenderDpr});
 motionBlur.setQuality(initGpuCfg);
 let tall=false;
@@ -159,14 +199,15 @@ const clamp0=(n,a,b)=>Math.max(a,Math.min(b,n));
 function fit(){tall=innerHeight>innerWidth;const W=tall?innerHeight:innerWidth,H=tall?innerWidth:innerHeight,s=$('stage').style;s.width=W+'px';s.height=H+'px';s.transform=tall?'translateX('+innerWidth+'px) rotate(90deg)':'none';ren.setPixelRatio(curRenderDpr);ren.setSize(W,H);motionBlur.setSize(W,H,curRenderDpr);$('wheel').style.width=Math.round(clamp0(H*.44,130,210))+'px';cam.aspect=W/H;cam.fov=55;cam.updateProjectionMatrix()}
 onresize=fit;fit();
 
-// 5:30 PM twilight sky bounce (cool slate-blue) vs warm golden-amber low evening sun
-scene.add(new T.HemisphereLight(0x7c93c4,0x5c4632,.44));
-const sun=new T.DirectionalLight(0xffb262,1.36);sun.position.copy(sunVec);sun.castShadow=true;
+// Soft overcast-bright misty alpine lighting: cool sky bounce vs crisp balanced sunlight
+const hemiLight=new T.HemisphereLight(0xa3c0df,0x5c574d,.72);
+scene.add(hemiLight);
+const sun=new T.DirectionalLight(0xfff4e2,1.34);sun.position.copy(sunVec);sun.castShadow=true;
 Object.assign(sun.shadow.camera,{left:-34,right:34,top:34,bottom:-34,near:2,far:105});
 const shSize=isSoftwareGl?512:(isMobile?768:2048);
-sun.shadow.mapSize.set(shSize,shSize);sun.shadow.bias=-0.0005;sun.shadow.normalBias=0.035;sun.shadow.radius=isMobile?2.0:4.0;scene.add(sun);
-// Warm golden rim/specular kicker tracking the car so body paint, chrome & glass gleam in 5:30 PM sun rays
-const carGlint=new T.PointLight(0xffbe68,1.55,16,1.6);scene.add(carGlint);
+sun.shadow.mapSize.set(shSize,shSize);sun.shadow.bias=-0.0005;sun.shadow.normalBias=0.035;sun.shadow.radius=isMobile?2.0:3.5;scene.add(sun);
+// Gentle neutral-warm rim kicker tracking the car for natural clearcoat highlights & orange paint pop
+const carGlint=new T.PointLight(0xfff5e6,0.72,16,1.5);scene.add(carGlint);
 
 const M=c=>new T.MeshLambertMaterial({color:c});
 const woodMatCache=new Map();
@@ -232,10 +273,21 @@ const base=(x,z)=>{
 };
 
 const roadY=(x,z)=>{const d=Math.min(Math.abs(z-riverZ(x)),Math.abs(x-streamX(z)));return mix(-1.9,base(x,z)*.85,sm((d-7)/35))};
-const routes=[[[0,130],[120,110],[160,0],[110,-110],[0,-140],[-60,-60],[-150,0],[-120,110],[0,130]],
- [[0,130],[10,70],[0,0],[50,-95],[110,-110]],[[-60,-60],[-70,-105],[-95,-90],[-135,-100],[-135,-140],[-110,-120]],
- [[160,0],[240,-60],[190,-150],[150,-220],[120,-260]],[[120,110],[230,90],[270,180],[200,235],[90,210],[0,130]],
- [[-120,110],[-200,170],[-140,260],[-60,190],[0,130]],[[-150,0],[-240,-40],[-270,60],[-250,-160],[-150,-220],[0,-140]]];
+// Logical, connected Valley Rally Road Network (R0–R5) aligned 1:1 with Levels 1–10
+const routes=[
+ // R0 Main Valley Ring
+ [[0,128],[72,122],[148,86],[182,12],[158,-74],[88,-112],[0,-138],[-86,-104],[-158,-24],[-152,74],[-86,124],[0,128]],
+ // R1 Central River-Ford Spine
+ [[0,128],[4,78],[6,30],[10,-28],[18,-88],[0,-138]],
+ // R2 East Terrace & Hamlet Spur
+ [[0,128],[44,146],[102,166],[198,136],[232,72],[148,86]],
+ // R3 NE Rock Garden & Snow Temple Ascent
+ [[158,-74],[194,-124],[186,-184],[132,-248],[72,-238],[18,-196],[0,-138]],
+ // R4 SW Deep Jungle Loop
+ [[-86,124],[-134,178],[-144,242],[-206,206],[-224,128],[-152,74]],
+ // R5 West Waterfall Cliff & High Pass
+ [[-152,74],[-238,56],[-250,-18],[-212,-108],[-124,-148],[-86,-104]],
+];
 const pts=[],cells={},curves=routes.map(r=>new T.CatmullRomCurve3(r.map(p=>new T.Vector3(p[0],0,p[1]))).getSpacedPoints(220));
 curves.forEach(c=>c.forEach(p=>{const q=[p.x,p.z,roadY(p.x,p.z)];pts.push(q);const k=Math.floor(p.x/24)+','+Math.floor(p.z/24);(cells[k]=cells[k]||[]).push(q)}));
 function near(x,z){let best=576,y=0;const i=Math.floor(x/24),j=Math.floor(z/24);for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)for(const p of cells[(i+a)+','+(j+b)]||[]){const q=(p[0]-x)**2+(p[1]-z)**2;if(q<best){best=q;y=p[2]}}return[Math.sqrt(best),y]}
@@ -254,12 +306,12 @@ function hAt(x,z){
   return hD+(hC-hD)*(1-fx)+(hB-hD)*(1-fz);
 }
 
-// Photorealistic Kashmir Himalayan biome palette (muted olive-moss, dry golden grass, earthy loam & slate scree)
+// Natural Kashmir Himalayan biome palette (muted alpine moss, dry straw grass, rich loam, granite & crisp snowline)
 const tg=new T.PlaneGeometry(S,S,N,N);tg.rotateX(-Math.PI/2);
 const P=tg.attributes.position,col=[];
-const cSand=new T.Color(0x6e5c45),cMud=new T.Color(0x4c3f31),cMeadow=new T.Color(0x4e5f34),
-      cDryGrass=new T.Color(0x6f5f3c),cForest=new T.Color(0x314325),cAlpine=new T.Color(0x5b583e),
-      cRock=new T.Color(0x5d5855),cSlate=new T.Color(0x424144),cSnow=new T.Color(0xf0ded0),cTmp=new T.Color(),C=new T.Color();
+const cSand=new T.Color(0x706351),cMud=new T.Color(0x473d31),cMeadow=new T.Color(0x4c6137),
+      cDryGrass=new T.Color(0x6d6142),cForest=new T.Color(0x2f4328),cAlpine=new T.Color(0x575641),
+      cRock=new T.Color(0x605e5b),cSlate=new T.Color(0x43464b),cSnow=new T.Color(0xebeef2),cTmp=new T.Color(),C=new T.Color();
 const terrainAO=computeHeightFieldAO(G,N,S/N,1.05,0.48);
 for(let i=0;i<P.count;i++){
   const x=P.getX(i),z=P.getZ(i),h=G[i];
@@ -440,10 +492,12 @@ function applyCollapsePose(o){
       o.mesh.rotation.z=ang*(cb.nx>=0?1:-1);
     }
   }else if(o.ms){
-    if(o.type==='pine'||o.type==='broadleaf'){
+    const sW=o.sW||o.s,sH=o.sH||o.s;
+    if(o.type==='pine'||o.type==='spruce'||o.type==='broadleaf'){
       _bEuler.set(Math.cos(fallYaw)*ang,o.rotY,Math.sin(fallYaw)*ang,'YXZ');
       dm.position.set(o.x+cb.nx*cb.slideDist,o.h-(cb.broken?Math.sin(ang)*0.22:0),o.z+cb.nz*cb.slideDist);
-      dm.scale.setScalar(o.s*(cb.broken?0.95:1));
+      const bm=cb.broken?0.95:1;
+      dm.scale.set(sW*bm,sH*bm,sW*bm);
       dm.rotation.copy(_bEuler);dm.updateMatrix();
     }else{
       const p=clamp(ang/Math.max(cb.targetAngle,0.05),0,1);
@@ -462,6 +516,10 @@ function applyCollapsePose(o){
         o.ms[m].instanceColor.needsUpdate=true;
       }
     }
+    if(o.midMesh){
+      o.midMesh.setMatrixAt(o.idx,dm.matrix);
+      o.midMesh.instanceMatrix.needsUpdate=true;
+    }
   }
 }
 [curves[0],curves[1]].forEach(c=>{
@@ -478,140 +536,363 @@ function applyCollapsePose(o){
 const clear=(x,z,r)=>near(x,z)[0]>r;
 const terrainNormal=(x,z)=>{const hx=hAt(x+1.5,z)-hAt(x-1.5,z),hz=hAt(x,z+1.5)-hAt(x,z-1.5);return _nrm.set(-hx,3,-hz).normalize()};
 function addBuildingAO(x,z,w,d){const m=new T.Mesh(contactAOGeo,contactAOMat);m.position.set(x,hAt(x,z)+0.09,z);m.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));m.scale.set(w,1,d);scene.add(m)}
-function scatter(n,layers,r,lo,hi,where,tintAmt=0,aoScale=0,bendable=false,castSh=false,matType='rock'){
+const lodChunks=[];
+const _lodFrustum=new T.Frustum(),_lodProj=new T.Matrix4();
+function scatter(n,layers,r,lo,hi,where,tintAmt=0,aoScale=0,bendable=false,castSh=false,matType='rock',opts={}){
+ const{aspectSpread=0,yOffset=0,autumnChance=0,minRoadDist=0}=opts;
+ // In Three.js r128, InstancedMesh.frustumCulled uses only the base geometry sphere at (0,0,0)
+ // so world-spanning scatter batches must keep frustumCulled=false to never vanish off-origin.
  const ms=layers.map(([geo,c,depthMat])=>{ensureUV2(geo);const m=new T.InstancedMesh(geo,c.isMaterial?c:M(c),n);m.castShadow=castSh&&!isLowRam;m.receiveShadow=castSh;if(depthMat)m.customDepthMaterial=depthMat;m.frustumCulled=false;scene.add(m);return m});
  const aoMesh=aoScale>0?new T.InstancedMesh(contactAOGeo,contactAOMat,n):null;
  if(aoMesh){aoMesh.frustumCulled=false;scene.add(aoMesh)}
  let count=0;
  for(let i=0,t=0;i<n&&t<n*12;t++){const[x,z]=where?where():[rnd(-350,350),rnd(-350,350)],s=rnd(lo,hi),h=hAt(x,z);
- if(h<-.6||h>34||!clear(x,z,6+s)||Math.hypot(x,z-124)<14)continue;
- const rotY=rnd(0,6);
- dm.position.set(x,h,z);dm.scale.setScalar(s);dm.rotation.set(0,rotY,0);dm.updateMatrix();
+ if(h<-.6||h>34||!clear(x,z,minRoadDist||(6+s))||Math.hypot(x,z-124)<14)continue;
+ const sW=aspectSpread?s*rnd(1-aspectSpread,1+aspectSpread*0.85):s;
+ const sH=aspectSpread?s*rnd(1-aspectSpread*0.65,1+aspectSpread*1.15):s;
+ const rotY=rnd(0,6.283);
+ dm.position.set(x,h+yOffset,z);dm.scale.set(sW,sH,sW);dm.rotation.set(0,rotY,0);dm.updateMatrix();
  const nTint=tintAmt?fbm2D(x*0.04,z*0.04,{octaves:2,seed:613})*tintAmt:0;
- const tR=1+nTint*0.85,tG=1+nTint*0.8,tB=1+nTint*0.58;
+ const isAutumn=autumnChance>0&&Math.random()<autumnChance;
+ const tR=isAutumn?1.24+nTint*0.35:1+nTint*0.82;
+ const tG=isAutumn?0.96+nTint*0.25:1+nTint*0.82;
+ const tB=isAutumn?0.58+nTint*0.18:1+nTint*0.62;
  ms.forEach((m,li)=>{
    m.setMatrixAt(i,dm.matrix);
-   if(tintAmt){tintC.setRGB(li===0?1+nTint*0.3:tR,tG,tB);m.setColorAt(i,tintC)}
+   if(tintAmt||autumnChance){tintC.setRGB(li===0?1+nTint*0.28:tR,li===0?1+nTint*0.25:tG,li===0?1+nTint*0.22:tB);m.setColorAt(i,tintC)}
  });
- if(aoMesh){aoM.position.set(x,h+0.07,z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));aoM.scale.set(s*aoScale,1,s*aoScale);aoM.updateMatrix();aoMesh.setMatrixAt(i,aoM.matrix)}
+ if(aoMesh){aoM.position.set(x,h+0.07,z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));aoM.scale.set(sW*aoScale,1,sW*aoScale);aoM.updateMatrix();aoMesh.setMatrixAt(i,aoM.matrix)}
  if(bendable){
    const k=Math.floor(x/12)+','+Math.floor(z/12);
    let arr=bendCells.get(k);if(!arr){arr=[];bendCells.set(k,arr)}
-   arr.push({x,z,h,s,rotY,rx:0,rz:0,rvx:0,rvz:0,active:false,crushed:false,ms,idx:i});
+   arr.push({x,z,h,s:sW,sH,rotY,rx:0,rz:0,rvx:0,rvz:0,active:false,crushed:false,ms,idx:i});
  }
- if(r*s>.55)solid.push({x,z,r:r*s,type:matType,hp:1,broken:false,ms,idx:i,h,s,rotY,origTint:[tR,tG,tB]});i++;count=i}
+ if(r*sW>.55)solid.push({x,z,r:r*sW,type:matType,hp:1,broken:false,ms,idx:i,h:h+yOffset,s:sW,sW,sH,rotY,origTint:[tR,tG,tB]});i++;count=i}
  ms.forEach(m=>{m.count=count;m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true});
  if(aoMesh){aoMesh.count=count;aoMesh.instanceMatrix.needsUpdate=true}}
+
+// Spatial grid-chunked instanced scatter with real r128 bounding-sphere frustum + distance LOD!
+function scatterLodChunks(positions,geo,mat,lo,hi,maxDist,tintAmt=0.14,yOffset=0,gridSize=120){
+ const buckets=new Map();
+ for(let i=0;i<positions.length;i++){
+   const p=positions[i];
+   const cx=Math.floor(p.x/gridSize),cz=Math.floor(p.z/gridSize);
+   const k=cx+','+cz;
+   let b=buckets.get(k);if(!b){b={cx:(cx+0.5)*gridSize,cz:(cz+0.5)*gridSize,items:[]};buckets.set(k,b)}
+   b.items.push(p);
+ }
+ buckets.forEach(b=>{
+   const n=b.items.length;if(!n)return;
+   const mesh=new T.InstancedMesh(geo,mat,n);
+   mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=false;
+   let minY=Infinity,maxY=-Infinity;
+   for(let i=0;i<n;i++){
+     const it=b.items[i];
+     if(it.h<minY)minY=it.h;
+     if(it.h>maxY)maxY=it.h;
+     const s=it.s!==undefined?it.s:rnd(lo,hi);
+     const sY=it.sY!==undefined?it.sY:s*rnd(0.78,1.22);
+     const ry=rnd(0,6.283);
+     dm.position.set(it.x,it.h+yOffset,it.z);dm.scale.set(s,sY,s);dm.rotation.set(it.rx||0,ry,it.rz||0);dm.updateMatrix();
+     mesh.setMatrixAt(i,dm.matrix);
+     if(tintAmt){
+       const nt=fbm2D(it.x*0.05,it.z*0.05,{octaves:2,seed:619})*tintAmt;
+       tintC.setRGB(1+nt*0.85,1+nt*0.85,1+nt*0.7);
+       mesh.setColorAt(i,tintC);
+     }
+   }
+   mesh.instanceMatrix.needsUpdate=true;
+   if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+   const cy=(minY+maxY)*0.5;
+   const rad=Math.hypot(gridSize*0.72,(maxY-minY)*0.5)+2.5;
+   const sphere=new T.Sphere(new T.Vector3(b.cx,cy,b.cz),rad);
+   scene.add(mesh);
+   lodChunks.push({mesh,cx:b.cx,cz:b.cz,sphere,maxDist:maxDist+gridSize*0.5});
+ });
+}
+
+const streamChunks=[];
+// True chunk-based progressive 2-tier LOD streaming (NEAR=full alpha-cards+shadows, MID=4-tri silhouette, HIDDEN=fog-culled)
+function scatterStreamedTrees(n,layers,lodGeo,lodMat,r,lo,hi,where,tintAmt=0.20,aoScale=4.0,matType='pine',opts={}){
+ const{aspectSpread=0.20,autumnChance=0,gridSize=82}=opts;
+ const items=[];
+ for(let i=0,t=0;i<n&&t<n*14;t++){
+   const[x,z]=where?where():[rnd(-345,345),rnd(-345,345)];
+   const s=rnd(lo,hi),h=hAt(x,z);
+   if(h<-.6||h>34||!clear(x,z,6+s)||Math.hypot(x,z-124)<14)continue;
+   const sW=aspectSpread?s*rnd(1-aspectSpread,1+aspectSpread*0.85):s;
+   const sH=aspectSpread?s*rnd(1-aspectSpread*0.65,1+aspectSpread*1.15):s;
+   const rotY=rnd(0,6.283);
+   const nTint=tintAmt?fbm2D(x*0.04,z*0.04,{octaves:2,seed:613})*tintAmt:0;
+   const isAutumn=autumnChance>0&&Math.random()<autumnChance;
+   const tR=isAutumn?1.30+nTint*0.32:1+nTint*0.82;
+   const tG=isAutumn?0.98+nTint*0.24:1+nTint*0.82;
+   const tB=isAutumn?0.52+nTint*0.18:1+nTint*0.62;
+   items.push({x,z,h,s:sW,sW,sH,rotY,nTint,tR,tG,tB});
+   i++;
+ }
+ const rawChunks=groupItemsIntoChunks(items,gridSize);
+ rawChunks.forEach(rc=>{
+   const cnt=rc.items.length;if(!cnt)return;
+   const ms=layers.map(([geo,c,depthMat])=>{
+     ensureUV2(geo);
+     const m=new T.InstancedMesh(geo,c.isMaterial?c:M(c),cnt);
+     m.castShadow=!isLowRam;m.receiveShadow=true;
+     if(depthMat)m.customDepthMaterial=depthMat;
+     m.frustumCulled=false;
+     scene.add(m);
+     return m;
+   });
+   const midMesh=new T.InstancedMesh(lodGeo,lodMat,cnt);
+   midMesh.castShadow=false;midMesh.receiveShadow=false;midMesh.frustumCulled=false;
+   midMesh.visible=false;
+   scene.add(midMesh);
+   const aoMesh=aoScale>0?new T.InstancedMesh(contactAOGeo,contactAOMat,cnt):null;
+   if(aoMesh){aoMesh.frustumCulled=false;scene.add(aoMesh)}
+   for(let i=0;i<cnt;i++){
+     const it=rc.items[i];
+     dm.position.set(it.x,it.h,it.z);dm.scale.set(it.sW,it.sH,it.sW);dm.rotation.set(0,it.rotY,0);dm.updateMatrix();
+     ms.forEach((m,li)=>{
+       m.setMatrixAt(i,dm.matrix);
+       tintC.setRGB(li===0?1+it.nTint*0.28:it.tR,li===0?1+it.nTint*0.25:it.tG,li===0?1+it.nTint*0.22:it.tB);
+       m.setColorAt(i,tintC);
+     });
+     midMesh.setMatrixAt(i,dm.matrix);
+     tintC.setRGB(it.tR,it.tG,it.tB);
+     midMesh.setColorAt(i,tintC);
+     if(aoMesh){
+       aoM.position.set(it.x,it.h+0.07,it.z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(it.x,it.z));
+       aoM.scale.set(it.sW*aoScale,1,it.sW*aoScale);aoM.updateMatrix();aoMesh.setMatrixAt(i,aoM.matrix);
+     }
+     if(r*it.sW>.55){
+       solid.push({x:it.x,z:it.z,r:r*it.sW,type:matType,hp:1,broken:false,ms,midMesh,idx:i,h:it.h,s:it.sW,sW:it.sW,sH:it.sH,rotY:it.rotY,origTint:[it.tR,it.tG,it.tB]});
+     }
+   }
+   ms.forEach(m=>{m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true});
+   midMesh.instanceMatrix.needsUpdate=true;if(midMesh.instanceColor)midMesh.instanceColor.needsUpdate=true;
+   if(aoMesh)aoMesh.instanceMatrix.needsUpdate=true;
+   const cy=(rc.minY+rc.maxY)*0.5+4.0;
+   const rad=Math.hypot(gridSize*0.74,(rc.maxY-rc.minY)*0.5)+9.0;
+   const sphere=new T.Sphere(new T.Vector3(rc.cx,cy,rc.cz),rad);
+   streamChunks.push({cx:rc.cx,cz:rc.cz,sphere,nearMeshes:aoMesh?[...ms,aoMesh]:ms,midMesh,lod:LOD_NEAR});
+ });
+}
 
 // Hyper-realistic alpha-cutout botanical foliage cards & matching dappled shadow depth materials
 const pineCardTex=createPineNeedleCardTexture(maxAniso);
 const broadCardTex=createBroadleafCardTexture(maxAniso);
 const grassCardTex=createGrassTuftTexture(maxAniso);
 const flowerCardTex=createWildflowerTexture(maxAniso);
-const makeFoliageCardMat=(tex,tint=0xffffff,alphaTest=0.28,emb=0x162311,embI=0.22)=>new T.MeshStandardMaterial({
+const makeFoliageCardMat=(tex,tint=0xffffff,alphaTest=0.28,emb=0x162311,embI=0.20)=>new T.MeshStandardMaterial({
   map:tex,color:tint,alphaTest,side:T.DoubleSide,roughness:0.86,metalness:0.0,envMapIntensity:0.24,
   emissive:new T.Color(emb),emissiveIntensity:embI,
 });
 const makeAlphaDepthMat=(tex,alphaTest=0.30)=>new T.MeshDepthMaterial({
   depthPacking:T.RGBADepthPacking,map:tex,alphaTest,
 });
-const pineCardMat=makeFoliageCardMat(pineCardTex,0xd7e1cf,0.28,0x0c170f,0.12);
+const pineCardMat=makeFoliageCardMat(pineCardTex,0xd5dfd0,0.28,0x0c170f,0.12);
+const spruceCardMat=makeFoliageCardMat(pineCardTex,0xc3d4cb,0.28,0x0a1412,0.12);
 const pineDepthMat=makeAlphaDepthMat(pineCardTex,0.28);
-const broadCardMat=makeFoliageCardMat(broadCardTex,0xdfd5b4,0.30,0x1a1d0f,0.14);
+const broadCardMat=makeFoliageCardMat(broadCardTex,0xdfd8ba,0.30,0x191d10,0.14);
 const broadDepthMat=makeAlphaDepthMat(broadCardTex,0.30);
-const shrubCardMat=makeFoliageCardMat(broadCardTex,0xb8c29a,0.24,0x1c2514,0.20);
-const grassCardMat=makeFoliageCardMat(grassCardTex,0xd2cfb4,0.22,0x212d16,0.20);
-const flowerCardMat=makeFoliageCardMat(flowerCardTex,0xeadbc4,0.26,0x222514,0.18);
+const shrubCardMat=makeFoliageCardMat(broadCardTex,0xb3be9a,0.24,0x1a2313,0.18);
+const grassCardMat=makeFoliageCardMat(grassCardTex,0xcfcda8,0.22,0x1e2b14,0.18);
+const flowerCardMat=makeFoliageCardMat(flowerCardTex,0xe7dec9,0.26,0x202314,0.16);
+// Lightweight LOD1 full-tree silhouette card materials matching hero foliage hues
+const pineLodTex=createTreeLodTexture('pine',maxAniso);
+const spruceLodTex=createTreeLodTexture('spruce',maxAniso);
+const broadLodTex=createTreeLodTexture('broadleaf',maxAniso);
+const pineLodMat=makeFoliageCardMat(pineLodTex,0xd2dcd0,0.28,0x0d1812,0.14);
+const spruceLodMat=makeFoliageCardMat(spruceLodTex,0xc2d3ca,0.28,0x0c1512,0.14);
+const broadLodMat=makeFoliageCardMat(broadLodTex,0xddd5b5,0.28,0x1a1e10,0.14);
 const barkMat=new T.MeshStandardMaterial({
-  color:0x3f2b1f,roughness:0.95,metalness:0.0,
-  normalMap:rockTex.normalMap,normalScale:new T.Vector2(0.48,0.22),envMapIntensity:0.12,
+  color:0x423024,roughness:0.94,metalness:0.0,
+  normalMap:rockTex.normalMap,normalScale:new T.Vector2(0.52,0.24),envMapIntensity:0.14,
+});
+const mossyRockMat=new T.MeshStandardMaterial({
+  color:0xffffff,map:mossyRockTex.map,normalMap:mossyRockTex.normalMap,
+  normalScale:new T.Vector2(1.35,1.35),roughnessMap:mossyRockTex.roughnessMap,
+  aoMap:mossyRockTex.aoMap,aoMapIntensity:0.92,roughness:1.0,metalness:0.05,envMapIntensity:0.78,
 });
 
-const qScale=isLowRam?0.44:1.0;
+const qScale=isLowRam?0.48:1.0;
 const pineLayers=buildPineTreeLayers();
+const spruceLayers=buildAlpineSpruceLayers();
 const broadLayers=buildBroadleafTreeLayers();
+const pineLodGeo=buildTreeLodGeo('pine');
+const spruceLodGeo=buildTreeLodGeo('spruce');
+const broadLodGeo=buildTreeLodGeo('broadleaf');
 const grassTuftGeo=buildGrassTuftGeo();
 const shrubCardGeo=buildShrubCardGeo();
 const flowerCardGeo=buildWildflowerCardGeo();
-const jungle=()=>[rnd(-175,-40),rnd(70,320)];
-scatter(Math.round(1050*qScale),[[pineLayers.trunk,barkMat],[pineLayers.foliage,pineCardMat,pineDepthMat]],.6,.90,1.88,null,.18,4.0,false,true,'pine');
-scatter(Math.round(650*qScale),[[broadLayers.trunk,barkMat],[broadLayers.foliage,broadCardMat,broadDepthMat]],.45,.88,1.72,jungle,.22,4.4,false,true,'broadleaf');
-scatter(Math.round(1400*qScale),[[shrubCardGeo,shrubCardMat]],0,.65,1.45,null,.16,1.9,true,false,'foliage');
-scatter(Math.round(1800*qScale),[[grassTuftGeo,grassCardMat]],0,.65,1.55,null,.16,0,true,false,'foliage');
-scatter(Math.round(520*qScale),[[flowerCardGeo,flowerCardMat]],0,.82,1.45,null,.12,0,true,false,'foliage');
-scatter(Math.round(500*qScale),[[noisyGeometry(new T.DodecahedronGeometry(1,1),.24,1.3,701,true).translate(0,.3,0),rockMat(0x645e59)]],.9,.4,2.6,null,.14,3.1,false,true,'rock');
-scatter(Math.round(350*qScale),[[noisyGeometry(new T.DodecahedronGeometry(1,1),.28,1.5,733,true).translate(0,.3,0),rockMat(0x736c68)]],.9,.5,2.8,()=>[rnd(110,270),rnd(-220,-80)],.14,3.2,false,true,'rock');
-scatter(Math.round(300*qScale),[[noisyGeometry(new T.DodecahedronGeometry(1,1),.2,1.6,761,true).translate(0,.2,0),rockMat(0x5c5d5a)]],.9,.3,1.3,()=>{const x=rnd(-340,340);return[x,riverZ(x)+rnd(-20,20)]},.15,2.8,false,true,'rock');
+const roadsideStoneGeo=buildRoadsideStoneGeo();
+const mossyBoulderGeo=buildMossyBoulderGeo();
+const jungle=()=>[rnd(-185,-30),rnd(60,320)];
+const highSlope=()=>[rnd(-320,320),rnd(-320,130)];
+// 3 distinct streamed tree species with progressive 2-tier LOD & golden-autumn birch/Chinar accents
+scatterStreamedTrees(Math.round(800*qScale),[[pineLayers.trunk,barkMat],[pineLayers.foliage,pineCardMat,pineDepthMat]],pineLodGeo,pineLodMat,.6,.88,1.72,null,.20,4.0,'pine',{aspectSpread:0.22,autumnChance:0.05});
+scatterStreamedTrees(Math.round(420*qScale),[[spruceLayers.trunk,barkMat],[spruceLayers.foliage,spruceCardMat,pineDepthMat]],spruceLodGeo,spruceLodMat,.52,.88,1.62,highSlope,.22,3.4,'spruce',{aspectSpread:0.20,autumnChance:0.06});
+scatterStreamedTrees(Math.round(640*qScale),[[broadLayers.trunk,barkMat],[broadLayers.foliage,broadCardMat,broadDepthMat]],broadLodGeo,broadLodMat,.45,.88,1.66,jungle,.22,4.4,'broadleaf',{aspectSpread:0.20,autumnChance:0.28});
+// Interactive near-road bendable shrubs + chunked distance-LOD micro-vegetation (grass, wildflowers, roadside pebbles!)
+scatter(Math.round(920*qScale),[[shrubCardGeo,shrubCardMat]],0,.68,1.42,null,.18,1.8,true,false,'foliage',{aspectSpread:0.18});
+const grassPts=[],flowerPts=[],stonePts=[];
+for(let i=0,t=0;i<Math.round(1650*qScale)&&t<6000;t++){
+  const x=rnd(-320,320),z=rnd(-320,320),h=hAt(x,z);
+  if(h<-.5||h>26||!clear(x,z,4.8)||Math.hypot(x,z-124)<10)continue;
+  grassPts.push({x,z,h});i++;
+}
+for(let i=0,t=0;i<Math.round(480*qScale)&&t<2600;t++){
+  const x=rnd(-280,280),z=rnd(-280,280),h=hAt(x,z);
+  if(h<-.2||h>20||!clear(x,z,5.4))continue;
+  flowerPts.push({x,z,h});i++;
+}
+// Grounded roadside gravel cobbles & small pebbles along road edges for rich close-range scale
+const puddleMat=new T.MeshStandardMaterial({
+  map:puddleMap,transparent:true,opacity:0.78,roughness:0.06,metalness:0.35,
+  envMapIntensity:1.75,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
+});
+const puddleGeo=new T.PlaneGeometry(1,1);puddleGeo.rotateX(-Math.PI/2);
+const puddlePts=[];
+curves.forEach(c=>{
+  const step=isLowRam?4:2;
+  for(let i=2;i<c.length-2;i+=step){
+    const p=c[i],a=c[i-1],b=c[i+1],l=Math.hypot(b.x-a.x,b.z-a.z)||1;
+    const nx=-(b.z-a.z)/l,nz=(b.x-a.x)/l;
+    const side=Math.random()<0.5?-1:1;
+    const lat=ROAD_HALF_W+rnd(-0.35,1.85);
+    const sx=p.x+nx*side*lat+rnd(-0.6,0.6),sz=p.z+nz*side*lat+rnd(-0.6,0.6),sh=hAt(sx,sz);
+    if(sh<WATER+0.15)continue;
+    stonePts.push({x:sx,z:sz,h:sh,s:rnd(0.45,1.45),sY:rnd(0.45,1.15),rx:rnd(-0.25,0.25),rz:rnd(-0.25,0.25)});
+    // Glossy shallow mud puddles tucked in low damp road ruts near rivers/streams (purely visual)
+    if(i%16===0&&Math.abs(p.z-riverZ(p.x))<68&&sh>WATER+0.25){
+      const px=p.x+nx*rnd(-1.0,1.0),pz=p.z+nz*rnd(-1.0,1.0);
+      puddlePts.push({x:px,z:pz,h:hAt(px,pz)+0.22,s:rnd(2.1,3.6),sY:1});
+    }
+  }
+});
+scatterLodChunks(grassPts,grassTuftGeo,grassCardMat,0.68,1.52,isMobile?68:96,0.18,-0.04,96);
+scatterLodChunks(flowerPts,flowerCardGeo,flowerCardMat,0.82,1.42,isMobile?62:88,0.14,-0.03,96);
+scatterLodChunks(stonePts,roadsideStoneGeo,rockMat(0x6d6a64),0.5,1.4,isMobile?64:92,0.16,-0.02,88);
+scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isMobile?75:110,0.0,0.01,96);
+scatter(Math.round(460*qScale),[[noisyGeometry(new T.DodecahedronGeometry(1,1),.24,1.3,701,true).translate(0,.22,0),rockMat(0x66615b)]],.9,.4,2.5,null,.16,3.1,false,true,'rock',{yOffset:-0.12});
+scatter(Math.round(320*qScale),[[noisyGeometry(new T.DodecahedronGeometry(1,1),.28,1.5,733,true).translate(0,.22,0),rockMat(0x746f6a)]],.9,.5,2.7,()=>[rnd(110,270),rnd(-220,-80)],.16,3.2,false,true,'rock',{yOffset:-0.14});
+// Wet mossy river boulders framing riverbanks & alpine streams (echoing the muddy river reference!)
+scatter(Math.round(360*qScale),[[mossyBoulderGeo,mossyRockMat]],.82,.38,1.48,()=>{
+  if(Math.random()<0.72){const x=rnd(-340,340);return[x,riverZ(x)+rnd(-21,21)]}
+  const z=rnd(-320,320);return[streamX(z)+rnd(-16,16),z];
+},.14,2.9,false,true,'rock',{yOffset:-0.18,minRoadDist:4.8});
 
-// Hyper-realistic Kashmir timber-and-stone alpine chalet cottages
-const winLitMat=new T.MeshStandardMaterial({color:0xffd98a,emissive:0xffa740,emissiveIntensity:0.85,roughness:0.32,metalness:0.0});
+// Realistic Kashmir timber-and-stone alpine chalet cottages
+const winLitMat=new T.MeshStandardMaterial({color:0xffe4b3,emissive:0xffb85c,emissiveIntensity:0.62,roughness:0.30,metalness:0.0});
 const winFrameMat=woodMat(0x3f291a);
 const darkTimberMat=woodMat(0x4b311f);
 const cottageRoofMat=roofMat(0x7c2f24);
-function hut(x,z){
-  const y=hAt(x,z),rotY=((x*7+z*13)%6)*0.22;
+function hut(x,z,rotY){
+  const y=hAt(x,z);
+  const ry=rotY!==undefined?rotY:Math.atan2(-x,128-z);
   addBuildingAO(x,z,12.5,11);
-  const st=buildDestructibleHut(scene,x,z,y,rotY,{
+  const st=buildDestructibleHut(scene,x,z,y,ry,{
     woodMat,rockMat,roofMat,winLitMat,darkTimberMat,winFrameMat,ensureUV2,castSh:!isLowRam
   });
   st.record.struct=st;
   destructibleStructures.push(st);
   solid.push(st.record);
 }
-[[18,116],[-18,112],[18,158],[-30,149],[36,104],[252,84],[220,70],[-215,180],[-235,160],[-135,-205]].forEach(p=>hut(...p));
-// Multi-part destructible terraced crop fields (6 independent soil & stone-wall segments per row!)
+// Helper to find closest road spline sample & tangent for clean real-world roadside placement
+function closestRoadFrame(tx,tz){
+  let bestD=1e9,px=tx,pz=tz,ux=0,uz=-1;
+  for(const c of curves){
+    for(let i=2;i<c.length-2;i+=2){
+      const d=(c[i].x-tx)**2+(c[i].z-tz)**2;
+      if(d<bestD){
+        bestD=d;px=c[i].x;pz=c[i].z;
+        const dx=c[i+2].x-c[i-2].x,dz=c[i+2].z-c[i-2].z,l=Math.hypot(dx,dz)||1;
+        ux=dx/l;uz=dz/l;
+      }
+    }
+  }
+  return{px,pz,ux,uz,nx:-uz,nz:ux,yaw:Math.atan2(ux,uz),dist:Math.sqrt(bestD)};
+}
+// Village Square flanking cottages, East Hamlet depot & SW Log Outpost (all facing the road & clear of lanes)
+[[18,108,Math.PI*0.52],[-18,108,-Math.PI*0.52],[22,158,Math.PI*0.75],[-24,148,-Math.PI*0.75],
+ [252,78,-Math.PI*0.52],[214,62,Math.PI*0.55],[-244,132,Math.PI*0.5],[-204,142,-Math.PI*0.48],
+ [-138,-172,Math.PI*0.18]].forEach(([hx,hz,hr])=>hut(hx,hz,hr));
+// Multi-part destructible terraced crop fields neatly tucked inside the East Terrace loop (R2)
 const terraceStoneMat=rockMat(0x6e665c);
 for(let i=0;i<5;i++){
-  const z=132+i*7;
+  const z=108+i*7;
   const fMat=furrowMat(i%2?0x9dbb45:0xc7b450);
   const segH=1+i*0.65;
   for(let k=-12.5;k<=12.5;k+=5.0){
-    const sx=62+k,sy=hAt(sx,z);
+    const sx=98+k,sy=hAt(sx,z);
+    if(near(sx,z)[0]<9.5)continue;
     const ts=buildDestructibleTerraceSegment(scene,sx,z,sy,segH,fMat,terraceStoneMat,!isLowRam&&i===0);
     ts.record.struct=ts;
     destructibleStructures.push(ts);
     solid.push(ts.record);
   }
 }
-// Multiple rich destructible roadside & village props: split-rail fences, crates, barrels & stone cairns!
+// Multiple rich destructible roadside props aligned mathematically to actual road curves & pull-offs!
 const propWoodLight=woodMat(0x9a6d42),propWoodDark=woodMat(0x5b3b24);
 const barrelRedMat=new T.MeshStandardMaterial({color:0xb83222,roughness:0.46,metalness:0.48});
 const barrelMetalMat=new T.MeshStandardMaterial({color:0x4b5862,roughness:0.42,metalness:0.62});
 const cairnStoneMat=rockMat(0x767069);
-const fenceCoords=[
-  [-9,115,0.22],[9,115,-0.18],[-11,132,0.12],[11,138,-0.1],[26,120,1.45],
-  [44,124,0.08],[15,88,0.15],[-22,94,-0.25],[238,76,0.4],[-224,170,-0.3],
-];
-fenceCoords.forEach(([fx,fz,fr])=>{
-  const fy=hAt(fx,fz);if(fy<WATER+0.2)return;
-  const fs=buildDestructibleFence(scene,fx,fz,fy,fr,propWoodDark,false);
-  fs.record.struct=fs;destructibleStructures.push(fs);solid.push(fs.record);
+const valleyHubs=[[0,128],[148,86],[158,-74],[0,-138],[-152,74],[-86,124],[-86,-104]];
+const nearValleyHub=(x,z,d)=>valleyHubs.some(([hx,hz])=>Math.hypot(x-hx,z-hz)<d);
+
+// Split-rail wooden guardrails placed parallel to OUTER curve edges (real rally road design!)
+curves.forEach((c)=>{
+  for(let i=12;i<c.length-12;i+=16){
+    const p=c[i],a=c[i-6],b=c[i+6];
+    if(nearValleyHub(p.x,p.z,18))continue;
+    const dx1=p.x-a.x,dz1=p.z-a.z,dx2=b.x-p.x,dz2=b.z-p.z;
+    const cross=dx1*dz2-dz1*dx2;
+    const curv=Math.abs(cross)/((Math.hypot(dx1,dz1)*Math.hypot(dx2,dz2))||1);
+    if(curv<0.10)continue;
+    const tx=b.x-a.x,tz=b.z-a.z,tl=Math.hypot(tx,tz)||1;
+    const ux=tx/tl,uz=tz/tl,nx=-uz,nz=ux;
+    const side=cross>0?-1:1;
+    const fx=p.x+nx*side*6.4,fz=p.z+nz*side*6.4;
+    if(near(fx,fz)[0]<5.0)continue;
+    const fy=hAt(fx,fz);if(fy<WATER+0.25)continue;
+    const fs=buildDestructibleFence(scene,fx,fz,fy,Math.atan2(ux,uz),propWoodDark,false);
+    fs.record.struct=fs;destructibleStructures.push(fs);solid.push(fs.record);
+  }
 });
-const crateCoords=[
-  [-12,118],[13,118],[24,112],[-24,144],[31,106],[14,154],[246,80],[-218,176],
-];
-crateCoords.forEach(([cx,cz])=>{
+
+// Crates & fuel barrels staged neatly at Village, East Hamlet & Log Outpost depot pull-offs
+[[12,112],[-12,112],[14,152],[-16,144],[244,72],[220,66],[-234,126],[-212,134]].forEach(([cx,cz])=>{
+  if(near(cx,cz)[0]<4.8)return;
   const cy=hAt(cx,cz);if(cy<WATER+0.2)return;
   const cs=buildDestructibleCrateStack(scene,cx,cz,cy,propWoodLight,propWoodDark,false);
   cs.record.struct=cs;destructibleStructures.push(cs);solid.push(cs.record);
 });
-const barrelCoords=[
-  [7,112],[-8,108],[19,149],[48,136],[226,72],[-128,-198],[14,56],
-];
-barrelCoords.forEach(([bx,bz])=>{
+[[11,105],[-11,105],[240,84],[224,78],[-236,136],[-132,-164],[14,72]].forEach(([bx,bz])=>{
+  if(near(bx,bz)[0]<4.8)return;
   const by=hAt(bx,bz);if(by<WATER+0.2)return;
   const bs=buildDestructibleBarrelStack(scene,bx,bz,by,barrelRedMat,barrelMetalMat,false);
   bs.record.struct=bs;destructibleStructures.push(bs);solid.push(bs.record);
 });
-const cairnCoords=[
-  [8,72],[-12,62],[182,-142],[196,-156],[112,-252],[128,-240],[-264,54],[72,-82],
-];
-cairnCoords.forEach(([kx,kz])=>{
+
+// Stone cairns marking key apexes & landmark entrances (clear of center lane)
+[[13,30],[-8,30],[186,-122],[202,-128],[124,-256],[142,-256],[-248,58],[-230,68],[86,-102],[0,-128]].forEach(([kx,kz])=>{
+  if(near(kx,kz)[0]<4.6)return;
   const ky=hAt(kx,kz);if(ky<WATER+0.2)return;
   const ks=buildDestructibleCairn(scene,kx,kz,ky,cairnStoneMat,false);
   ks.record.struct=ks;destructibleStructures.push(ks);solid.push(ks.record);
 });
-// multi-tier destructible mountain temple and prayer flags on the snow peak road
+
+// Intentional Rock Garden boulders flanking R3 NE switchback shoulders (fair rally weaving line!)
+const rgRockMat=rockMat(0x6e6962);
+[[172,-96,2.1],[184,-108,1.8],[204,-136,2.3],[178,-156,1.9],[198,-172,2.1],[168,-212,2.0],[150,-234,1.8]].forEach(([rx,rz,rs])=>{
+  if(near(rx,rz)[0]<4.2)return;
+  const ry=hAt(rx,rz);if(ry<WATER+0.2)return;
+  const rm=add(scene,noisyGeometry(new T.DodecahedronGeometry(rs,1),0.26,0.16,Math.abs(rx+rz)|0,true),rgRockMat,rx,ry+rs*0.28,rz);
+  rm.castShadow=!isLowRam;rm.receiveShadow=true;
+  solid.push({x:rx,z:rz,r:rs*0.82,type:'rock',hp:1,broken:false});
+});
+
+// multi-tier destructible mountain temple flanking the Snow Temple crest on R3
 {
   const x=132,z=-268,y=hAt(x,z);
   addBuildingAO(x,z,14,14);
@@ -620,13 +901,20 @@ cairnCoords.forEach(([kx,kz])=>{
   destructibleStructures.push(ts);
   solid.push(ts.record);
 }
+// Prayer-flag arches oriented strictly PERPENDICULAR to the actual road tangent!
 const ropeMat=new T.LineBasicMaterial({color:0x362a21});
-for(const[x,z]of[[132,-262],[-110,-120],[0,0],[0,130]]){
-  const y=hAt(x,z)+6,ropePts=[];
-  for(let i=-9;i<=9;i++)ropePts.push(new T.Vector3(x+i,y+i*i*.025+0.42,z-7));
+for(const[ax,az]of[[0,128],[0,-138],[132,-248],[-124,-148]]){
+  const fr=closestRoadFrame(ax,az);
+  const y=hAt(fr.px,fr.pz)+6.2,ropePts=[];
+  const px=fr.nx,pz=fr.nz;
+  for(let i=-9;i<=9;i++)ropePts.push(new T.Vector3(fr.px+px*i,y+i*i*.025+0.42,fr.pz+pz*i));
   scene.add(new T.Line(new T.BufferGeometry().setFromPoints(ropePts),ropeMat));
-  for(let i=-8;i<=8;i++){const fm=box(scene,.6,.8,.045,clothMat([0x2a6fd1,0xffffff,0xd1372a,0x2a9a4a,0xf2c12e][(i+10)%5]),x+i,y+i*i*.025,z-7);prayerFlags.push({m:fm,ph:(x+z)*0.07+i*0.45})}
-  for(const s of[-9,9])box(scene,.24,9,.24,woodMat(0x523726),x+s,y-2,z-7);
+  for(let i=-8;i<=8;i++){
+    const fm=box(scene,.6,.8,.045,clothMat([0x2a6fd1,0xffffff,0xd1372a,0x2a9a4a,0xf2c12e][(i+10)%5]),fr.px+px*i,y+i*i*.025,fr.pz+pz*i);
+    fm.rotation.y=fr.yaw;
+    prayerFlags.push({m:fm,ph:(ax+az)*0.07+i*0.45});
+  }
+  for(const s of[-9,9])box(scene,.24,9,.24,woodMat(0x523726),fr.px+px*s,y-2,fr.pz+pz*s);
 }
 // waterfall off the western cliff into the stream
 const fall=new T.BufferGeometry(),fw=[];for(let i=0;i<500;i++)fw.push(rnd(-3,3),rnd(0,1),rnd(-1,1));fall.setAttribute('position',new T.Float32BufferAttribute(fw,3));
@@ -636,13 +924,25 @@ const drops=new T.Points(fall,new T.PointsMaterial({color:0xdff6ff,size:.6}));dr
 
 // Distant Himalayan peaks are now baked into the 5:30 PM HDRI skybox (zero triangle cost & zero fog clipping!)
 
-const places=[['Village',0,130],['River Ford',6,riverZ(6)],['Blue Lake',75,-92],['Waterfall',fx0+18,60],['Deep Jungle',-140,260],['Rock Garden',190,-150],['Snow Temple',120,-260],['West Ridge',-270,60]].map(([n,x,z])=>{
- const y=hAt(x,z),g=new T.Group();box(g,.25,7,.25,woodMat(0x5b3d2a),4,3.5,0);const f=sign(n,'#a82d1c','#ffe9b0',5,1.2);f.material.side=T.DoubleSide;f.position.set(4,7,0);g.add(f);g.position.set(x,y,z);scene.add(g);return{n,x,z,found:false}});
+const places=[['Village',0,128],['River Ford',6,30],['Blue Lake',88,-112],['East Hamlet',232,72],['Deep Jungle',-144,242],['Rock Garden',194,-124],['Snow Temple',132,-248],['Waterfall Cliff',-238,56]].map(([n,x,z])=>{
+ const fr=closestRoadFrame(x,z),sx=fr.px+fr.nx*6.5,sz=fr.pz+fr.nz*6.5,y=hAt(sx,sz),g=new T.Group();
+ box(g,.25,6.8,.25,woodMat(0x5b3d2a),0,3.4,0);const f=sign(n,'#a82d1c','#ffe9b0',5,1.2);f.material.side=T.DoubleSide;f.position.set(0,6.6,0);g.add(f);
+ g.position.set(sx,y,sz);g.rotation.y=fr.yaw;scene.add(g);return{n,x,z,found:false}});
 const flakeGeo=new T.BufferGeometry(),fp=[];for(let i=0;i<600;i++)fp.push(rnd(-25,25),rnd(0,16),rnd(-25,25));
 flakeGeo.setAttribute('position',new T.Float32BufferAttribute(fp,3));const flakes=new T.Points(flakeGeo,new T.PointsMaterial({color:0xffffff,size:.12}));scene.add(flakes);
 
 // Exact surface height query matching rendered PlaneGeometry triangles, piecewise-linear road crown & non-negative bumps
-const waterDepthAt=(px,pz)=>Math.max(0,WATER-hAt(px,pz));
+const waterDepthAt=(px,pz)=>Math.max(0,WATER-Math.max(hAt(px,pz),WATER-1.25));
+function surfaceAt(px,pz,py){
+  if(py>20)return'snow';
+  const th=hAt(px,pz);
+  const rd=near(px,pz)[0];
+  if(rd<=ROAD_HALF_W+0.55)return'road';
+  if(th<WATER+0.82&&th>=WATER-0.25)return'mud';
+  if(rd<=ROAD_HALF_W+2.8)return'gravel';
+  if(rocky(px,pz)>0.38)return'rocky';
+  return'grass';
+}
 function roadCrownLift(rd){
   const lat=clamp(rd/ROAD_HALF_W,0,1);
   // Matches ROAD_COLS: [0.0 -> 0.21], [0.5 -> 0.16], [1.0 -> 0.05] piecewise linearly
@@ -650,7 +950,7 @@ function roadCrownLift(rd){
   return mix(0.16,0.05,(lat-0.5)/0.5);
 }
 const gnd=(px,pz)=>{
-  const th=Math.max(hAt(px,pz),WATER-.7);
+  const th=Math.max(hAt(px,pz),WATER-1.15);
   const rd=near(px,pz)[0];
   const rough=rocky(px,pz);
   const bump=Math.max(0,fbm2D(px*0.38,pz*0.38,{octaves:3,lacunarity:2.1,gain:0.5,seed:404}));
@@ -666,7 +966,29 @@ const gnd=(px,pz)=>{
   return th+offRoadBump;
 };
 
-const car=createRealisticJeep(scene,0xb8321f,'12',{metalTex,tireTex,ensureUV2});scene.add(sun.target);
+// Isolate Era 1 Himalayan Valley objects into valleyGroup so Era 2 Dense Forest toggles cleanly in 1 draw-call check!
+const valleyGroup=new T.Group();
+const _sharedSceneSet=new Set([hemiLight,sun,carGlint,flakes,...debrisPool.map(d=>d.m)]);
+scene.children.slice().forEach(obj=>{
+  if(!_sharedSceneSet.has(obj))valleyGroup.add(obj);
+});
+scene.add(valleyGroup);
+
+setLoadProgress(68,'Growing Dense Forest redwoods & waterfall arch…');
+const forestMap=createDenseForestMap(scene,{
+  isMobile,isLowRam,isSoftwareGl,maxAniso,sunDir,
+  terrainTex,rockTex,mossyRockTex,puddleMap,
+  pineCardTex,broadCardTex,mossyBoulderGeo,
+  pineLodGeo,pineLodMat,spruceLodGeo,spruceLodMat,broadLodGeo,broadLodMat,
+  pineDepthMat,broadDepthMat,
+  grassTuftGeo,grassCardMat,shrubCardGeo,shrubCardMat,
+  contactAOGeo,contactAOMat,
+  fogNear:FOG_NEAR,fogFar:FOG_FAR,ensureUV2,
+});
+
+setLoadProgress(82,'Assembling expedition 4x4 SUV & audio…');
+const car=createRealisticJeep(scene,0xe05a1b,'12',{metalTex,tireTex,wearTex,rearMudMap,sidewallMap,ensureUV2});scene.add(sun.target);
+car.setEnvironmentState(0,0.16);
 const jeepAOMat=contactAOMat.clone();
 const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.scale.set(4.1,1,5.6);scene.add(jeepAO);
 
@@ -674,15 +996,17 @@ const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.scale.set(4.1,1,5.6);scen
 const tracks=createTireTrackSystem(scene,{wheelOffsets:WHEEL_OFFSETS,maxSegments:isLowRam?950:2200});
 const fxParticles=createMotionParticles(scene,particleTex,{maxParticles:isLowRam?260:640});
 const audio=createAudioEngine();
-const sndBtn=$('snd');
-if(sndBtn){
-  sndBtn.onclick=e=>{
-    e.stopPropagation();
-    audio.unlock();
-    const muted=audio.setMuted(!audio.isMuted());
-    sndBtn.classList.toggle('off',muted);
-  };
-}
+const sndBtn=$('snd'),lobbySndBtn=$('lobbySndBtn'),hornBtn=$('hornBtn');
+const toggleSound=e=>{
+  if(e)e.stopPropagation();
+  audio.unlock();
+  const muted=audio.setMuted(!audio.isMuted());
+  if(sndBtn)sndBtn.classList.toggle('off',muted);
+  if(lobbySndBtn)lobbySndBtn.classList.toggle('off',muted);
+};
+if(sndBtn)sndBtn.onclick=toggleSound;
+if(lobbySndBtn)lobbySndBtn.onclick=toggleSound;
+if(hornBtn)hornBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playHorn();};
 document.addEventListener('visibilitychange',()=>{
   const hidden=document.hidden;
   audio.setPaused(hidden);
@@ -698,6 +1022,7 @@ const physQuery={
   groundAt:gnd,
   waterAt:(px,pz)=>hAt(px,pz)<WATER,
   waterDepthAt,
+  surfaceAt,
   onRoadAt:(px,pz)=>!clear(px,pz,4.2),
   rockyAt:rocky,
   snowAt:(px,pz,py)=>py>20,
@@ -719,28 +1044,79 @@ scene.add(cpBeaconGroup);
 
 let levelProgress=loadLevelProgress();
 let currentLevel=LEVELS[0];
+let activeMapId='valley';
+let selectedMapTab='valley';
 let cpIndex=0,levelTimeLeft=currentLevel.timeLimit,levelComplete=false,timeUp=false;
+const cpVisited=new Set();
+
+const activeHAt=(px,pz)=>activeMapId==='forest'?forestMap.hAt(px,pz):hAt(px,pz);
+const activeGnd=(px,pz)=>activeMapId==='forest'?forestMap.physQuery.groundAt(px,pz):gnd(px,pz);
+const activeWaterDepth=(px,pz)=>activeMapId==='forest'?forestMap.physQuery.waterDepthAt(px,pz):waterDepthAt(px,pz);
+const activeWaterY=()=>activeMapId==='forest'?forestMap.waterLevel:WATER;
+const activePhysQuery=()=>activeMapId==='forest'?forestMap.physQuery:physQuery;
+const activeWaterRef=()=>activeMapId==='forest'?forestMap.water:reactiveWater;
+const activeMapCoord=(px,pz)=>activeMapId==='forest'?forestMap.mapCoord(px,pz):mp(px,pz);
+
 const updateBeacon=()=>{
   const cp=currentLevel&&currentLevel.checkpoints[cpIndex];
   if(!cp||levelComplete){cpBeaconGroup.visible=false;return}
   cpBeaconGroup.visible=true;
-  cpBeaconGroup.position.set(cp.x,gnd(cp.x,cp.z),cp.z);
+  cpBeaconGroup.position.set(cp.x,activeGnd(cp.x,cp.z),cp.z);
   const isFinal=cpIndex===currentLevel.checkpoints.length-1;
   cpPillarMat.color.setHex(isFinal?0x35d07f:0xf2b92e);
   cpRingMat.color.setHex(isFinal?0x6cffad:0xffd56a);
 };
-const applyLevelMood=lv=>{
-  scene.fog.near=FOG_NEAR*lv.fogScale;
-  scene.fog.far=FOG_FAR*lv.fogScale;
+const applyActiveMap=lv=>{
+  const nextMap=lv.map||'valley';
+  activeMapId=nextMap;
+  const isForest=nextMap==='forest';
+  valleyGroup.visible=!isForest;
+  forestMap.group.visible=isForest;
+  scene.background=isForest?forestMap.skyMap:hdriSkyMap;
+  if(isForest){
+    hemiLight.color.setHex(0x88a876);
+    hemiLight.groundColor.setHex(0x2a2417);
+    hemiLight.intensity=0.86;
+    sun.intensity=1.22;
+    carGlint.color.setHex(0xf2e4b8);
+  }else{
+    hemiLight.color.setHex(0xa3c0df);
+    hemiLight.groundColor.setHex(0x5c574d);
+    hemiLight.intensity=0.72;
+    sun.intensity=1.34;
+    carGlint.color.setHex(0xfff5e6);
+  }
+  const baseFogCol=isForest?forestMap.fogColor:FOG_COLOR;
+  const baseNear=isForest?forestMap.fogNear:FOG_NEAR;
+  const baseFar=isForest?forestMap.fogFar:FOG_FAR;
+  const fn=baseNear*lv.fogScale;
+  const ff=baseFar*lv.fogScale;
+  scene.fog.color.setHex(baseFogCol);
+  scene.fog.near=fn;
+  scene.fog.far=ff;
+  reactiveWater.uniforms.uFogColor.value.setHex(baseFogCol);
+  reactiveWater.uniforms.uFogNear.value=fn;
+  reactiveWater.uniforms.uFogFar.value=ff;
+  tracks.mesh.material.uniforms.uFogColor.value.setHex(baseFogCol);
+  tracks.mesh.material.uniforms.uFogNear.value=fn;
+  tracks.mesh.material.uniforms.uFogFar.value=ff;
   sun.color.setHex(lv.sunTint);
   physQuery.damageMult=lv.damageMult;
+  forestMap.physQuery.damageMult=lv.damageMult;
 };
-// Guarantee ZERO checkpoints sit on top of any house, temple, tree, boulder, fence, barrel, crate, cairn, or terrace wall!
-sanitizeCheckpointPositions(LEVELS, solid, {
+const applyLevelMood=lv=>applyActiveMap(lv);
+// Guarantee ZERO checkpoints sit on top of ANY obstacle in either Era 1 (Valley) or Era 2 (Dense Forest)!
+sanitizeCheckpointPositions(getLevelsForMap('valley'), solid, {
   margin: 6.8,
   roadDistAt: (px, pz) => near(px, pz)[0],
 });
+sanitizeCheckpointPositions(getLevelsForMap('forest'), forestMap.solid, {
+  margin: 6.2,
+  roadDistAt: forestMap.roadDistAt,
+  maxBound: 265,
+});
 const findNearestRoadPoint=(px,pz)=>{
+  if(activeMapId==='forest')return forestMap.findNearestRoadPoint(px,pz);
   let best=null,bestD2=Infinity;
   for(let i=0;i<pts.length;i++){
     const p=pts[i];
@@ -769,33 +1145,51 @@ function drawMap(force=false,nowMs=0){
   if(!force&&nowMs-lastMapDraw<100)return;
   lastMapDraw=nowMs;
   mg.clearRect(0,0,130,130);
-  mg.drawImage(mapBg,0,0);
-  const dot=(px,pz,c,r)=>{mg.fillStyle=c;mg.beginPath();mg.arc(...mp(px,pz),r,0,7);mg.fill()};
+  mg.drawImage(activeMapId==='forest'?forestMap.mapBg:mapBg,0,0);
+  const dot=(px,pz,c,r)=>{mg.fillStyle=c;mg.beginPath();mg.arc(...activeMapCoord(px,pz),r,0,7);mg.fill()};
   // Draw active level route & checkpoints
   const cps=currentLevel.checkpoints;
   if(cps&&cps.length){
-    mg.strokeStyle='#ffe28a';mg.lineWidth=1.6;mg.setLineDash([3,3]);mg.beginPath();
-    cps.forEach((c,i)=>mg[i?'lineTo':'moveTo'](...mp(c.x,c.z)));
+    mg.strokeStyle=activeMapId==='forest'?'#a8f5aa':'#ffe28a';mg.lineWidth=1.6;mg.setLineDash([3,3]);mg.beginPath();
+    cps.forEach((c,i)=>mg[i?'lineTo':'moveTo'](...activeMapCoord(c.x,c.z)));
     mg.stroke();mg.setLineDash([]);
     cps.forEach((c,i)=>{
       if(i<cpIndex)dot(c.x,c.z,'#1f9d4c',3.2);
       else if(i===cpIndex&&!levelComplete){
         const pulse=4.6+Math.sin(nowMs*0.008)*1.4;
-        mg.strokeStyle='#fff';mg.lineWidth=1.5;mg.beginPath();mg.arc(...mp(c.x,c.z),pulse,0,7);mg.stroke();
+        mg.strokeStyle='#fff';mg.lineWidth=1.5;mg.beginPath();mg.arc(...activeMapCoord(c.x,c.z),pulse,0,7);mg.stroke();
         dot(c.x,c.z,i===cps.length-1?'#35d07f':'#ffcf33',3.8);
       }else dot(c.x,c.z,'#e0a020aa',2.6);
     });
   }
-  dot(vs.x,vs.z,'#b8321f',4);
-  mg.strokeStyle='#b8321f';mg.lineWidth=2;mg.beginPath();
-  mg.moveTo(...mp(vs.x,vs.z));
-  mg.lineTo(...mp(vs.x+Math.sin(vs.a)*30,vs.z-Math.cos(vs.a)*30));
+  dot(vs.x,vs.z,'#e05a1b',4);
+  mg.strokeStyle='#e05a1b';mg.lineWidth=2;mg.beginPath();
+  mg.moveTo(...activeMapCoord(vs.x,vs.z));
+  mg.lineTo(...activeMapCoord(vs.x+Math.sin(vs.a)*30,vs.z-Math.cos(vs.a)*30));
   mg.stroke();
 }
 
 let run=false,drag=null,gas=0,brk=0,L=0,R=0,msg=0,camPos=new T.Vector3(0,12,145),camShake=0,camFov=55,exhaustAcc=0,wasWet=false,prevYaw=0,impactFlash=0;
-let wrecked=false,wreckTimer=0,smokeAccum=0,hitVigAmt=0;
-const dmgBarEl=$('dmgBar'),hitVigEl=$('hitVig'),overEl=$('over'),overTitle=$('t'),overMsg=$('m'),goBtn=$('go'),replayBtn=$('replayBtn'),allLvBtn=$('allLvBtn'),lvlGridEl=$('lvlGrid'),timerEl=$('timer');
+let wrecked=false,wreckTimer=0,smokeAccum=0,hitVigAmt=0,carWetness=0,carMud=0.16;
+let inLobby=true,lobbyAngle=0.55,lobbyTargetAngle=0.55,lobbyPitch=0.22,lobbyDrag=null;
+const hudEl=$('hud'),lobbyEl=$('lobby'),gasBtn=$('gas'),brkBtn=$('brk'),mapEl=$('map'),wheelEl=$('wheel'),zoneEl=$('zone'),gearEl=$('gear');
+const lobbyTierTag=$('lobbyTierTag'),lobbyStageName=$('lobbyStageName'),lobbyPlayBtn=$('lobbyPlayBtn'),lobbyLevelsBtn=$('lobbyLevelsBtn'),lobbyProgressVal=$('lobbyProgressVal');
+const dmgBarEl=$('dmgBar'),hitVigEl=$('hitVig'),overEl=$('over'),overTitle=$('t'),overMsg=$('m'),goBtn=$('go'),replayBtn=$('replayBtn'),allLvBtn=$('allLvBtn'),toLobbyBtn=$('toLobbyBtn'),lvlGridEl=$('lvlGrid'),timerEl=$('timer');
+function setRaceUiVisible(visible){
+  if(hudEl)hudEl.classList.toggle('hidden',!visible);
+  if(gasBtn)gasBtn.style.display=visible?'':'none';
+  if(brkBtn)brkBtn.style.display=visible?'':'none';
+  if(mapEl)mapEl.style.display=visible?'':'none';
+  if(wheelEl)wheelEl.style.display=visible?'':'none';
+  if(zoneEl)zoneEl.style.display=visible?'':'none';
+}
+function updateLobbyInfo(){
+  const tier=LEVEL_TIERS[currentLevel.tier];
+  if(lobbyTierTag){lobbyTierTag.textContent=tier.label;lobbyTierTag.style.background=tier.color}
+  if(lobbyStageName)lobbyStageName.textContent=`Stage ${currentLevel.id} · ${currentLevel.name}`;
+  if(lobbyPlayBtn)lobbyPlayBtn.textContent=`Play Stage ${currentLevel.id}`;
+  if(lobbyProgressVal)lobbyProgressVal.textContent=`${getHighestUnlockedLevel(levelProgress)}/${LEVELS.length}`;
+}
 function updateDamageHud(dmg){
   const integrity=Math.max(0,1-dmg);
   if(dmgBarEl){
@@ -803,10 +1197,46 @@ function updateDamageHud(dmg){
     dmgBarEl.style.background=integrity>0.55?'#35d07f':integrity>0.26?'#f2b92e':'#e03e2d';
   }
 }
+const mapTabsEl=$('mapTabs');
+function updateMapTabs(){
+  if(!mapTabsEl)return;
+  const forestOpen=isMapUnlocked('forest',levelProgress);
+  mapTabsEl.querySelectorAll('.mapTab').forEach(btn=>{
+    const mId=btn.getAttribute('data-map');
+    const unlocked=isMapUnlocked(mId,levelProgress);
+    btn.classList.toggle('locked',!unlocked);
+    btn.classList.toggle('active',mId===selectedMapTab);
+    btn.setAttribute('aria-selected',mId===selectedMapTab?'true':'false');
+    btn.disabled=!unlocked;
+    if(mId==='forest'){
+      btn.textContent=unlocked?'Dense Forest (11–20)':'🔒 Dense Forest (11–20) · Beat Lv 10';
+    }else{
+      btn.textContent='Himalayan Valley (1–10)';
+    }
+  });
+  if(!forestOpen&&selectedMapTab==='forest')selectedMapTab='valley';
+}
+if(mapTabsEl){
+  mapTabsEl.querySelectorAll('.mapTab').forEach(btn=>{
+    btn.addEventListener('click',e=>{
+      e.stopPropagation();
+      const mId=btn.getAttribute('data-map');
+      if(!isMapUnlocked(mId,levelProgress))return;
+      audio.unlock();
+      selectedMapTab=mId;
+      updateMapTabs();
+      renderLevelGrid();
+      const mInfo=MAPS[mId];
+      if(overTitle)overTitle.textContent=`${mInfo.name.toUpperCase()} (${mInfo.levelRange})`;
+    });
+  });
+}
 function renderLevelGrid(){
   if(!lvlGridEl)return;
+  updateMapTabs();
   lvlGridEl.innerHTML='';
-  for(const lv of LEVELS){
+  const mapLevels=getLevelsForMap(selectedMapTab);
+  for(const lv of mapLevels){
     const tier=LEVEL_TIERS[lv.tier];
     const unlocked=isLevelUnlocked(lv.id,levelProgress);
     const rec=levelProgress[lv.id];
@@ -841,15 +1271,18 @@ function updateHudLevelText(){
   }
 }
 function reset(){
+  applyLevelMood(currentLevel);
   const sp=currentLevel.spawn;
-  Object.assign(vs,createVehicleState(sp.x,sp.z,gnd(sp.x,sp.z),sp.h));
+  Object.assign(vs,createVehicleState(sp.x,sp.z,activeGnd(sp.x,sp.z),sp.h));
   const fx0s=Math.sin(sp.h),fz0s=-Math.cos(sp.h);
   camPos.set(sp.x-fx0s*10.5,vs.y+5.2,sp.z-fz0s*10.5);
   camShake=0;camFov=55;cam.fov=55;cam.updateProjectionMatrix();
-  tracks.clear();fxParticles.clear();wasWet=false;prevYaw=vs.a;impactFlash=0;
+  tracks.clear();fxParticles.clear();wasWet=false;prevYaw=vs.a;impactFlash=0;carWetness=0;carMud=activeMapId==='forest'?0.34:0.16;
   wrecked=false;wreckTimer=0;smokeAccum=0;hitVigAmt=0;
-  cpIndex=0;levelTimeLeft=currentLevel.timeLimit;levelComplete=false;timeUp=false;
-  applyLevelMood(currentLevel);
+  cpIndex=0;cpVisited.clear();levelTimeLeft=currentLevel.timeLimit;levelComplete=false;timeUp=false;
+  gas=0;brk=0;L=0;R=0;drag=null;fingers.clear();
+  if(gasBtn)gasBtn.classList.remove('on');
+  if(brkBtn)brkBtn.classList.remove('on');
   updateBeacon();
   if(hitVigEl)hitVigEl.style.opacity='0';
   car.resetDamage();
@@ -865,10 +1298,13 @@ function reset(){
       if(o.type==='post'){o.mesh.position.set(o.x,o.py,o.z);o.mesh.rotation.set(0,0,0);if(o.cap){o.cap.position.set(o.x,o.py+0.78,o.z);o.cap.rotation.set(0,0,0)}}
       else if(o.type==='terrace'){o.mesh.position.y=o.py;o.mesh.scale.y=1;o.mesh.rotation.z=0}
     }else if(o.ms){
-      dm.position.set(o.x,o.h,o.z);dm.scale.setScalar(o.s);dm.rotation.set(0,o.rotY,0);dm.updateMatrix();
+      dm.position.set(o.x,o.h,o.z);dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);dm.rotation.set(0,o.rotY,0);dm.updateMatrix();
       for(let m=0;m<o.ms.length;m++){
         o.ms[m].setMatrixAt(o.idx,dm.matrix);o.ms[m].instanceMatrix.needsUpdate=true;
         if(o.ms[m].instanceColor&&o.origTint){tintC.setRGB(o.origTint[0],o.origTint[1],o.origTint[2]);o.ms[m].setColorAt(o.idx,tintC);o.ms[m].instanceColor.needsUpdate=true}
+      }
+      if(o.midMesh){
+        o.midMesh.setMatrixAt(o.idx,dm.matrix);o.midMesh.instanceMatrix.needsUpdate=true;
       }
     }
   }
@@ -886,47 +1322,108 @@ function recoverVehicle(){
   const rp=findNearestRoadPoint(vs.x,vs.z);
   const cp=currentLevel.checkpoints[cpIndex];
   const heading=cp?Math.atan2(cp.x-rp[0],-(cp.z-rp[1])):vs.a;
-  const ry=gnd(rp[0],rp[1]);
+  const ry=activeGnd(rp[0],rp[1]);
   vs.x=rp[0];vs.z=rp[1];vs.y=ry+0.45;vs.a=heading;
   vs.vx=0;vs.vz=0;vs.vy=0;vs.v=0;vs.roll=0;vs.pitch=0;vs.rollV=0;vs.pitchV=0;vs.airborne=false;
   msg=2;$('dist').textContent='Recovered to road';
   camPos.set(vs.x-Math.sin(heading)*10,vs.y+5,vs.z+Math.cos(heading)*10);
   drawMap(true,performance.now());
 }
+function openLobby(){
+  run=false;
+  inLobby=true;
+  gas=brk=L=R=0;drag=null;fingers.clear();
+  if(gasBtn)gasBtn.classList.remove('on');
+  if(brkBtn)brkBtn.classList.remove('on');
+  reset();
+  lobbyAngle=vs.a+0.68;
+  lobbyTargetAngle=lobbyAngle;
+  lobbyPitch=0.20;
+  updateLobbyInfo();
+  if(overEl)overEl.style.display='none';
+  if(lobbyEl)lobbyEl.classList.remove('hidden');
+  setRaceUiVisible(false);
+}
 function startLevel(id){
   const targetId=isLevelUnlocked(id,levelProgress)?id:getHighestUnlockedLevel(levelProgress);
   currentLevel=getLevelById(targetId);
+  selectedMapTab=currentLevel.map||'valley';
   try{document.documentElement.requestFullscreen().then(()=>screen.orientation.lock('landscape')).catch(()=>{})}catch(e){}
+  inLobby=false;
+  if(lobbyEl)lobbyEl.classList.add('hidden');
+  setRaceUiVisible(true);
   reset();
-  L=R=0;fingers.clear();update();
   run=true;
+  audio.setEngineOn(true,{playSound:true});
   overEl.style.display='none';
   if(lvlGridEl)lvlGridEl.style.display='grid';
+  if(mapTabsEl)mapTabsEl.style.display='flex';
   if(replayBtn)replayBtn.style.display='none';
   if(allLvBtn)allLvBtn.style.display='none';
-  msg=2.6;
+  msg=2.8;
   $('dist').textContent=`Lv ${currentLevel.id}: ${currentLevel.name}`;
+  updateLobbyInfo();
 }
 function openLevelMenu(){
   run=false;
-  L=R=0;fingers.clear();update();
+  inLobby=false;
+  if(lobbyEl)lobbyEl.classList.add('hidden');
+  setRaceUiVisible(false);
+  gas=brk=L=R=0;drag=null;fingers.clear();update();
+  selectedMapTab=isMapUnlocked(selectedMapTab,levelProgress)?selectedMapTab:'valley';
+  if(mapTabsEl)mapTabsEl.style.display='flex';
   renderLevelGrid();
   if(lvlGridEl)lvlGridEl.style.display='grid';
-  overTitle.textContent='SELECT STAGE (1–10)';
+  const mInfo=MAPS[selectedMapTab];
+  overTitle.textContent=`${mInfo.name.toUpperCase()} (${mInfo.levelRange})`;
   const unlockedMax=getHighestUnlockedLevel(levelProgress);
-  overMsg.textContent=`Unlocked: ${unlockedMax}/10 · Complete each stage to unlock the next.`;
+  overMsg.textContent=`Unlocked: ${unlockedMax}/${LEVELS.length} · Beat Level 10 (3:20) to unlock Dense Forest (11–20).`;
   goBtn.textContent=`Play Level ${currentLevel.id}`;
   if(replayBtn)replayBtn.style.display='none';
   if(allLvBtn)allLvBtn.style.display='none';
   overEl.style.display='flex';
 }
+const fingers=new Map(),stage=$('stage');
 reset();
 renderLevelGrid();
-const recBtn=$('recBtn'),lvBtn=$('lvBtn');
-if(recBtn)recBtn.onclick=e=>{e.stopPropagation();audio.unlock();recoverVehicle()};
-if(lvBtn)lvBtn.onclick=e=>{e.stopPropagation();audio.unlock();openLevelMenu()};
-if(replayBtn)replayBtn.onclick=e=>{e.stopPropagation();audio.unlock();startLevel(currentLevel.id)};
-if(allLvBtn)allLvBtn.onclick=e=>{e.stopPropagation();audio.unlock();openLevelMenu()};
+updateLobbyInfo();
+setRaceUiVisible(false);
+if(lobbyEl)lobbyEl.classList.remove('hidden');
+if(overEl)overEl.style.display='none';
+
+const recBtn=$('recBtn'),lvBtn=$('lvBtn'),lobbyHudBtn=$('lobbyHudBtn');
+if(recBtn)recBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();recoverVehicle()};
+if(lvBtn)lvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
+if(lobbyHudBtn)lobbyHudBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLobby()};
+if(toLobbyBtn)toLobbyBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLobby()};
+if(lobbyPlayBtn)lobbyPlayBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();startLevel(currentLevel.id)};
+if(lobbyLevelsBtn)lobbyLevelsBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
+if(replayBtn)replayBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();startLevel(currentLevel.id)};
+if(allLvBtn)allLvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
+
+// First-play ambient unlock: first tap/click/key anywhere wakes up peaceful birds, breeze & soft idle purr!
+let lastCountdownSec=-1;
+const unlockFirstAudio=()=>{
+  audio.unlock();
+  document.removeEventListener('pointerdown',unlockFirstAudio);
+  document.removeEventListener('keydown',unlockFirstAudio);
+};
+document.addEventListener('pointerdown',unlockFirstAudio,{passive:true});
+document.addEventListener('keydown',unlockFirstAudio,{passive:true});
+
+// Live 3D lobby paint swatch customization
+document.querySelectorAll('.swatch').forEach(btn=>{
+  btn.addEventListener('click',e=>{
+    e.stopPropagation();
+    const hexStr=btn.getAttribute('data-color');
+    const hex=parseInt(hexStr.replace('#',''),16);
+    if(Number.isFinite(hex)){
+      car.setPaintColor(hex);
+      document.querySelectorAll('.swatch').forEach(s=>s.classList.toggle('active',s===btn));
+    }
+  });
+});
+
 goBtn.onclick=()=>{
   audio.unlock();
   if(levelComplete){
@@ -939,35 +1436,92 @@ goBtn.onclick=()=>{
   }
 };
 const wh=$('wheel');
-// Left half steers, right half drives; every finger is tracked by its own id.
-const fingers=new Map(),stage=$('stage');
-const sx=t=>tall?t.clientY:t.clientX,width=()=>tall?innerHeight:innerWidth;
-function update(){let s=null;gas=brk=0;
- for(const f of fingers.values()){if(f.left)s=f.turn/180;else if(width()-f.x>138)brk=1;else gas=1}
- drag=s;$('gas').classList.toggle('on',!!gas);$('brk').classList.toggle('on',!!brk)}
-const angle=t=>{const r=$('wheel').getBoundingClientRect();return Math.atan2(t.clientY-r.top-r.height/2,t.clientX-r.left-r.width/2)*180/Math.PI};
-const down=(id,t)=>{audio.unlock();const x=sx(t),left=x<width()/2;fingers.set(id,{left,x,turn:vs.st*180,ang:left?angle(t):0});update()};
-const move=(id,t)=>{const f=fingers.get(id);if(!f)return;f.x=sx(t);if(f.left){const n=angle(t),d=((n-f.ang+540)%360)-180;f.ang=n;f.turn=clamp(f.turn+d,-180,180)}update()};
-const up=id=>{if(fingers.delete(id))update()};
-const each=fn=>e=>{if(e.target.closest('#over')||e.target.closest('.hBtn'))return;e.preventDefault();for(const t of e.changedTouches)fn(t.identifier,t)};
+const sx=t=>tall?t.clientY:t.clientX,sy=t=>tall?innerWidth-t.clientX:t.clientY,width=()=>tall?innerHeight:innerWidth;
+function hitRect(el,cx,cy,pad=16){
+  if(!el)return false;
+  const r=el.getBoundingClientRect();
+  return cx>=r.left-pad&&cx<=r.right+pad&&cy>=r.top-pad&&cy<=r.bottom+pad;
+}
+function update(){
+  let s=null;gas=brk=0;
+  for(const f of fingers.values()){
+    if(f.kind==='steer')s=f.turn/180;
+    else if(f.kind==='gas')gas=1;
+    else if(f.kind==='brk')brk=1;
+  }
+  drag=s;
+  if(gasBtn)gasBtn.classList.toggle('on',!!gas);
+  if(brkBtn)brkBtn.classList.toggle('on',!!brk);
+}
+const angle=t=>{const r=wh.getBoundingClientRect();return Math.atan2(t.clientY-r.top-r.height/2,t.clientX-r.left-r.width/2)*180/Math.PI};
+const down=(id,t)=>{
+  audio.unlock();
+  if(inLobby){
+    lobbyDrag={id,lastX:sx(t),lastY:sy(t)};
+    return;
+  }
+  if(!run)return;
+  const x=sx(t);
+  let kind='none';
+  if(hitRect(gasBtn,t.clientX,t.clientY,22))kind='gas';
+  else if(hitRect(brkBtn,t.clientX,t.clientY,20))kind='brk';
+  else if(x<width()*0.52)kind='steer';
+  if(kind==='none')return;
+  fingers.set(id,{kind,x,cx:t.clientX,cy:t.clientY,turn:vs.st*180,ang:kind==='steer'?angle(t):0});
+  update();
+};
+const move=(id,t)=>{
+  if(inLobby&&lobbyDrag&&lobbyDrag.id===id){
+    const cx=sx(t),cy=sy(t);
+    lobbyTargetAngle-=(cx-lobbyDrag.lastX)*0.0085;
+    lobbyPitch=clamp(lobbyPitch+(cy-lobbyDrag.lastY)*0.0035,0.08,0.52);
+    lobbyDrag.lastX=cx;lobbyDrag.lastY=cy;
+    return;
+  }
+  const f=fingers.get(id);if(!f)return;
+  f.x=sx(t);f.cx=t.clientX;f.cy=t.clientY;
+  if(f.kind==='steer'){
+    const n=angle(t),d=((n-f.ang+540)%360)-180;f.ang=n;f.turn=clamp(f.turn+d,-180,180);
+  }else if(f.kind==='gas'||f.kind==='brk'){
+    // Switching finger cleanly between RACE and BRAKE without lifting
+    if(hitRect(gasBtn,t.clientX,t.clientY,18))f.kind='gas';
+    else if(hitRect(brkBtn,t.clientX,t.clientY,18))f.kind='brk';
+  }
+  update();
+};
+const up=id=>{
+  if(lobbyDrag&&lobbyDrag.id===id)lobbyDrag=null;
+  if(fingers.delete(id))update();
+};
+const ignoreTarget=t=>t.closest('#over')||t.closest('.hBtn')||t.closest('#hud')||t.closest('#lobbyDock')||t.closest('#lobbyBrand')||t.closest('#lobbyTopRight')||t.closest('#loadScreen');
+const each=fn=>e=>{if(ignoreTarget(e.target))return;e.preventDefault();for(const t of e.changedTouches)fn(t.identifier,t)};
 stage.addEventListener('touchstart',each(down),{passive:false});
 stage.addEventListener('touchmove',each(move),{passive:false});
 for(const n of['touchend','touchcancel'])stage.addEventListener(n,each(up),{passive:false});
-stage.addEventListener('mousedown',e=>{if(!e.target.closest('#over')&&!e.target.closest('.hBtn'))down('m',e)});
-addEventListener('mousemove',e=>move('m',e));addEventListener('mouseup',()=>up('m'));
-addEventListener('blur',()=>{fingers.clear();update()});
+stage.addEventListener('mousedown',e=>{if(!ignoreTarget(e.target))down('m',e)});
+addEventListener('mousemove',e=>move('m',e));
+addEventListener('mouseup',()=>up('m'));
+addEventListener('blur',()=>{lobbyDrag=null;fingers.clear();gas=brk=L=R=0;update()});
 stage.oncontextmenu=e=>e.preventDefault();
 const key=on=>e=>{
   const k=e.key;
   if(k==='ArrowUp'||k==='ArrowDown'||k==='ArrowLeft'||k==='ArrowRight'||k===' ')e.preventDefault();
   if(on)audio.unlock();
-  if(k==='ArrowUp'||k==='w'||k==='W'){gas=on;$('gas').classList.toggle('on',!!gas)}
-  if(k==='ArrowDown'||k==='s'||k==='S'||k===' '){brk=on;$('brk').classList.toggle('on',!!brk)}
+  if(!run&&!inLobby)return;
+  if(inLobby){if(on&&(k==='Enter'||k===' '))startLevel(currentLevel.id);return;}
+  if(k==='ArrowUp'||k==='w'||k==='W'){gas=on;if(gasBtn)gasBtn.classList.toggle('on',!!gas)}
+  if(k==='ArrowDown'||k==='s'||k==='S'||k===' '){brk=on;if(brkBtn)brkBtn.classList.toggle('on',!!brk)}
   if(k==='ArrowLeft'||k==='a'||k==='A')L=on;
   if(k==='ArrowRight'||k==='d'||k==='D')R=on;
   if(on&&(k==='h'||k==='H'))audio.playHorn();
   if(on&&(k==='r'||k==='R')&&run)recoverVehicle();
 };onkeydown=key(1);onkeyup=key(0);
+
+// Pre-compile WebGL shaders before first race frame on hardware GPUs to prevent hitches
+if(!isSoftwareGl){try{ren.compile(scene,cam)}catch(_){}}
+// Finish loading screen transition once scene & shaders initialize
+setLoadProgress(100,'Ready for the valley');
+setTimeout(()=>{if(loadScreenEl)loadScreenEl.classList.add('hide')},260);
 
 // Pre-allocated temp vector for zero GC in loop
 const _want=new T.Vector3();
@@ -998,9 +1552,17 @@ function loop(now=performance.now()){
  msg-=dt;
  if(run&&!wrecked&&!levelComplete&&!timeUp){
    levelTimeLeft=Math.max(0,levelTimeLeft-dt);
+   const secLeft=Math.ceil(levelTimeLeft);
+   if(secLeft<=10&&secLeft>0&&secLeft!==lastCountdownSec){
+     lastCountdownSec=secLeft;
+     audio.playCountdownTick(secLeft<=3);
+   }else if(secLeft>10){
+     lastCountdownSec=-1;
+   }
    if(levelTimeLeft<=0){
      timeUp=true;vs.v=0;vs.vx=0;vs.vz=0;
      if(lvlGridEl)lvlGridEl.style.display='none';
+     if(mapTabsEl)mapTabsEl.style.display='none';
      overTitle.textContent='TIME UP';
      overMsg.textContent=`Stage ${currentLevel.id} (${currentLevel.name}) · Reached ${cpIndex}/${currentLevel.checkpoints.length} checkpoints.`;
      goBtn.textContent=`Retry Level ${currentLevel.id}`;
@@ -1008,13 +1570,22 @@ function loop(now=performance.now()){
      if(allLvBtn)allLvBtn.style.display='inline-block';
      overEl.style.display='flex';
    }
-   stepVehiclePhysics(vs,{gas,brk,steerTarget},physQuery,dt);
-   if(vs.landingImpact>0.05){camShake=Math.max(camShake,vs.landingImpact*0.32);if(vs.landingImpact>0.18)audio.playLanding(vs.landingImpact);}
+   stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),dt);
+   if(vs.landingImpact>0.05){
+     camShake=Math.max(camShake,vs.landingImpact*0.32);
+     if(vs.landingImpact>0.18)audio.playLanding(vs.landingImpact);
+     if(vs.landingImpact>0.34)audio.playSuspensionCreak(clamp(vs.landingImpact*0.8,0.3,1.0));
+   }
    if(vs.collisionImpact>1.2){
      camShake=Math.max(camShake,Math.min(0.62,vs.collisionImpact*0.068));
      impactFlash=Math.max(impactFlash,clamp(vs.collisionImpact*0.095,0.16,0.92));
      hitVigAmt=Math.max(hitVigAmt,clamp(vs.collisionImpact*0.08,0.28,0.95));
-     audio.playCrash(clamp(vs.collisionImpact*0.14,0.28,1.4));
+     const firstHitType=vs.hitEvents&&vs.hitEvents[0]&&vs.hitEvents[0].obstacle?vs.hitEvents[0].obstacle.type:'';
+     if(firstHitType==='fence'||firstHitType==='crate'||firstHitType==='post'||firstHitType==='hut'){
+       audio.playWoodBreak(clamp(vs.collisionImpact*0.14,0.35,1.25));
+     }else{
+       audio.playCrash(clamp(vs.collisionImpact*0.14,0.28,1.4));
+     }
      for(let i=0;i<10;i++){
        fxParticles.spawn(vs.collisionX+rnd(-.3,.3),vs.y+0.8+rnd(-.2,.4),vs.collisionZ+rnd(-.3,.3),rnd(-5.2,5.2),rnd(1.8,6.2),rnd(-5.2,5.2),1.0,0.74,0.28,rnd(.22,.48),0.45,0.2,10.5,1.2,0.92);
      }
@@ -1038,6 +1609,7 @@ function loop(now=performance.now()){
        fxParticles.spawn(vs.x+rnd(-.9,.9),vs.y+1.1+rnd(-.2,.5),vs.z+rnd(-.9,.9),rnd(-4.2,4.2),rnd(2.2,6.8),rnd(-4.2,4.2),i%3===0?1.0:0.18,i%3===0?0.45:0.16,0.12,rnd(.55,1.25),0.88,1.8,i%3===0?6.5:-1.5,1.5,0.92);
      }
      if(lvlGridEl)lvlGridEl.style.display='none';
+     if(mapTabsEl)mapTabsEl.style.display='none';
      overTitle.textContent='VEHICLE WRECKED';
      overMsg.textContent=`Stage ${currentLevel.id} damage maxed out. Restarting in 3...`;
      goBtn.textContent='Restart Now';
@@ -1045,23 +1617,37 @@ function loop(now=performance.now()){
      if(allLvBtn)allLvBtn.style.display='inline-block';
      overEl.style.display='flex';
    }
-   // Active level checkpoint progression
+   // Active level checkpoint progression (strict duplicate-trigger guard via cpVisited Set)
    const activeCp=currentLevel.checkpoints[cpIndex];
-   if(activeCp&&Math.hypot(activeCp.x-vs.x,activeCp.z-vs.z)<12.5){
+   if(activeCp&&!cpVisited.has(cpIndex)&&Math.hypot(activeCp.x-vs.x,activeCp.z-vs.z)<12.5){
+     cpVisited.add(cpIndex);
      audio.playFlagChime();
-     for(let i=0;i<20;i++)fxParticles.spawn(activeCp.x,gnd(activeCp.x,activeCp.z)+4.5,activeCp.z,rnd(-5.2,5.2),rnd(2.2,6.8),rnd(-5.2,5.2),1.0,0.85,0.28,rnd(.5,1.0),0.72,1.2,4.0,1.4,0.92);
+     for(let i=0;i<20;i++)fxParticles.spawn(activeCp.x,activeGnd(activeCp.x,activeCp.z)+4.5,activeCp.z,rnd(-5.2,5.2),rnd(2.2,6.8),rnd(-5.2,5.2),1.0,0.85,0.28,rnd(.5,1.0),0.72,1.2,4.0,1.4,0.92);
      cpIndex++;
      updateBeacon();
      if(cpIndex>=currentLevel.checkpoints.length){
        levelComplete=true;
+       gas=brk=L=R=0;drag=null;fingers.clear();update();
+       const wasForestLocked=!isMapUnlocked('forest',levelProgress);
        const timeUsed=Math.max(1,currentLevel.timeLimit-levelTimeLeft);
        const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
        levelProgress=saveLevelProgress(currentLevel.id,stars,timeUsed);
+       const unlockedForestNow=wasForestLocked&&isMapUnlocked('forest',levelProgress);
+       audio.playLevelCompleteFanfare(unlockedForestNow);
+       if(unlockedForestNow)selectedMapTab='forest';
        renderLevelGrid();
+       updateLobbyInfo();
        if(lvlGridEl)lvlGridEl.style.display='none';
-       overTitle.textContent=currentLevel.id===LEVELS.length?'CHAMPIONSHIP COMPLETE!':`LEVEL ${currentLevel.id} COMPLETE!`;
-       overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · Time ${formatTime(timeUsed)} · Integrity ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}%`;
-       goBtn.textContent=currentLevel.id<LEVELS.length?`Next: Level ${currentLevel.id+1}`:'Play Level 1 Again';
+       if(mapTabsEl)mapTabsEl.style.display='none';
+       if(unlockedForestNow){
+         overTitle.textContent='NEW MAP UNLOCKED: DENSE FOREST!';
+         overMsg.textContent=`Level 10 Cleared in ${formatTime(timeUsed)} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · Levels 11–20 Dense Forest Expedition are now open!`;
+         goBtn.textContent='Enter Dense Forest (Lv 11)';
+       }else{
+         overTitle.textContent=currentLevel.id===LEVELS.length?'CHAMPIONSHIP COMPLETE!':`LEVEL ${currentLevel.id} COMPLETE!`;
+         overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · Time ${formatTime(timeUsed)} · Integrity ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}%`;
+         goBtn.textContent=currentLevel.id<LEVELS.length?`Next: Level ${currentLevel.id+1}`:'Play Level 1 Again';
+       }
        if(replayBtn)replayBtn.style.display='inline-block';
        if(allLvBtn)allLvBtn.style.display='inline-block';
        overEl.style.display='flex';
@@ -1096,7 +1682,7 @@ function loop(now=performance.now()){
      applyCollapsePose(o);
      if(o.cBody.justHitGround){
        const dustCol=o.type==='rock'?[0.48,0.45,0.42]:o.type==='terrace'?[0.52,0.44,0.30]:[0.38,0.32,0.22];
-       spawnGroundDust(o.x+o.cBody.nx*2.2,hAt(o.x,o.z)+0.25,o.z+o.cBody.nz*2.2,dustCol,o.type==='pine'||o.type==='broadleaf'?12:7,o.type==='pine'?3.6:1.8);
+       spawnGroundDust(o.x+o.cBody.nx*2.2,activeHAt(o.x,o.z)+0.25,o.z+o.cBody.nz*2.2,dustCol,o.type==='pine'||o.type==='broadleaf'?12:7,o.type==='pine'?3.6:1.8);
        audio.playLanding(o.type==='pine'||o.type==='broadleaf'?0.75:0.42);
      }
    }
@@ -1105,7 +1691,7 @@ function loop(now=performance.now()){
      capActive=true;
      o.capV.vy-=18.0*dt;
      o.cap.position.x+=o.capV.vx*dt;o.cap.position.y+=o.capV.vy*dt;o.cap.position.z+=o.capV.vz*dt;
-     const gy=hAt(o.cap.position.x,o.cap.position.z)+0.09;
+     const gy=activeHAt(o.cap.position.x,o.cap.position.z)+0.09;
      if(o.cap.position.y<gy){o.cap.position.y=gy;o.capV.vy=-o.capV.vy*0.24;o.capV.vx*=0.58;o.capV.vz*=0.58;o.capV.rx*=0.5;o.capV.ry*=0.5;if(Math.hypot(o.capV.vx,o.capV.vz)<0.22&&Math.abs(o.capV.vy)<0.5)o.capV.active=false}
      o.cap.rotation.x+=o.capV.rx*dt;o.cap.rotation.y+=o.capV.ry*dt;
    }
@@ -1126,7 +1712,7 @@ function loop(now=performance.now()){
    if(d.life<=0){d.active=false;d.m.visible=false;continue}
    d.vy-=18.0*dt;
    d.m.position.x+=d.vx*dt;d.m.position.y+=d.vy*dt;d.m.position.z+=d.vz*dt;
-   const gy=hAt(d.m.position.x,d.m.position.z)+0.1;
+   const gy=activeHAt(d.m.position.x,d.m.position.z)+0.1;
    if(d.m.position.y<gy){d.m.position.y=gy;d.vy=-d.vy*0.18;d.vx*=0.62;d.vz*=0.62;d.rx*=0.5;d.ry*=0.5}
    d.m.rotation.x+=d.rx*dt;d.m.rotation.y+=d.ry*dt;
  }
@@ -1193,7 +1779,7 @@ function loop(now=performance.now()){
  car.reverseLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.reversing?2.2:0.0;
 
  // Dynamic ground contact AO shadow softens and expands when airborne
- const groundUnder=gnd(vs.x,vs.z);
+ const groundUnder=activeGnd(vs.x,vs.z);
  const airH=Math.max(0,vs.y-groundUnder);
  jeepAO.position.set(vs.x,groundUnder+0.07,vs.z);
  jeepAO.rotation.set(vs.pitch*0.4,-vs.a,vs.roll*0.4);
@@ -1201,18 +1787,20 @@ function loop(now=performance.now()){
  jeepAO.scale.set(4.1*aoScale,1,5.6*aoScale);
  jeepAOMat.opacity=Math.max(0.14,0.48-airH*0.12);
 
- // Persistent 4-wheel tire scratching & skid marks across road, grass, and snow
- if(run)tracks.update(vs,fx,fz,rx,rz,physQuery);
+ // Persistent 4-wheel tire scratching & skid marks across road, grass, mud, and snow
+ if(run)tracks.update(vs,fx,fz,rx,rz,activePhysQuery());
 
- // Motion-reactive particles: dust roostertails, dark gravel flecks, tire smoke, snow powder, water spray, exhaust
- const curDepth=waterDepthAt(vs.x,vs.z);
+ // Motion-reactive particles: dust roostertails, dark gravel flecks, tire smoke, snow powder, water spray, CGI mud fans!
+ const curDepth=activeWaterDepth(vs.x,vs.z);
+ const curWaterY=activeWaterY();
+ const curWaterObj=activeWaterRef();
  const isWet=curDepth>0.04;
  const absSpd=Math.abs(vs.v);
  if(run&&isWet&&!wasWet&&absSpd>2.0){
    const splashF=clamp(absSpd*0.12+curDepth*0.28,0.45,1.65);
-   reactiveWater.addRipple(vs.x+fx*1.1,vs.z+fz*1.1,splashF);
-   reactiveWater.addRipple(vs.x-rx*1.0,vs.z-rz*1.0,splashF*0.85);
-   reactiveWater.addRipple(vs.x+rx*1.0,vs.z+rz*1.0,splashF*0.85);
+   curWaterObj.addRipple(vs.x+fx*1.1,vs.z+fz*1.1,splashF);
+   curWaterObj.addRipple(vs.x-rx*1.0,vs.z-rz*1.0,splashF*0.85);
+   curWaterObj.addRipple(vs.x+rx*1.0,vs.z+rz*1.0,splashF*0.85);
    audio.playSplash(splashF);
    // Explosive entry fan wall shooting water sheets & sunlit droplets UP and OUT sideways!
    const dropCount=Math.round((isMobile?16:28)*clamp(0.75+absSpd/16,0.75,1.55));
@@ -1225,12 +1813,12 @@ function loop(now=performance.now()){
      const isMist=i%3===0;
      fxParticles.spawn(
        vs.x+rx*side*rnd(0.85,1.35)+fx*rnd(-0.4,1.5),
-       WATER+0.22,
+       curWaterY+0.22,
        vs.z+rz*side*rnd(0.85,1.35)+fz*rnd(-0.4,1.5),
        rx*side*outSpd+fx*fwdCarry,
        isMist?upSpd*0.58:upSpd,
        rz*side*outSpd+fz*fwdCarry,
-       isMist?0.94:0.99,isMist?0.94:0.96,isMist?0.92:0.90,
+       isMist?0.93:0.97,isMist?0.96:0.98,isMist?0.99:1.0,
        isMist?rnd(0.65,1.1):rnd(0.45,0.85),
        isMist?1.15:rnd(0.42,0.78),
        isMist?2.4:1.15,
@@ -1241,25 +1829,55 @@ function loop(now=performance.now()){
    }
  }
  wasWet=isWet;
+ // Smooth purely-visual wetness sheen (rivers/lakes) & organic mud splatter accumulation on SUV panels & rear glass
+ const targetWet=isWet?1.0:0.0;
+ carWetness+=(targetWet-carWetness)*(1-Math.exp(-dt*(isWet?3.5:0.18)));
+ if(vs.surface==='mud'&&absSpd>0.5)carMud=Math.min(1.0,carMud+dt*(activeMapId==='forest'?0.52:0.35));
+ else if(isWet&&absSpd>0.8)carMud=Math.max(0.10,carMud-dt*0.42);
+ else if(run&&absSpd>4.0)carMud=Math.min(0.68,carMud+dt*(activeMapId==='forest'?0.032:0.015));
+ if(car.setEnvironmentState)car.setEnvironmentState(carWetness,carMud);
 
  if(run&&vs.dustAmount>0.05){
-   const isSnow=vs.y>20;
-   const onRd=physQuery.onRoadAt(vs.x,vs.z);
-   const isSkid=vs.braking||vs.slip>0.28;
-   const emitN=vs.dustAmount>0.55?2:Math.random()<vs.dustAmount*1.2?1:0;
+   const sName=vs.surface||'grass';
+   const isSnow=sName==='snow';
+   const isMud=sName==='mud';
+   const isGravel=sName==='gravel';
+   const isRocky=sName==='rocky';
+   const isRoad=sName==='road';
+   const isSkid=vs.braking||vs.slip>0.28||vs.drifting;
+   const emitN=isMud&&activeMapId==='forest'?(isMobile?3:5):vs.dustAmount>0.55?2:Math.random()<vs.dustAmount*1.2?1:0;
    for(let k=0;k<emitN;k++){
-     const side=emitN===2?(k===0?-0.98:0.98):(Math.random()<.5?-0.98:0.98);
-     const px=vs.x+rx*side-fx*1.18+rnd(-.2,.2),pz=vs.z+rz*side-fz*1.18+rnd(-.2,.2);
-     const kickSpd=Math.max(1.2,absSpd*0.32);
+     const side=k%2===0?-0.98:0.98;
+     const px=vs.x+rx*side-fx*(isMud&&k<2?0.15:1.18)+rnd(-.2,.2),pz=vs.z+rz*side-fz*(isMud&&k<2?0.15:1.18)+rnd(-.2,.2);
+     const kickSpd=Math.max(1.4,absSpd*0.36+(vs.wheelSlip||0)*3.8);
      if(isSnow){
        fxParticles.spawn(px,vs.y+0.22,pz,-fx*kickSpd+rx*side*rnd(-0.4,1.2),rnd(0.9,2.6)+vs.landingImpact*1.4,-fz*kickSpd+rz*side*rnd(-0.4,1.2),0.93,0.95,0.99,rnd(0.55,1.05),0.9,2.4,2.4,1.7,0.58);
+     }else if(isMud){
+       // Hyper-CGI golden-amber mud splash fans & ballistic dark clods (matching Dense Forest references!)
+       const isAmberFan=activeMapId==='forest'&&k%2===0;
+       const outF=isAmberFan?rnd(2.6,6.4)+absSpd*0.24:rnd(0.8,2.2);
+       fxParticles.spawn(
+         px,vs.y+0.22,pz,
+         rx*side*outF-fx*kickSpd*0.65,
+         (isAmberFan?rnd(2.2,5.0):rnd(1.8,4.6))+vs.landingImpact*1.8,
+         rz*side*outF-fz*kickSpd*0.65,
+         isAmberFan?0.74:0.34,isAmberFan?0.48:0.22,isAmberFan?0.18:0.12,
+         isAmberFan?rnd(0.65,1.25):rnd(0.36,0.68),
+         isAmberFan?0.62:0.46,
+         isAmberFan?2.1:0.95,
+         isAmberFan?8.4:11.8,
+         isAmberFan?1.35:0.85,
+         isAmberFan?0.66:0.92
+       );
      }else{
-       // Billowing golden-earth roostertail plume
-       const r=onRd?0.76:0.62,g=onRd?0.67:0.53,b=onRd?0.52:0.39;
+       const r=isRoad?0.76:isGravel?(activeMapId==='forest'?0.52:0.68):isRocky?0.52:0.56;
+       const g=isRoad?0.67:isGravel?(activeMapId==='forest'?0.38:0.63):isRocky?0.50:0.53;
+       const b=isRoad?0.52:isGravel?(activeMapId==='forest'?0.22:0.56):isRocky?0.48:0.37;
        fxParticles.spawn(px,vs.y+0.20,pz,-fx*kickSpd*0.7+rx*side*rnd(-0.3,0.9)+rnd(-.6,.6),rnd(0.8,2.2)+vs.landingImpact*1.5,-fz*kickSpd*0.7+rz*side*rnd(-0.3,0.9)+rnd(-.6,.6),r,g,b,rnd(0.55,1.15),0.85,2.7,1.4,1.9,0.54);
-       // Dark kicked-up gravel/dirt flecks reacting crisply to wheel spin
-       if(Math.random()<0.65+vs.slip*0.3){
-         fxParticles.spawn(px,vs.y+0.16,pz,-fx*kickSpd*1.15+rnd(-1.1,1.1),rnd(1.5,3.8),-fz*kickSpd*1.15+rnd(-1.1,1.1),0.32,0.25,0.18,rnd(0.28,0.52),0.32,0.15,10.5,0.9,0.86);
+       // Surface-dependent kicked-up gravel/dirt flecks reacting to wheel spin
+       if(Math.random()<(isGravel?0.92:0.65)+vs.slip*0.3){
+         const fr=isRocky?0.40:isGravel?(activeMapId==='forest'?0.34:0.44):0.32,fg=isRocky?0.39:isGravel?(activeMapId==='forest'?0.24:0.40):0.25,fb=isRocky?0.38:isGravel?(activeMapId==='forest'?0.14:0.36):0.18;
+         fxParticles.spawn(px,vs.y+0.16,pz,-fx*kickSpd*1.15+rnd(-1.1,1.1),rnd(1.5,3.8),-fz*kickSpd*1.15+rnd(-1.1,1.1),fr,fg,fb,rnd(0.28,0.52),0.32,0.15,10.5,0.9,0.86);
        }
        // White rubber tire smoke on hard braking or drifting slides
        if(isSkid&&Math.random()<0.85){
@@ -1291,7 +1909,7 @@ function loop(now=performance.now()){
        fxParticles.spawn(
          fxW+rnd(-.2,.2),WATER+0.25,fzW+rnd(-.2,.2),
          rx*side*dOut+fx*rnd(-0.8,1.8),dUp,rz*side*dOut+fz*rnd(-0.8,1.8),
-         1.0,0.95,0.84,rnd(0.42,0.75),rnd(0.24,0.44),0.32,12.2,0.45,0.86
+         0.95,0.97,0.99,rnd(0.42,0.75),rnd(0.24,0.44),0.32,12.2,0.45,0.86
        );
      }
      // 3. Rear wheel churning roostertail plume trailing behind the jeep
@@ -1308,7 +1926,7 @@ function loop(now=performance.now()){
        fxParticles.spawn(
          bxW+rx*side*rnd(0.2,0.9),WATER+0.42,bzW+rz*side*rnd(0.2,0.9),
          rx*side*rnd(0.8,2.2)-fx*0.9,rnd(0.8,1.8),rz*side*rnd(0.8,2.2)-fz*0.9,
-         0.98,0.92,0.82,rnd(0.75,1.25),1.15+spdF*0.28,3.1,1.1,1.9,0.34
+         0.93,0.96,0.98,rnd(0.75,1.25),1.15+spdF*0.28,3.1,1.1,1.9,0.34
        );
      }
    }
@@ -1353,7 +1971,7 @@ function loop(now=performance.now()){
    it.rx=clamp(it.rx+it.rvx*dt,-0.95,0.95);
    it.rz=clamp(it.rz+it.rvz*dt,-0.95,0.95);
    _bEuler.set(it.rx,it.rotY,it.rz,'YXZ');
-   dm.position.set(it.x,it.h,it.z);dm.scale.setScalar(it.s);dm.rotation.copy(_bEuler);dm.updateMatrix();
+   dm.position.set(it.x,it.h,it.z);dm.scale.set(it.s,it.sH||it.s,it.s);dm.rotation.copy(_bEuler);dm.updateMatrix();
    for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);touchedMeshes.add(it.ms[m])}
    if(Math.abs(it.rx)<0.008&&Math.abs(it.rz)<0.008&&Math.abs(it.rvx)<0.02&&Math.abs(it.rvz)<0.02){
      it.rx=it.rz=it.rvx=it.rvz=0;it.active=false;activeBent.splice(i,1);
@@ -1368,46 +1986,140 @@ function loop(now=performance.now()){
    pf.m.rotation.x=Math.sin(tSec+pf.ph)*0.22+Math.sin(tSec*2.1+pf.ph*1.7)*0.08;
  }
 
- // Dynamic chase camera with speed FOV kick, airtime lag & micro impact shake
- const wantFov=55+Math.min(8,Math.abs(vs.v)*0.28);
- camFov+=(wantFov-camFov)*(1-Math.exp(-dt*6));
- if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix()}
- const pullback=9.8+Math.min(2.4,Math.abs(vs.v)*0.07)+(vs.airborne?1.1:0);
- _want.set(vs.x-fx*pullback,vs.y+4.65+vs.sus*0.35+(vs.airborne?0.6:0),vs.z-fz*pullback);
- _want.y=Math.max(_want.y,hAt(_want.x,_want.z)+2.4);
- camPos.lerp(_want,1-Math.exp(-dt*5.5));
- camShake*=Math.exp(-dt*7);
- const shX=(Math.random()-.5)*camShake,shY=(Math.random()-.5)*camShake;
- cam.position.set(camPos.x+shX,camPos.y+shY,camPos.z);
- cam.lookAt(vs.x+fx*5.2,vs.y+1.55+vs.sus*0.5,vs.z+fz*5.2);
+ // Live 3D Lobby orbit camera OR dynamic chase camera with multi-point terrain clearance
+ if(inLobby){
+   if(!lobbyDrag)lobbyTargetAngle+=dt*0.22;
+   lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-dt*7));
+   const orbitR=8.4;
+   const cx=vs.x+Math.sin(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
+   const cz=vs.z+Math.cos(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
+   const cy=Math.max(vs.y+1.8+Math.sin(lobbyPitch)*orbitR,activeHAt(cx,cz)+1.9);
+   _want.set(cx,cy,cz);
+   camPos.lerp(_want,1-Math.exp(-dt*5.5));
+   cam.position.copy(camPos);
+   cam.lookAt(vs.x,vs.y+1.32,vs.z);
+   if(Math.abs(cam.fov-50)>0.1){cam.fov+=(50-cam.fov)*(1-Math.exp(-dt*4));cam.updateProjectionMatrix()}
+ }else{
+   const wantFov=55+Math.min(7.5,Math.abs(vs.v)*0.22);
+   camFov+=(wantFov-camFov)*(1-Math.exp(-dt*6));
+   if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix()}
+   const pullback=9.8+Math.min(2.2,Math.abs(vs.v)*0.065)+(vs.airborne?1.0:0);
+   _want.set(vs.x-fx*pullback,vs.y+4.65+vs.sus*0.32+(vs.airborne?0.55:0),vs.z-fz*pullback);
+   // Multi-point ray clearance keeps camera from EVER clipping through hills/crests
+   const midG1=activeHAt(mix(vs.x,_want.x,0.4),mix(vs.z,_want.z,0.4))+2.0;
+   const midG2=activeHAt(mix(vs.x,_want.x,0.75),mix(vs.z,_want.z,0.75))+2.2;
+   _want.y=Math.max(_want.y,activeHAt(_want.x,_want.z)+2.45,midG1,midG2);
+   camPos.lerp(_want,1-Math.exp(-dt*5.8));
+   camPos.y=Math.max(camPos.y,activeHAt(camPos.x,camPos.z)+1.85);
+   camShake*=Math.exp(-dt*7.5);
+   const shX=(Math.random()-.5)*camShake*0.85,shY=(Math.random()-.5)*camShake*0.7;
+   cam.position.set(camPos.x+shX,camPos.y+shY,camPos.z);
+   cam.lookAt(vs.x+fx*5.2,vs.y+1.55+vs.sus*0.45,vs.z+fz*5.2);
+ }
 
  // 5:30 PM low golden evening sun & rim glint hugging the sunlit side of the jeep
  sun.position.set(vs.x+sunVec.x,vs.y+sunVec.y+4,vs.z+sunVec.z);sun.target.position.set(vs.x,vs.y,vs.z);
  carGlint.position.set(vs.x+sunDir.x*6.2,vs.y+3.3,vs.z+sunDir.z*6.2);
- // Guard particle vertex buffer uploads when invisible or outside fog distance (saves mobile VRAM bandwidth!)
- if(Math.hypot(vs.x-fx0,vs.z-60)<FOG_FAR+18){
-   const q2=fall.attributes.position;for(let i=0;i<q2.count;i++){const h=q2.getY(i)-dt*1.2;q2.setY(i,h<0?1:h)}q2.needsUpdate=true;drops.scale.y=cliff.position.y+6;
+ // Update ONLY the active map's weather, water, fog & LOD streaming (huge performance win!)
+ const isForestNow=activeMapId==='forest';
+ const nearestRiverDist=isForestNow
+   ?forestMap.riverDistAt(vs.x,vs.z)
+   :Math.min(Math.abs(vs.z-riverZ(vs.x)),Math.abs(vs.x-streamX(vs.z)),...lakes.map(([a,b,r])=>Math.max(0,Math.hypot(vs.x-a,vs.z-b)-r)));
+ if(!isForestNow){
+   if(Math.hypot(vs.x-fx0,vs.z-60)<FOG_FAR+18){
+     const q2=fall.attributes.position;for(let i=0;i<q2.count;i++){const h=q2.getY(i)-dt*1.2;q2.setY(i,h<0?1:h)}q2.needsUpdate=true;drops.scale.y=cliff.position.y+6;
+   }
+   reactiveWater.update(tSecNow,vs.x,vs.z,fx,fz,vs.v,isWet,curDepth,vs.st);
+   atmosphere.update(tSecNow,vs.x,vs.y,vs.z);
  }
- // Animate force-reactive GLSL water & 5:30 PM volumetric golden rays
- reactiveWater.update(tSecNow,vs.x,vs.z,fx,fz,vs.v,isWet,curDepth,vs.st);
- atmosphere.update(tSecNow,vs.x,vs.y,vs.z);
- const nearestRiverDist=Math.min(Math.abs(vs.z-riverZ(vs.x)),Math.abs(vs.x-streamX(vs.z)),...lakes.map(([a,b,r])=>Math.max(0,Math.hypot(vs.x-a,vs.z-b)-r)));
+ const curPhysQ=activePhysQuery();
+ const curSurf=curPhysQ.surfaceAt(vs.x,vs.z,vs.y);
+ const curWaterfallDist=isForestNow?Math.hypot(vs.x+10,vs.z+42):Math.hypot(vs.x-fx0,vs.z-60);
  audio.update(dt,{
+   engineOn:true,
+   inLobby:inLobby||!run,
+   surf:curSurf,
    speed:vs.v,throttle:vs.throttle,braking:vs.braking,reversing:vs.reversing,
    slip:vs.slip,inWater:isWet,waterDepth:curDepth,
-   onRoad:physQuery.onRoadAt(vs.x,vs.z),inSnow:vs.y>20,
-   altitude:vs.y,riverDist:nearestRiverDist,
+   onRoad:curPhysQ.onRoadAt(vs.x,vs.z),inSnow:!isForestNow&&vs.y>20,
+   inMud:curSurf==='mud',inForest:isForestNow,
+   altitude:vs.y,riverDist:nearestRiverDist,waterfallDist:curWaterfallDist,
+   rainLevel:isForestNow?0.52:0,
  });
- flakes.visible=vs.y>18;
+ // Dynamic elevation- & river-proximity-aware atmospheric fog synced seamlessly across active map!
+ const dynFog=isForestNow
+   ?{r:0.361,g:0.431,b:0.322,near:forestMap.fogNear*(currentLevel.fogScale||1.0)*curVegDistScale,far:forestMap.fogFar*(currentLevel.fogScale||1.0)*curVegDistScale,mistOpacity:0.38}
+   :computeAtmosphericFog({
+     baseR:0.816,baseG:0.847,baseB:0.871,
+     baseNear:FOG_NEAR,baseFar:FOG_FAR,
+     altitude:vs.y,riverDist:nearestRiverDist,
+     fogScale:currentLevel.fogScale||1.0,distScale:curVegDistScale,
+   });
+ const fLerp=1-Math.exp(-dt*1.8);
+ scene.fog.color.r+=(dynFog.r-scene.fog.color.r)*fLerp;
+ scene.fog.color.g+=(dynFog.g-scene.fog.color.g)*fLerp;
+ scene.fog.color.b+=(dynFog.b-scene.fog.color.b)*fLerp;
+ scene.fog.near+=(dynFog.near-scene.fog.near)*fLerp;
+ scene.fog.far+=(dynFog.far-scene.fog.far)*fLerp;
+ tracks.mesh.material.uniforms.uFogColor.value.copy(scene.fog.color);
+ tracks.mesh.material.uniforms.uFogNear.value=scene.fog.near;
+ tracks.mesh.material.uniforms.uFogFar.value=scene.fog.far;
+ if(isForestNow){
+   forestMap.update(dt,tSecNow,cam,vs,curVegDistScale,scene.fog.color,scene.fog.near,scene.fog.far);
+ }else{
+   reactiveWater.uniforms.uFogColor.value.copy(scene.fog.color);
+   reactiveWater.uniforms.uFogNear.value=scene.fog.near;
+   reactiveWater.uniforms.uFogFar.value=scene.fog.far;
+   if(atmosphere.setMood)atmosphere.setMood(scene.fog.color.r,scene.fog.color.g,scene.fog.color.b,dynFog.mistOpacity,0.068);
+ }
+ // High-altitude snow OR soft misty drizzle droplets (humid forest mist stays active in Dense Forest!)
+ flakes.visible=isForestNow||vs.y>18||nearestRiverDist<28;
  if(flakes.visible){
    flakes.position.set(vs.x,vs.y-4,vs.z);
-   const q=flakeGeo.attributes.position;for(let i=0;i<q.count;i++){const h=q.getY(i)-dt*2;q.setY(i,h<0?16:h)}q.needsUpdate=true;
+   flakes.material.size=!isForestNow&&vs.y>18?0.12:0.075;
+   const fallRate=!isForestNow&&vs.y>18?2.0:5.8;
+   const q=flakeGeo.attributes.position;for(let i=0;i<q.count;i++){const h=q.getY(i)-dt*fallRate;q.setY(i,h<0?16:h)}q.needsUpdate=true;
  }
  updateHudLevelText();
- $('spd').textContent=Math.round(Math.abs(vs.v)*3.6)+' km/h';
+ $('spd').textContent=Math.min(119,Math.round(Math.abs(vs.v)*3.6))+' km/h';
+ if(gearEl)gearEl.textContent=vs.reversing||vs.gear<0?'R':String(vs.gear||1);
  impactFlash*=Math.exp(-dt*4.5);
  const turnRate=(vs.a-prevYaw)/Math.max(dt,0.008);prevYaw=vs.a;
- const blurParams=computeMotionBlurParams({speed:vs.v,turnRate:run?turnRate:0,slip:vs.slip,impact:vs.landingImpact+Math.min(1,vs.collisionImpact*0.14)});
+ const blurParams=computeMotionBlurParams({speed:inLobby?0:vs.v,turnRate:run?turnRate:0,slip:inLobby?0:vs.slip,impact:vs.landingImpact+Math.min(1,vs.collisionImpact*0.14)});
+ // Predictive road-ahead chunk streaming & real Three.js r128 Frustum + 2-tier LOD culling (Era 1 Valley only)
+ if(!isForestNow){
+   cam.updateMatrixWorld();
+   _lodProj.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+   _lodFrustum.setFromProjectionMatrix(_lodProj);
+   const predFocus=computePredictiveFocus(vs.x,vs.z,vs.vx,vs.vz,vs.a,1.65,46);
+   const treeTargets=new Array(streamChunks.length);
+   for(let i=0;i<streamChunks.length;i++){
+     const ch=streamChunks[i];
+     const inF=_lodFrustum.intersectsSphere(ch.sphere);
+     const lod=classifyChunkLod({
+       cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
+       focusX:predFocus.x,focusZ:predFocus.z,
+       nearDist:isMobile?74:102,midDist:isMobile?146:194,
+       prevLod:ch.lod,hysteresis:12,distScale:curVegDistScale,inFrustum:inF,
+     });
+     const dist=Math.min(Math.hypot(ch.cx-cam.position.x,ch.cz-cam.position.z),Math.hypot(ch.cx-predFocus.x,ch.cz-predFocus.z));
+     treeTargets[i]={lod,dist};
+   }
+   stepStreamingBudget(streamChunks,treeTargets,isMobile?5:9);
+   for(let i=0;i<streamChunks.length;i++){
+     const ch=streamChunks[i];
+     const showNear=ch.lod===LOD_NEAR;
+     const showMid=ch.lod===LOD_MID;
+     for(let m=0;m<ch.nearMeshes.length;m++)ch.nearMeshes[m].visible=showNear;
+     ch.midMesh.visible=showMid;
+   }
+   for(let i=0;i<lodChunks.length;i++){
+     const ch=lodChunks[i];
+     const limit=ch.maxDist*curVegDistScale;
+     const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
+     ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
+   }
+ }
  // Adaptive GPU performance governor keeps Android FPS smooth across thermal throttling
  let doRefl=true;
  if(!isSoftwareGl){
@@ -1415,6 +2127,7 @@ function loop(now=performance.now()){
    doRefl=gRes.renderWaterRefl;
    if(gRes.changed){
      motionBlur.setQuality(gRes.settings);
+     curVegDistScale=gRes.settings.vegDistScale||1.0;
      if(Math.abs(gRes.settings.dpr-curRenderDpr)>0.02){
        curRenderDpr=gRes.settings.dpr;
        fit();
@@ -1423,7 +2136,7 @@ function loop(now=performance.now()){
  }
  // Skip costly planar reflection render pass when far from water or when eco GPU tier throttles it
  if(doRefl&&(!isMobile||nearestRiverDist<85)){
-   reactiveWater.renderReflection(ren,scene,cam);
+   curWaterObj.renderReflection(ren,scene,cam);
  }
  drawMap(false,now);
  // Pass car.root so motion blur masks ONLY the background while keeping the jeep 100% razor sharp!

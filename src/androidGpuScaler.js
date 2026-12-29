@@ -13,6 +13,7 @@ export const GPU_TIERS = [
     blurSamples: 4,
     bloomEnabled: false,
     waterReflEvery: 0, // 0 = skip planar reflection pass; Fresnel + HDRI sky still shine
+    vegDistScale: 0.62,
   },
   {
     name: 'balanced',
@@ -20,6 +21,7 @@ export const GPU_TIERS = [
     blurSamples: 6,
     bloomEnabled: true,
     waterReflEvery: 2, // render planar water reflection every 2nd frame
+    vegDistScale: 0.82,
   },
   {
     name: 'high',
@@ -27,6 +29,7 @@ export const GPU_TIERS = [
     blurSamples: 10,
     bloomEnabled: true,
     waterReflEvery: 1, // render planar water reflection every frame
+    vegDistScale: 1.0,
   },
 ];
 
@@ -75,6 +78,7 @@ export function getGpuTierSettings(state) {
     blurSamples: preset.blurSamples,
     bloomEnabled: preset.bloomEnabled,
     waterReflEvery: preset.waterReflEvery,
+    vegDistScale: preset.vegDistScale,
   };
 }
 

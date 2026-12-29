@@ -13,10 +13,10 @@ function createMistTexture() {
   c.height = size;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.04, size / 2, size / 2, size * 0.49);
-  g.addColorStop(0.0, 'rgba(242,198,158,0.48)');
-  g.addColorStop(0.38, 'rgba(232,182,140,0.26)');
-  g.addColorStop(0.75, 'rgba(220,168,128,0.08)');
-  g.addColorStop(1.0, 'rgba(220,168,128,0.0)');
+  g.addColorStop(0.0, 'rgba(202,212,222,0.34)');
+  g.addColorStop(0.42, 'rgba(202,212,222,0.18)');
+  g.addColorStop(0.78, 'rgba(202,212,222,0.06)');
+  g.addColorStop(1.0, 'rgba(202,212,222,0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(c);
@@ -31,10 +31,10 @@ function createSunHaloTexture() {
   c.height = size;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size * 0.5);
-  g.addColorStop(0.0, 'rgba(255,248,222,0.95)');
-  g.addColorStop(0.18, 'rgba(255,222,165,0.52)');
-  g.addColorStop(0.50, 'rgba(255,204,132,0.16)');
-  g.addColorStop(1.0, 'rgba(255,190,115,0.0)');
+  g.addColorStop(0.0, 'rgba(255,252,240,0.88)');
+  g.addColorStop(0.20, 'rgba(255,242,212,0.38)');
+  g.addColorStop(0.52, 'rgba(240,232,215,0.10)');
+  g.addColorStop(1.0, 'rgba(230,228,220,0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(c);
@@ -49,9 +49,9 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   // 1) Volumetric crepuscular sun shafts (soft tapered additive cones streaming diagonally from the sun)
   const rayMat = new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: new THREE.Color(0xffb85a) },
+      uColor: { value: new THREE.Color(0xfff0d4) },
       uTime: { value: 0 },
-      uIntensity: { value: 0.23 },
+      uIntensity: { value: 0.085 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -116,10 +116,11 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   const mistTex = createMistTexture();
   const mistMat = new THREE.MeshBasicMaterial({
     map: mistTex,
+    color: 0xd0d8de,
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.28,
     depthWrite: false,
-    fog: false,
+    fog: true,
   });
   const mistGeo = new THREE.PlaneGeometry(1, 1);
   mistGeo.rotateX(-Math.PI / 2);
@@ -135,6 +136,8 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
     [165, 135, 92, 64],
     [-40, -135, 88, 56],
     [72, -165, 96, 60],
+    [-10, 128, 58, 36],
+    [18, 52, 54, 34],
   ];
   for (let i = 0; i < bankCoords.length; i++) {
     const [bx, bz, sw, sd] = bankCoords[i];
@@ -151,9 +154,9 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   const haloTex = createSunHaloTexture();
   const haloMat = new THREE.SpriteMaterial({
     map: haloTex,
-    color: 0xffc97a,
+    color: 0xfff4df,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.48,
     depthWrite: false,
     fog: false,
     blending: THREE.AdditiveBlending,
@@ -168,7 +171,7 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   function update(timeSec, focusX, focusY, focusZ) {
     rayMat.uniforms.uTime.value = timeSec;
     // Keep sun halo cleanly inside tight cam.far while aligned infinitely along sunDir
-    sunHalo.position.set(focusX + sDir.x * 175, focusY + sDir.y * 175, focusZ + sDir.z * 175);
+    sunHalo.position.set(focusX + sDir.x * 165, focusY + sDir.y * 165, focusZ + sDir.z * 165);
 
     // Subtle organic drifting of valley mist layers
     for (let i = 0; i < mistBanks.length; i++) {
@@ -188,5 +191,11 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
     }
   }
 
-  return { group, rayMat, update };
+  function setMood(r, g, b, mistOpacity = 0.28, rayIntensity = 0.068) {
+    mistMat.color.setRGB(r, g, b);
+    mistMat.opacity = mistOpacity;
+    rayMat.uniforms.uIntensity.value = rayIntensity;
+  }
+
+  return { group, rayMat, mistMat, update, setMood };
 }

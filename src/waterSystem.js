@@ -12,7 +12,7 @@ import * as THREE from 'three';
 
 const MAX_RIPPLES = 12;
 
-export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir, fogColor = 0xe2ccb0, fogNear = 105, fogFar = 470, reflWidth = 512, reflHeight = 256, segments = 112 }) {
+export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir, fogColor = 0xcad2da, fogNear = 52, fogFar = 210, reflWidth = 512, reflHeight = 256, segments = 112 }) {
   const dSize = 128;
   const depthBytes = new Uint8Array(dSize * dSize * 4);
   for (let j = 0; j < dSize; j++) {
@@ -268,10 +268,10 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       float fresnel = 0.06 + 0.76 * pow(1.0 - NdotV, 3.8);
 
       float depthT = clamp(vDepth / 2.2, 0.0, 1.0);
-      // Natural Kashmir glacier-fed emerald-slate river tones under 5:30 PM golden sky
-      vec3 shallowCol = vec3(0.14, 0.42, 0.44);
-      vec3 midCol     = vec3(0.05, 0.26, 0.34);
-      vec3 deepCol    = vec3(0.02, 0.13, 0.22);
+      // Natural Kashmir glacier-fed emerald-slate river tones under crisp Himalayan sky
+      vec3 shallowCol = vec3(0.16, 0.44, 0.45);
+      vec3 midCol     = vec3(0.06, 0.28, 0.36);
+      vec3 deepCol    = vec3(0.02, 0.14, 0.24);
       vec3 waterCol = mix(shallowCol, midCol, smoothstep(0.0, 0.42, depthT));
       waterCol = mix(waterCol, deepCol, smoothstep(0.32, 1.0, depthT));
 
@@ -279,11 +279,11 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       float caustA = smoothstep(0.46, 0.78, fbm(p * 1.45 + vec2(uTime * 0.65, -uTime * 0.48)));
       float caustB = smoothstep(0.50, 0.82, fbm(p * 2.15 - vec2(uTime * 0.42, uTime * 0.56)));
       float caustic = caustA * 0.62 + caustB * 0.52;
-      waterCol += vec3(0.24, 0.23, 0.15) * caustic * (1.0 - depthT) * 0.95;
+      waterCol += vec3(0.20, 0.24, 0.21) * caustic * (1.0 - depthT) * 0.90;
 
       vec3 R = reflect(-V, N);
       float rElev = clamp(R.y, 0.0, 1.0);
-      vec3 skyRefl = mix(vec3(0.92, 0.66, 0.44), vec3(0.18, 0.32, 0.60), pow(rElev, 0.58));
+      vec3 skyRefl = mix(vec3(0.816, 0.847, 0.871), vec3(0.26, 0.44, 0.69), pow(rElev, 0.58));
 
       // Projective planar reflection perturbed by live wave & wake normals
       vec2 ndc = vClipPos.xy / max(vClipPos.w, 0.001);
@@ -295,11 +295,11 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       vec3 envRefl = mix(skyRefl, planarCol, reflBlend);
 
       vec3 H = normalize(uSunDir + V);
-      float specTight = pow(max(dot(N, H), 0.0), 175.0) * 2.8;
-      float specSoft  = pow(max(dot(N, H), 0.0), 24.0) * 0.45;
+      float specTight = pow(max(dot(N, H), 0.0), 195.0) * 2.6;
+      float specSoft  = pow(max(dot(N, H), 0.0), 28.0) * 0.36;
       // Crisp dancing sun sparkles on churned turbulent wake crests
       float glintNoise = smoothstep(0.66, 0.94, fbm(p * 3.8 + vec2(uTime * 1.4, -uTime * 1.1)));
-      vec3 sunGlint = vec3(1.0, 0.74, 0.42) * (specTight + specSoft + glintNoise * vWaveFoam * 0.55);
+      vec3 sunGlint = vec3(1.0, 0.95, 0.86) * (specTight + specSoft + glintNoise * vWaveFoam * 0.48);
 
       float reflWeight = clamp(mix(0.26, 0.92, fresnel), 0.0, 0.93);
       vec3 col = mix(waterCol, envRefl, reflWeight) + sunGlint;
@@ -315,8 +315,8 @@ export function createReactiveWater(scene, { size, waterLevel, heightAt, sunDir,
       float aerated = smoothstep(0.25, 1.15, vWaveFoam) * 0.48;
       float carFoam = clamp(max(vWaveFoam * lace, aerated), 0.0, 1.0);
       float totalFoam = clamp(max(shoreFoam, carFoam), 0.0, 1.0);
-      // Subtly warm-tint sunlit foam highlights for golden-hour photorealism
-      vec3 foamCol = mix(vec3(0.84, 0.92, 0.96), vec3(1.0, 0.95, 0.86), clamp(dot(N, uSunDir) * 0.7 + 0.3, 0.0, 1.0));
+      // Clean sunlit whitewater foam tint matching Himalayan daylight
+      vec3 foamCol = mix(vec3(0.84, 0.90, 0.95), vec3(0.99, 0.97, 0.93), clamp(dot(N, uSunDir) * 0.7 + 0.3, 0.0, 1.0));
       col = mix(col, foamCol, totalFoam * 0.90);
 
       float edgeAlpha = smoothstep(0.0, 0.26, vDepth);
