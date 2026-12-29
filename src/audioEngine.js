@@ -88,8 +88,9 @@ export function computeAudioParams({
     ? 0
     : skidRaw * clamp((absSpeed - 2.0) / 8.5, 0, 1) * (inMud ? 0.07 : onRoad ? 0.15 : 0.10);
 
+  const deepBoost = waterDepth >= 0.36 ? 1.28 : 1.0;
   const waterGain = inWater
-    ? clamp(Math.pow(clamp(absSpeed / 14.0, 0, 1.3), 1.35) * clamp(0.35 + waterDepth * 0.45, 0.35, 1.0) * 0.38, 0, 0.42)
+    ? clamp(Math.pow(clamp(absSpeed / 13.0, 0, 1.35), 1.25) * clamp(0.40 + waterDepth * 0.50, 0.40, 1.05) * 0.40 * deepBoost, 0, 0.50)
     : 0;
 
   const altWind = clamp((altitude - 12) / 34, 0, 0.12);
@@ -618,6 +619,16 @@ export function createAudioEngine() {
     playNoiseBurst(noisePink, 0.48, 1950, 520, 0.20 * k, 0.75, 'bandpass');
   }
 
+  /** Heavy deep-water plunge impact: low water-wall thud + wide churning splash sheet + spray hiss. */
+  function playDeepWaterEntry(intensity = 1.0) {
+    if (!ready()) return;
+    const k = clamp(intensity, 0.28, 1.55);
+    playNoiseBurst(noiseBrown, 0.38, 185, 52, 0.56 * k, 0.9, 'lowpass');
+    playNoiseBurst(noisePink, 0.95, 920, 180, 0.46 * k, 0.5, 'lowpass');
+    playNoiseBurst(noisePink, 0.72, 2400, 620, 0.28 * k, 0.72, 'bandpass');
+    setTimeout(() => playNoiseBurst(noisePink, 0.58, 1650, 420, 0.22 * k, 0.8, 'bandpass'), 110);
+  }
+
   function playLanding(intensity = 0.6) {
     if (!ready() || landCooldown > 0) return;
     landCooldown = 0.24;
@@ -645,6 +656,59 @@ export function createAudioEngine() {
     playNoiseBurst(noisePink, 0.085, 1850, 460, 0.42 * k, 1.3, 'bandpass');
     playNoiseBurst(noiseBrown, 0.22, 260, 72, 0.48 * k, 1.15, 'lowpass');
     setTimeout(() => playNoiseBurst(noisePink, 0.06, 1400, 380, 0.26 * k, 1.5, 'bandpass'), 68);
+  }
+
+  /** Resonant hollow steel drum clang + rattle when smashing metal barrels. */
+  function playMetalClank(intensity = 0.75) {
+    if (!ready() || crashCooldown > 0) return;
+    crashCooldown = 0.13;
+    const k = clamp(intensity, 0.25, 1.3);
+    const now = ctx.currentTime;
+    const freqs = [245, 392, 618];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freqs[i] * (0.94 + Math.random() * 0.12), now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.86, now + 0.34);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime((i === 0 ? 0.20 : 0.11) * k, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0006, now + 0.36);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    }
+    playNoiseBurst(noisePink, 0.14, 1700, 520, 0.28 * k, 1.4, 'bandpass');
+    playNoiseBurst(noiseBrown, 0.18, 220, 68, 0.36 * k, 1.0, 'lowpass');
+  }
+
+  /** Dry tumbling stone knock & gravel scatter when knocking down cairns or rocks. */
+  function playStoneClatter(intensity = 0.75) {
+    if (!ready() || crashCooldown > 0) return;
+    crashCooldown = 0.14;
+    const k = clamp(intensity, 0.25, 1.3);
+    playNoiseBurst(noiseBrown, 0.18, 320, 82, 0.44 * k, 1.1, 'lowpass');
+    playNoiseBurst(gravelBuf, 0.34, 1600, 420, 0.42 * k, 0.85, 'bandpass');
+    setTimeout(() => playNoiseBurst(gravelBuf, 0.22, 1250, 340, 0.28 * k, 1.0, 'bandpass'), 85);
+  }
+
+  /** Soft leafy branch whip & rustle when brushing through shrubs or low foliage. */
+  function playBrushRustle(intensity = 0.5) {
+    if (!ready() || crashCooldown > 0) return;
+    crashCooldown = 0.16;
+    const k = clamp(intensity, 0.2, 1.0);
+    playNoiseBurst(noisePink, 0.22, 2200, 680, 0.18 * k, 0.9, 'bandpass');
+  }
+
+  /** Deep solid permanent tree trunk impact + high canopy leaf shudder. */
+  function playTreeCrash(intensity = 0.85) {
+    if (!ready() || crashCooldown > 0) return;
+    crashCooldown = 0.18;
+    const k = clamp(intensity, 0.3, 1.35);
+    playNoiseBurst(noiseBrown, 0.34, 165, 42, 0.68 * k, 0.95, 'lowpass');
+    playNoiseBurst(noisePink, 0.11, 1050, 320, 0.34 * k, 1.2, 'bandpass');
+    setTimeout(() => playNoiseBurst(noisePink, 0.42, 1950, 640, 0.22 * k, 0.85, 'bandpass'), 70);
   }
 
   /** Subtle mechanical/wooden rally-clock tick for final 10 seconds countdown. */
@@ -998,9 +1062,14 @@ export function createAudioEngine() {
     playSwitchClick,
     playRevBlip,
     playSplash,
+    playDeepWaterEntry,
     playLanding,
     playCrash,
     playWoodBreak,
+    playMetalClank,
+    playStoneClatter,
+    playBrushRustle,
+    playTreeCrash,
     playCountdownTick,
     playLevelCompleteFanfare,
     playGravelPing,

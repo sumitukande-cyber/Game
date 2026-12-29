@@ -64,6 +64,43 @@ export const SURFACE_PROPS = {
 const MAX_SUB_DT = 1 / 60;
 const MAX_SUBSTEPS = 4;
 
+// Zero-allocation spatial hash grid for O(1) obstacle collision lookup on hyper-dense forests
+const _obsQueryBuf = [];
+const _obsGridCache = new WeakMap();
+
+export function buildObstacleGrid(obstacles, cellSize = 18) {
+  const cells = new Map();
+  let maxRad = 1.5;
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i];
+    if (!o) continue;
+    const isArr = Array.isArray(o);
+    const ox = isArr ? o[0] : o.x;
+    const oz = isArr ? o[1] : o.z;
+    const oRad = isArr ? o[2] : (o.r || 0.8);
+    if (oRad > maxRad) maxRad = oRad;
+    const gx = Math.floor(ox / cellSize);
+    const gz = Math.floor(oz / cellSize);
+    const key = gx * 73856093 ^ gz * 19349663;
+    let bucket = cells.get(key);
+    if (!bucket) {
+      bucket = [];
+      cells.set(key, bucket);
+    }
+    bucket.push(o);
+  }
+  return { cellSize, maxRad: Math.min(maxRad, 16), cells, length: obstacles.length };
+}
+
+function getCachedObstacleGrid(obstacles) {
+  let g = _obsGridCache.get(obstacles);
+  if (!g || g.length !== obstacles.length) {
+    g = buildObstacleGrid(obstacles, 18);
+    _obsGridCache.set(obstacles, g);
+  }
+  return g;
+}
+
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
 }
@@ -90,11 +127,14 @@ export function resolveSurface(query, x, z, y) {
  * - Hub-deep (0.36m - 0.72m): progressive bow-wave drag & mild grip softening.
  * - Deep (>= 0.72m): strong quadratic v^2 hydrodynamic drag & traction loss while keeping 4x4 crawl escape.
  */
+export const DEEP_WATER_THRESHOLD = 0.36;
+
 export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
   const depth = Math.max(0, waterDepth);
   if (depth <= 0.04) {
     return {
       wet: false,
+      inDeep: false,
       submerge: 0,
       deepRatio: 0,
       muMult: 1.0,
@@ -106,33 +146,35 @@ export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
     };
   }
   const submerge = clamp(depth / (WHEEL_RADIUS * 2.0), 0, 1.5);
-  const wadeRatio = clamp((depth - 0.36) / 0.42, 0, 1);
+  const inDeep = depth >= DEEP_WATER_THRESHOLD;
+  const wadeRatio = clamp((depth - DEEP_WATER_THRESHOLD) / 0.42, 0, 1);
   const deepRatio = clamp((depth - 0.62) / 0.48, 0, 1);
   const wadeCurve = wadeRatio * wadeRatio;
   const deepCurve = deepRatio * deepRatio;
 
-  const muMult = 1.0 - 0.08 * clamp(depth / 0.30, 0, 1) - 0.20 * wadeCurve - 0.14 * deepCurve;
-  const engineMult = 1.0 - 0.02 * clamp(depth / 0.36, 0, 1) - 0.12 * wadeCurve - 0.18 * deepCurve;
-  const topSpeedCap = deepRatio > 0.02
-    ? MAX_SPEED_MS - 14.5 * deepCurve - 5.4 * wadeRatio
-    : MAX_SPEED_MS - 2.6 * wadeCurve;
-  const rollResistAdd = 0.025 * clamp(depth / 0.30, 0, 1) + 0.26 * wadeCurve + 0.42 * deepCurve;
-  const hydroCd = 0.0022 * clamp(depth / 0.35, 0, 1) + 0.024 * wadeCurve + 0.056 * deepCurve;
+  const muMult = 1.0 - 0.05 * clamp(depth / 0.30, 0, 1) - 0.08 * wadeCurve - 0.05 * deepCurve;
+  const engineMult = 1.0 - 0.01 * clamp(depth / 0.36, 0, 1) - 0.02 * wadeCurve - 0.02 * deepCurve;
+  // Exact 30% steady top-speed decrease in deep water so accelerating cuts smoothly through ponds/rivers
+  const deepCutFrac = clamp((depth - DEEP_WATER_THRESHOLD) / 0.44, 0, 1);
+  const topSpeedCap = inDeep ? MAX_SPEED_MS * (1.0 - 0.30 * deepCutFrac) : MAX_SPEED_MS;
+  const rollResistAdd = 0.012 * clamp(depth / 0.30, 0, 1) + 0.014 * wadeCurve + 0.012 * deepCurve;
+  const hydroCd = 0.0022 * clamp(depth / 0.35, 0, 1) + 0.0018 * wadeCurve + 0.0016 * deepCurve;
   const hydroDragDecel = hydroCd * absSpeed * absSpeed;
 
-  const spdNorm = clamp(absSpeed / 10.5, 0, 2.2);
+  const spdNorm = clamp(absSpeed / 10.0, 0, 2.2);
   const splashIntensity = clamp(
-    (0.28 + spdNorm * spdNorm * 0.95) * (0.48 + clamp(depth / 0.42, 0, 1.15)),
+    (0.32 + spdNorm * spdNorm * 1.05) * (0.52 + clamp(depth / 0.38, 0, 1.25)),
     0,
-    2.4
+    2.5
   );
 
   return {
     wet: true,
+    inDeep,
     submerge,
     deepRatio,
-    muMult: clamp(muMult, 0.54, 1.0),
-    engineMult: clamp(engineMult, 0.64, 1.0),
+    muMult: clamp(muMult, 0.82, 1.0),
+    engineMult: clamp(engineMult, 0.94, 1.0),
     topSpeedCap,
     rollResistAdd,
     hydroDragDecel,
@@ -191,6 +233,7 @@ export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
     wheelVelY: { FL: 0, FR: 0, RL: 0, RR: 0 },
     wheelComp: { FL: 0, FR: 0, RL: 0, RR: 0 },
     wheelGround: { FL: y, FR: y, RL: y, RR: y },
+    wheelDepth: { FL: 0, FR: 0, RL: 0, RR: 0 },
     frontWeightRatio: 0.5,
     brakePressure: 0,
     gear: 1,
@@ -214,6 +257,9 @@ export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
     collisionZ: 0,
     waterSplash: 0,
     waterDepth: 0,
+    wasInDeepWater: false,
+    waterEntryImpact: 0,
+    waterEntryLag: 0,
     dustAmount: 0,
     braking: false,
     reversing: false,
@@ -287,20 +333,10 @@ function stepSingle(s, input, query, dt) {
   let fwdSpeed = s.vx * fx0 + s.vz * fz0;
   let latSpeed = s.vx * rx0 + s.vz * rz0;
 
-  // Surface & water sampling
-  const waterDepth = query.waterDepthAt ? query.waterDepthAt(s.x, s.z) : query.waterAt(s.x, s.z) ? 0.55 : 0;
-  s.waterDepth = waterDepth;
-  const waterInfo = computeWaterPhysics(waterDepth, Math.abs(fwdSpeed));
-  const wet = waterInfo.wet;
-  const surfaceName = resolveSurface(query, s.x, s.z, s.y);
-  const surf = SURFACE_PROPS[surfaceName];
-  s.surface = surfaceName;
-  const road = surfaceName === 'road';
-  const rocky = query.rockyAt ? query.rockyAt(s.x, s.z) : (surfaceName === 'rocky' ? 0.8 : 0);
-
-  // Sample exact 4-corner wheel contact heights independently
+  // Sample exact 4-corner wheel contact heights & per-wheel water submergence independently
   const wGrounds = {};
   let sumG = 0;
+  let sumWheelDepth = 0;
   let maxCornerG = -1e9;
   for (const key of ['FL', 'FR', 'RL', 'RR']) {
     const off = WHEEL_OFFSETS[key];
@@ -311,10 +347,60 @@ function stepSingle(s, input, query, dt) {
     s.wheelGround[key] = wg;
     sumG += wg;
     if (wg > maxCornerG) maxCornerG = wg;
+
+    let wd = 0;
+    if (query.waterSurfaceAt) {
+      wd = clamp(query.waterSurfaceAt(wx, wz) - wg, 0, 1.5);
+    } else if (query.waterDepthAt) {
+      wd = clamp(query.waterDepthAt(wx, wz), 0, 1.5);
+    } else if (query.waterAt && query.waterAt(wx, wz)) {
+      wd = 0.55;
+    }
+    if (s.wheelDepth) s.wheelDepth[key] = wd;
+    sumWheelDepth += wd;
   }
   const avgGround = sumG * 0.25;
   const centerGround = query.groundAt(s.x, s.z);
   const supportGround = Math.max(centerGround, avgGround, maxCornerG - 0.36);
+
+  // Surface & water sampling (check road FIRST so flooded/ford roads never trigger a sudden slam!)
+  const surfaceName = resolveSurface(query, s.x, s.z, s.y);
+  const surf = SURFACE_PROPS[surfaceName];
+  s.surface = surfaceName;
+  const road = surfaceName === 'road';
+  const centerWaterDepth = query.waterSurfaceAt
+    ? clamp(query.waterSurfaceAt(s.x, s.z) - centerGround, 0, 1.5)
+    : query.waterDepthAt
+      ? query.waterDepthAt(s.x, s.z)
+      : query.waterAt(s.x, s.z)
+        ? 0.55
+        : 0;
+  const waterDepth = Math.max(centerWaterDepth, sumWheelDepth * 0.25);
+  s.waterDepth = waterDepth;
+  const inDeepWater = !road && waterDepth >= DEEP_WATER_THRESHOLD;
+  if (!s.wasInDeepWater && inDeepWater) {
+    const hitSpeed = Math.abs(fwdSpeed);
+    if (hitSpeed > 1.8) {
+      const depthFactor = clamp((waterDepth - DEEP_WATER_THRESHOLD) / 0.64, 0.28, 1.0);
+      // Instant speed drop proportional to entry hit force and water depth (off-road ponds/deep rivers ONLY)
+      const entryCut = clamp((hitSpeed / 22.0) * (0.30 + 0.36 * depthFactor), 0.14, 0.62);
+      fwdSpeed *= 1.0 - entryCut;
+      latSpeed *= 1.0 - entryCut * 0.65;
+      const impactPow = clamp((hitSpeed / 16.0) * (0.45 + 0.55 * depthFactor), 0.0, 1.8);
+      s.waterEntryImpact = Math.max(s.waterEntryImpact, impactPow);
+      s.waterEntryLag = Math.max(s.waterEntryLag, clamp((hitSpeed / 16.0) * (0.50 + 0.62 * depthFactor), 0.35, 1.25));
+      s.pitchVel -= clamp(hitSpeed * 0.075 * depthFactor, 0, 1.15);
+      s.susV -= clamp(hitSpeed * 0.11 * depthFactor, 0, 1.25);
+    }
+  }
+  s.wasInDeepWater = inDeepWater;
+  if (s.waterEntryLag > 0) {
+    s.waterEntryLag = Math.max(0, road ? s.waterEntryLag - dt * 4.0 : s.waterEntryLag - dt);
+  }
+  const effectiveDepth = road ? Math.min(waterDepth, 0.28) : waterDepth;
+  const waterInfo = computeWaterPhysics(effectiveDepth, Math.abs(fwdSpeed));
+  const wet = waterDepth > 0.04;
+  const rocky = query.rockyAt ? query.rockyAt(s.x, s.z) : (surfaceName === 'rocky' ? 0.8 : 0);
 
   // True 3D terrain slope angles & normal
   const frontG = (wGrounds.FL + wGrounds.FR) * 0.5;
@@ -377,7 +463,10 @@ function stepSingle(s, input, query, dt) {
     const terrainTop = road
       ? MAX_SPEED_MS
       : Math.min(MAX_SPEED_MS, MAX_SPEED_MS * surf.topMult);
-    const topSpeed = Math.min(terrainTop, waterInfo.topSpeedCap);
+    // In off-road deep water, accelerating cuts smoothly through at 70% of surface top speed (30% reduction)
+    const deepCutFrac = (!road && waterInfo.inDeep) ? clamp((waterDepth - DEEP_WATER_THRESHOLD) / 0.44, 0, 1) : 0;
+    const deepTopCap = (!road && waterInfo.inDeep) ? terrainTop * (1.0 - 0.30 * deepCutFrac) : terrainTop;
+    const topSpeed = Math.min(terrainTop, deepTopCap, waterInfo.topSpeedCap);
 
     // Aerodynamic quadratic drag: F_d = 0.5 * rho * Cd*A * v^2  =>  a_d = F_d / m
     const aeroDragDecel = (0.5 * AIR_DENSITY * AERO_CD_AREA * fwdSpeed * fwdSpeed) / VEHICLE_MASS;
@@ -401,6 +490,9 @@ function stepSingle(s, input, query, dt) {
         ? Math.max(tractionFactor, 0.86)
         : tractionFactor;
       let driveAccel = rawEngine * gearMult * 0.92 * lowGearBoost * rpmTorque * topTaper * shiftMult * climbTraction;
+      if (s.waterEntryLag > 0) {
+        driveAccel *= 1.0 - clamp(s.waterEntryLag * 0.88, 0, 0.82);
+      }
 
       // Extra low-traction wheel spin in mud, snow, gravel & steep loose climbs
       if (surf.wheelSpinBase > 0 && fwdSpeed < topSpeed * 0.75) {
@@ -534,10 +626,32 @@ function stepSingle(s, input, query, dt) {
   let nx = clamp(s.x + s.vx * dt, -345, 345);
   let nz = clamp(s.z + s.vz * dt, -345, 345);
 
-  // Material-aware inelastic collision & destruction solver
+  // Material-aware inelastic collision & destruction solver (with O(1) spatial hash grid for hyper-dense maps!)
   const carRadius = 1.25;
-  for (let i = 0; i < query.obstacles.length; i++) {
-    const o = query.obstacles[i];
+  const obsList = query.obstacles;
+  let candidates = obsList;
+  if (obsList.length > 64) {
+    const grid = query.obstacleGrid || getCachedObstacleGrid(obsList);
+    if (grid) {
+      _obsQueryBuf.length = 0;
+      const gCell = grid.cellSize;
+      const gMinX = Math.floor((nx - carRadius - grid.maxRad) / gCell);
+      const gMaxX = Math.floor((nx + carRadius + grid.maxRad) / gCell);
+      const gMinZ = Math.floor((nz - carRadius - grid.maxRad) / gCell);
+      const gMaxZ = Math.floor((nz + carRadius + grid.maxRad) / gCell);
+      for (let gx = gMinX; gx <= gMaxX; gx++) {
+        for (let gz = gMinZ; gz <= gMaxZ; gz++) {
+          const bucket = grid.cells.get(gx * 73856093 ^ gz * 19349663);
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) _obsQueryBuf.push(bucket[bi]);
+        }
+      }
+      candidates = _obsQueryBuf;
+    }
+  }
+  const airClearance = s.airborne ? Math.max(0, s.y - query.groundAt(s.x, s.z)) : 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const o = candidates[i];
     if (o && o.broken) continue;
     const isArr = Array.isArray(o);
     if (!isArr && o.hitCooldown > 0) {
@@ -547,12 +661,50 @@ function stepSingle(s, input, query, dt) {
     const oz = isArr ? o[1] : o.z;
     const oRad = isArr ? o[2] : o.r;
     const oType = isArr ? 'rock' : (o.type || 'rock');
+    // Never snag or crash into ground props, foliage, rocks, or tree trunks while airborne in flight
+    if (s.airborne && airClearance > 0.30 && oType !== 'cliff' && oType !== 'hut' && oType !== 'temple') {
+      continue;
+    }
+    const isPermanent = !isArr && !!o.permanent;
     const prevHp = isArr ? 1.0 : (o.hp !== undefined ? o.hp : 1.0);
     const minDist = oRad + carRadius;
     const dx = nx - ox;
     const dz = nz - oz;
     const distSq = dx * dx + dz * dz;
     if (distSq < minDist * minDist) {
+      // True 3D vertical clearance: flying cleanly over or passing below never triggers a collision or damage
+      const oBaseY = isArr
+        ? query.groundAt(ox, oz)
+        : (o.h !== undefined ? o.h : (o.y !== undefined ? o.y : query.groundAt(ox, oz)));
+      const isTreeObs = oType === 'pine' || oType === 'spruce' || oType === 'broadleaf';
+      const oHeight = (!isArr && o.height !== undefined)
+        ? o.height
+        : isTreeObs
+          ? Math.max(10.0, (o.sH || o.s || 1.5) * 9.5)
+          : oType === 'cliff'
+            ? 20.0
+            : oType === 'temple'
+              ? 10.5
+              : oType === 'hut'
+                ? 4.8
+                : oType === 'terrace'
+                  ? 2.2
+                  : oType === 'rock'
+                    ? Math.max(1.2, oRad * 1.45)
+                    : oType === 'cairn'
+                      ? 1.6
+                      : oType === 'foliage'
+                        ? 1.5
+                        : oType === 'crate'
+                          ? 1.4
+                          : oType === 'post' || oType === 'fence' || oType === 'barrel'
+                            ? 1.3
+                            : Math.max(1.5, oRad * 1.45);
+      const oTopY = oBaseY + oHeight;
+      if (s.y + 0.12 > oTopY || s.y + 2.15 < oBaseY + 0.12) {
+        continue;
+      }
+
       const dist = Math.sqrt(distSq) || 0.001;
       const nmx = dx / dist;
       const nmz = dz / dist;
@@ -572,15 +724,36 @@ function stepSingle(s, input, query, dt) {
           continue;
         }
 
-        const res = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp });
+        // Permanent trees behave as solid indestructible trunks — never snap, fall, or vanish!
+        const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp });
+        const baseRes = isPermanent
+          ? {
+              ...rawRes,
+              passThrough: false,
+              brokenNow: false,
+              damagedNow: impact >= Math.max(1.8, rawRes.mat.dentSpeed * 0.65),
+              nextHp: 1.0,
+              restitution: 0.02,
+              normalKeep: 0.0,
+              tangentKeep: headOn > 0.55 ? 0.36 : Math.max(0.45, rawRes.mat.tangentKeep * 0.72),
+              carDamageAdd: rawRes.carDamageAdd * 0.85,
+              hitStun: impact > 3.2 ? Math.min(0.28, impact * 0.024) : 0,
+            }
+          : rawRes;
+        // Zero mid-air damage and zero sudden mid-air hit-stun while airborne
+        const res = s.airborne
+          ? { ...baseRes, carDamageAdd: 0, hitStun: 0, brokenNow: false, damagedNow: false }
+          : baseRes;
         const cross = fx * nmz - fz * nmx;
 
-        if (!isArr) {
+        if (!isArr && !isPermanent) {
           o.hp = res.nextHp;
           if (res.brokenNow) o.broken = true;
           if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
             o.hitCooldown = 0.45;
           }
+        } else if (!isArr && isPermanent && (res.damagedNow || res.carDamageAdd > 0.005)) {
+          o.hitCooldown = 0.35;
         }
 
         const vtX = s.vx - vn * nmx;
@@ -623,6 +796,7 @@ function stepSingle(s, input, query, dt) {
           s.hitEvents.push({
             obstacle: o,
             type: oType,
+            permanent: isPermanent,
             broken: res.brokenNow,
             hp: res.nextHp,
             impact,
@@ -631,11 +805,11 @@ function stepSingle(s, input, query, dt) {
             hitX: ox + nmx * oRad,
             hitZ: oz + nmz * oRad,
             debrisColor: res.mat.debrisColor,
-            debrisCount: res.mat.debrisCount,
+            debrisCount: isPermanent ? Math.max(3, Math.floor(res.mat.debrisCount * 0.5)) : res.mat.debrisCount,
             hardness: res.mat.hardness,
           });
         }
-      } else if (isArr || (!o.broken && o.type !== 'foliage')) {
+      } else if (!s.airborne && (isArr || (!o.broken && o.type !== 'foliage'))) {
         nx = ox + nmx * minDist;
         nz = oz + nmz * minDist;
       }
@@ -819,7 +993,10 @@ function stepSingle(s, input, query, dt) {
         0,
         1.5
       );
-  s.waterSplash = !s.airborne && wet ? clamp(waterInfo.splashIntensity + s.landingImpact * 1.15, 0, 2.5) : 0;
+  const entrySplashBoost = s.waterEntryImpact > 0.05 ? s.waterEntryImpact * 1.25 : 0;
+  s.waterSplash = !s.airborne && wet
+    ? clamp(waterInfo.splashIntensity + s.landingImpact * 1.15 + entrySplashBoost, 0, 2.5)
+    : 0;
   const surfDustBoost = surfaceName === 'gravel' ? 1.18 : surfaceName === 'mud' ? 0.92 : surfaceName === 'road' ? 0.94 : 1.02;
   s.dustAmount =
     !s.airborne && !wet
@@ -835,6 +1012,7 @@ export function stepVehiclePhysics(s, input, query, dtRaw) {
   const dtTotal = Math.min(Math.max(dtRaw, 0), 0.066);
   s.landingImpact = 0;
   s.collisionImpact = 0;
+  s.waterEntryImpact = 0;
   if (s.hitEvents) s.hitEvents.length = 0;
   else s.hitEvents = [];
   s.hitStun = Math.max(0, (s.hitStun || 0) - dtTotal);

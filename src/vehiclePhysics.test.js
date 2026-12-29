@@ -230,10 +230,10 @@ test('deep water (tires fully submerged) applies strong quadratic hydrodynamic d
   const deep = createVehicleState(0, 0, 0, 0);
   shallow.vz = -20; shallow.v = 20;
   deep.vz = -20; deep.v = 20;
-  runSteps(shallow, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 0.18 }), 35, 0.03);
+  runSteps(shallow, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 0.18, onRoadAt: () => false }), 35, 0.03);
   let maxDeepSplash = 0;
   for (let i = 0; i < 35; i++) {
-    stepVehiclePhysics(deep, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 1.15 }), 0.03);
+    stepVehiclePhysics(deep, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 1.15, onRoadAt: () => false }), 0.03);
     if (deep.waterSplash > maxDeepSplash) maxDeepSplash = deep.waterSplash;
   }
   assert.ok(
@@ -242,6 +242,19 @@ test('deep water (tires fully submerged) applies strong quadratic hydrodynamic d
   );
   assert.ok(maxDeepSplash > 2.0, `expected massive bow-wave splash on entering deep river, got ${maxDeepSplash.toFixed(2)}`);
   assert.ok(deep.waterSplash > 0.5, `expected ongoing churning wake while wading deep river, got ${deep.waterSplash.toFixed(2)}`);
+});
+
+test('water over a road crossing causes zero sudden speed drop or entry slam', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  s.vz = -24; s.v = 24;
+  let maxImpact = 0;
+  for (let i = 0; i < 15; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ waterDepthAt: () => 0.85, onRoadAt: () => true }), 0.03);
+    maxImpact = Math.max(maxImpact, s.waterEntryImpact || 0);
+  }
+  assert.equal(maxImpact, 0, `expected zero sudden deep-water entry impact on flooded road, got ${maxImpact}`);
+  assert.ok(s.v >= 22.5, `expected road water crossing to stay smooth without sudden slowdown, got ${s.v.toFixed(2)}`);
+  assert.ok(s.waterSplash > 0.5, `expected spray visuals to remain active on wet road, got ${s.waterSplash.toFixed(2)}`);
 });
 
 test('hydrodynamic drag increases monotonically from dry -> shallow -> hub-deep -> fully submerged', () => {
@@ -480,4 +493,19 @@ test('instant brake bite decelerates strongly on the very first frame of input',
   assert.ok(firstFrameDrop >= 0.45, `expected strong immediate first-frame brake bite >= 0.45 m/s, got ${firstFrameDrop.toFixed(3)}`);
   assert.equal(s.braking, true, 'expected braking flag immediately active');
 });
+
+test('per-wheel waterSurfaceAt measures submergence vs terrain height and applies water drag', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  s.vz = -16; s.v = 16;
+  const riverQ = flatQuery({
+    groundAt: (x, z) => (z < -0.5 ? -0.45 : 0.1),
+    waterSurfaceAt: () => 0.05,
+    onRoadAt: () => false,
+  });
+  stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, riverQ, 0.03);
+  assert.ok(s.wheelDepth.FL > 0.35, `expected front wheel submerged in river dip, got ${s.wheelDepth.FL}`);
+  assert.equal(s.wheelDepth.RL, 0, `expected rear wheel still on dry bank, got ${s.wheelDepth.RL}`);
+  assert.ok(s.waterSplash > 0.2, `expected active water splash on front wheel entry, got ${s.waterSplash}`);
+});
+
 

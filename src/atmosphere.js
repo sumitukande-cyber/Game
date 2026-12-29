@@ -11,10 +11,10 @@ function createMistTexture() {
   c.height = size;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.04, size / 2, size / 2, size * 0.49);
-  g.addColorStop(0.0, 'rgba(235,165,112,0.32)');
-  g.addColorStop(0.42, 'rgba(225,148,92,0.16)');
-  g.addColorStop(0.78, 'rgba(218,136,80,0.05)');
-  g.addColorStop(1.0, 'rgba(218,136,80,0.0)');
+  g.addColorStop(0.0, 'rgba(222,242,255,0.32)');
+  g.addColorStop(0.42, 'rgba(186,226,252,0.16)');
+  g.addColorStop(0.78, 'rgba(160,210,245,0.06)');
+  g.addColorStop(1.0, 'rgba(160,210,245,0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(c);
@@ -29,10 +29,10 @@ function createSunHaloTexture() {
   c.height = size;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size * 0.5);
-  g.addColorStop(0.0, 'rgba(255,228,176,0.92)');
-  g.addColorStop(0.22, 'rgba(255,168,88,0.46)');
-  g.addColorStop(0.55, 'rgba(235,120,56,0.14)');
-  g.addColorStop(1.0, 'rgba(220,104,48,0.0)');
+  g.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+  g.addColorStop(0.20, 'rgba(235,248,255,0.44)');
+  g.addColorStop(0.55, 'rgba(176,226,255,0.14)');
+  g.addColorStop(1.0, 'rgba(140,210,255,0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(c);
@@ -59,42 +59,51 @@ function createEveningCloudTexture(seed = 101) {
     return s / 4294967296;
   };
 
-  // Shaded lower cloud body (soft mauve-amber underside)
+  // Shaded lower cloud body (soft cool powder-blue daylight underside, zero orange tint)
   const puffs = [];
-  for (let i = 0; i < 22; i++) {
-    const t = i / 21;
-    const cx = w * (0.16 + t * 0.68 + (rng() - 0.5) * 0.08);
-    const arch = Math.sin(t * Math.PI);
-    const cy = h * (0.64 - arch * 0.24 + (rng() - 0.5) * 0.10);
-    const r = h * (0.18 + arch * 0.22 + rng() * 0.08);
+  for (let i = 0; i < 30; i++) {
+    const t = i / 29;
+    const cx = w * (0.12 + t * 0.76 + (rng() - 0.5) * 0.09);
+    const arch = Math.pow(Math.sin(t * Math.PI), 0.85);
+    const cy = h * (0.68 - arch * 0.28 + (rng() - 0.5) * 0.11);
+    const r = h * (0.16 + arch * 0.24 + rng() * 0.08);
     puffs.push({ cx, cy, r, arch });
   }
 
   for (let i = 0; i < puffs.length; i++) {
     const p = puffs[i];
-    const g = ctx.createRadialGradient(p.cx, p.cy + p.r * 0.18, p.r * 0.08, p.cx, p.cy + p.r * 0.1, p.r);
-    g.addColorStop(0.0, 'rgba(132, 86, 86, 0.52)');
-    g.addColorStop(0.55, 'rgba(154, 98, 84, 0.28)');
-    g.addColorStop(1.0, 'rgba(154, 98, 84, 0.0)');
+    const g = ctx.createRadialGradient(p.cx, p.cy + p.r * 0.20, p.r * 0.08, p.cx, p.cy + p.r * 0.12, p.r);
+    g.addColorStop(0.0, 'rgba(148, 178, 206, 0.58)');
+    g.addColorStop(0.58, 'rgba(182, 208, 232, 0.34)');
+    g.addColorStop(1.0, 'rgba(182, 208, 232, 0.0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(p.cx, p.cy + p.r * 0.1, p.r, 0, Math.PI * 2);
+    ctx.arc(p.cx, p.cy + p.r * 0.12, p.r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Sunlit orange-gold upper crests & molten sunset rim highlights
+  // Sunlit bright pure-white daytime cumulus crowns matching blue sky reference
   for (let i = 0; i < puffs.length; i++) {
     const p = puffs[i];
-    const g = ctx.createRadialGradient(p.cx - p.r * 0.14, p.cy - p.r * 0.24, p.r * 0.06, p.cx, p.cy - p.r * 0.12, p.r * 0.92);
-    g.addColorStop(0.0, 'rgba(255, 206, 134, 0.72)');
-    g.addColorStop(0.42, 'rgba(255, 148, 76, 0.42)');
-    g.addColorStop(0.82, 'rgba(222, 114, 68, 0.12)');
-    g.addColorStop(1.0, 'rgba(222, 114, 68, 0.0)');
+    const g = ctx.createRadialGradient(p.cx - p.r * 0.14, p.cy - p.r * 0.26, p.r * 0.05, p.cx, p.cy - p.r * 0.12, p.r * 0.96);
+    g.addColorStop(0.0, 'rgba(255, 255, 255, 0.96)');
+    g.addColorStop(0.42, 'rgba(248, 252, 255, 0.72)');
+    g.addColorStop(0.78, 'rgba(222, 239, 254, 0.24)');
+    g.addColorStop(1.0, 'rgba(222, 239, 254, 0.0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(p.cx, p.cy - p.r * 0.12, p.r * 0.92, 0, Math.PI * 2);
+    ctx.arc(p.cx, p.cy - p.r * 0.12, p.r * 0.96, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // Crisp flat condensation base whisper
+  const baseFade = ctx.createLinearGradient(0, h * 0.74, 0, h);
+  baseFade.addColorStop(0, 'rgba(255,255,255,1)');
+  baseFade.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.fillStyle = baseFade;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
 
   const tex = new THREE.CanvasTexture(c);
   tex.needsUpdate = true;
@@ -105,12 +114,12 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
   const group = new THREE.Group();
   const sDir = sunDir.clone().normalize();
 
-  // 1) Volumetric evening-orange crepuscular sun shafts
+  // 1) Subtle crisp daylight sun shafts (zero orange tint)
   const rayMat = new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: new THREE.Color(0xffb469) },
+      uColor: { value: new THREE.Color(0xeef8ff) },
       uTime: { value: 0 },
-      uIntensity: { value: 0.072 },
+      uIntensity: { value: 0.055 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -168,13 +177,13 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
     shafts.push({ mesh, ox, oy, oz, ph: i * 1.13 });
   }
 
-  // 2) Drifting warm evening valley mist banks hovering over riverbeds
+  // 2) Soft cool daylight valley mist banks hovering lightly over riverbeds
   const mistTex = createMistTexture();
   const mistMat = new THREE.MeshBasicMaterial({
     map: mistTex,
-    color: 0xdf8648,
+    color: 0xbce2f8,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.16,
     depthWrite: false,
     fog: true,
   });
@@ -204,22 +213,22 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
     mistBanks.push({ m, bx, bz, baseY, ph: i * 0.9 });
   }
 
-  // 3) Live 3D Drifting Volumetric Evening Cloud Deck ringing the valley horizon & upper sky
+  // 3) Live 3D Drifting Pure-White Fluffy Cumulus Cloud Deck
   const cloudTexA = createEveningCloudTexture(307);
   const cloudTexB = createEveningCloudTexture(739);
   const cloudMatA = new THREE.SpriteMaterial({
     map: cloudTexA,
-    color: 0xffd2a8,
+    color: 0xffffff,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.94,
     depthWrite: false,
     fog: false,
   });
   const cloudMatB = new THREE.SpriteMaterial({
     map: cloudTexB,
-    color: 0xffc092,
+    color: 0xf4faff,
     transparent: true,
-    opacity: 0.82,
+    opacity: 0.90,
     depthWrite: false,
     fog: false,
   });
@@ -237,19 +246,19 @@ export function createCinematicAtmosphere(scene, { sunDir, heightAt, waterLevel 
     clouds.push({ sp, ang, dist, alt, speed: 0.0045 + (i % 3) * 0.0014 });
   }
 
-  // 4) Radiant evening orange sun corona halo aligned with low evening sun
+  // 4) Clean crisp white daylight sun corona halo (zero orange shine)
   const haloTex = createSunHaloTexture();
   const haloMat = new THREE.SpriteMaterial({
     map: haloTex,
-    color: 0xffb86b,
+    color: 0xffffff,
     transparent: true,
-    opacity: 0.56,
+    opacity: 0.42,
     depthWrite: false,
     fog: false,
     blending: THREE.AdditiveBlending,
   });
   const sunHalo = new THREE.Sprite(haloMat);
-  sunHalo.scale.set(112, 112, 1);
+  sunHalo.scale.set(96, 96, 1);
   sunHalo.renderOrder = 0;
   group.add(sunHalo);
 

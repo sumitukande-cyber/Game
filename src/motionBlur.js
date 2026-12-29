@@ -125,52 +125,58 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
         return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
       }
 
-      // Cheap 4-tap sunlit highlight bloom/halation (neutral-warm, no heavy yellow cast)
+      // Subtle crisp daylight highlight sheen on bright clouds & water spray (zero orange tint)
       vec3 softGoldenBloom(vec2 uv) {
-        vec2 o = uTexel * 6.0;
+        vec2 o = uTexel * 6.5;
         vec3 s = texture2D(tDiffuse, clamp(uv + vec2(o.x, o.y), vec2(0.001), vec2(0.999))).rgb;
         s += texture2D(tDiffuse, clamp(uv + vec2(-o.x, o.y), vec2(0.001), vec2(0.999))).rgb;
         s += texture2D(tDiffuse, clamp(uv + vec2(o.x, -o.y), vec2(0.001), vec2(0.999))).rgb;
         s += texture2D(tDiffuse, clamp(uv + vec2(-o.x, -o.y), vec2(0.001), vec2(0.999))).rgb;
         s *= 0.25;
         float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
-        float glow = smoothstep(0.78, 1.25, lum);
-        return s * glow * vec3(1.04, 0.99, 0.93) * 0.14;
+        float glow = smoothstep(0.78, 1.28, lum);
+        return s * glow * vec3(0.96, 0.99, 1.02) * 0.14;
       }
 
-      // Natural balanced Himalayan ACES Filmic color grade
+      // Clean bright blue-sky cinematic daylight grade (vibrant greens, vivid azure sky, pure whites, zero orange cast)
       vec3 colorGrade(vec3 col, vec2 uv) {
         if (uBloomEnabled > 0.5) {
           col += softGoldenBloom(uv);
         }
-        col *= 1.04;
+        col *= 1.03;
         col = acesFilm(col);
+
+        // Crisp natural daylight shadows (no purple/orange cast)
+        col = mix(vec3(0.014, 0.024, 0.036), col, 0.97);
 
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
 
-        // Subtle photographic split-tone: clean slate shadows vs soft sunlit ivory highlights
-        vec3 shadowTint = vec3(0.94, 0.97, 1.03);
-        vec3 highlightTint = vec3(1.04, 1.01, 0.97);
-        vec3 split = mix(shadowTint, highlightTint, smoothstep(0.16, 0.74, lum));
-        col *= mix(vec3(1.0), split, 0.42);
+        // Subtle cool-sky clarity balance keeping whites crisp and blues pure
+        vec3 shadowTint = vec3(0.95, 0.98, 1.04);
+        vec3 midTint = vec3(0.99, 1.00, 1.02);
+        vec3 highlightTint = vec3(1.00, 1.00, 1.01);
+        vec3 splitLow = mix(shadowTint, midTint, smoothstep(0.08, 0.45, lum));
+        vec3 split = mix(splitLow, highlightTint, smoothstep(0.45, 0.85, lum));
+        col *= mix(vec3(1.0), split, 0.36);
 
-        // Balanced filmic S-curve contrast preserving shadow detail in pines & rocks
-        col = mix(col, col * col * (3.0 - 2.0 * col), 0.20);
+        // Gentle clean S-curve for filmic depth
+        vec3 filmCurve = col * col * (3.0 - 2.0 * col);
+        col = mix(col, filmCurve, 0.18);
 
-        // Natural restrained vibrance without artificial oversaturation
+        // Crisp natural vibrance (lush green trees, vivid blue sky, clean white clouds)
         float sat = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
-        float vibAmt = 0.14 * (1.0 - sat * 0.65);
+        float vibAmt = 0.22 * (1.0 - sat * 0.45);
         col = mix(vec3(lum), col, 1.0 + vibAmt);
 
         // Subtle impact shock desaturation flash on heavy crash
         if (uImpact > 0.01) {
-          col = mix(col, vec3(lum) * 0.85, clamp(uImpact * 0.28, 0.0, 0.30));
+          col = mix(col, vec3(lum) * 0.88, clamp(uImpact * 0.24, 0.0, 0.26));
         }
 
-        // Delicate natural lens vignette
+        // Ultra-light clean lens vignette (keeps blue sky bright & open)
         vec2 vd = uv - vec2(0.5);
-        float vig = 1.0 - dot(vd, vd) * (0.26 + uImpact * 0.30 + uStrength * 0.12);
-        col *= clamp(vig, 0.74, 1.0);
+        float vig = 1.0 - dot(vd, vd) * (0.16 + uImpact * 0.26 + uStrength * 0.08);
+        col *= clamp(vig, 0.76, 1.0);
 
         return clamp(col, 0.0, 1.0);
       }
@@ -274,7 +280,7 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
   function render(scene, camera, params, impactFlash = 0, foregroundObject = null) {
     if (postBypass) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.08;
+      renderer.toneMappingExposure = 1.04;
       renderer.setRenderTarget(null);
       renderer.render(scene, camera);
       return;
@@ -291,7 +297,8 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     uniforms.uFocalRadius.value = params.focalRadius;
     uniforms.uImpact.value = Math.max(0, Math.min(1.5, impactFlash));
 
-    const needMask = foregroundObject && (uniforms.uStrength.value >= 0.004 || Math.abs(uniforms.uPan.value.x) >= 0.0004);
+    // Skip extra car-mask render pass unless blur is genuinely noticeable (huge 120-144 FPS win!)
+    const needMask = foregroundObject && (uniforms.uStrength.value >= 0.085 || Math.abs(uniforms.uPan.value.x) >= 0.004);
     if (needMask) {
       renderCarMask(foregroundObject, camera);
       uniforms.uHasMask.value = 1.0;

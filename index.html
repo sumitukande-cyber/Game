@@ -83,6 +83,14 @@
     </div>
 
     <div id="lobbyDock">
+      <div id="vehicleGroup" role="group" aria-label="Select vehicle">
+        <span class="dockLabel">CAR</span>
+        <div id="vehicleBtns">
+          <button type="button" class="vehBtn active" data-veh="jeep">Jeep</button>
+          <button type="button" class="vehBtn" data-veh="pickup">Pickup</button>
+          <button type="button" class="vehBtn" data-veh="buggy">Buggy</button>
+        </div>
+      </div>
       <div id="paintGroup" role="group" aria-label="Select 4x4 paint color">
         <span class="dockLabel">PAINT</span>
         <div id="paintSwatches">
@@ -97,8 +105,8 @@
         </div>
       </div>
       <div id="lobbyStats">
-        <span class="statItem"><span class="statVal">119</span><span class="statLbl">KM/H</span></span>
-        <span class="statItem"><span class="statVal">4×4</span><span class="statLbl">LOW</span></span>
+        <span class="statItem"><span class="statVal" id="lobbyKmhVal">119</span><span class="statLbl">KM/H</span></span>
+        <span class="statItem"><span class="statVal" id="lobbyDriveVal">4×4</span><span class="statLbl">LOW</span></span>
         <span class="statItem"><span class="statVal" id="lobbyProgressVal">1/20</span><span class="statLbl">OPEN</span></span>
       </div>
       <div id="lobbyActions">

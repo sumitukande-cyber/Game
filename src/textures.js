@@ -12,7 +12,6 @@ import {
   tileableRidged2D,
   createNormalMapFromHeight,
   blendNormals,
-  invertRoughnessToSpecular,
 } from './noise.js';
 
 function configureRepeat(tex, rx = 1, ry = 1, maxAniso = 4) {
@@ -161,50 +160,6 @@ export function createRoadTextures(maxAniso = 4) {
     normalMap: makeTex(blendNormals(baseN, detailN, 0.78), size, 1, 1, maxAniso),
     roughnessMap: makeTex(rough, size, 1, 1, maxAniso),
     aoMap: makeTex(ao, size, 1, 1, maxAniso),
-  };
-}
-
-/** Multi-octave water ripple maps with roughness + matching specular intensity map (512x512). */
-export function createWaterTextures(maxAniso = 4) {
-  const size = 512;
-  const swellH = new Float32Array(size * size);
-  const chopH = new Float32Array(size * size);
-  const albedo = new Uint8Array(size * size * 4);
-  const rough = new Uint8Array(size * size * 4);
-
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const w1 = Math.sin((u * 4 + v * 2) * Math.PI * 2) * 0.14;
-      const w2 = Math.sin((u * -3 + v * 5) * Math.PI * 2) * 0.1;
-      const swell = tileableFbm2D(u, v, 3, 3, 0.5, 601) + w1 + w2;
-      const chop = tileableFbm2D(u + swell * 0.04, v - swell * 0.04, 12, 3, 0.52, 733);
-      const fine = tileableRidged2D(u, v, 14, 2, 0.5, 811);
-
-      swellH[y * size + x] = swell * 0.6 + (1 - fine) * 0.35;
-      chopH[y * size + x] = chop * 0.65 + (1 - fine) * 0.45;
-
-      const caustic = smoothstep((fine - 0.62) / 0.28);
-      const o = (y * size + x) * 4;
-      albedo[o] = Math.round(clamp(0.15 + swell * 0.04 + caustic * 0.15, 0, 1) * 255);
-      albedo[o + 1] = Math.round(clamp(0.54 + swell * 0.07 + chop * 0.05 + caustic * 0.18, 0, 1) * 255);
-      albedo[o + 2] = Math.round(clamp(0.64 + swell * 0.06 + caustic * 0.16, 0, 1) * 255);
-      albedo[o + 3] = 255;
-
-      // Mirror-smooth open water swells (0.08-0.22) vs churned matte foam crests (0.65-0.80)
-      writeGray(rough, o, lerp(0.10 + Math.abs(chop) * 0.12, 0.72, caustic * 0.85));
-    }
-  }
-
-  const baseN = createNormalMapFromHeight(swellH, size, 1.9);
-  const detailN = createNormalMapFromHeight(chopH, size, 2.2);
-  const specBytes = invertRoughnessToSpecular(rough);
-  return {
-    map: makeTex(albedo, size, 28, 28, maxAniso),
-    normalMap: makeTex(blendNormals(baseN, detailN, 0.72), size, 34, 34, maxAniso),
-    roughnessMap: makeTex(rough, size, 28, 28, maxAniso),
-    specularMap: makeTex(specBytes, size, 28, 28, maxAniso),
   };
 }
 
@@ -385,105 +340,6 @@ export function createRoofTextures(maxAniso = 4) {
   };
 }
 
-/** Distant Himalayan peaks with powdery matte snow, rough rock & subtle ice-vein roughness (256x256). */
-export function createMountainTextures(maxAniso = 4) {
-  const size = 256;
-  const macroH = new Float32Array(size * size);
-  const microH = new Float32Array(size * size);
-  const albedo = new Uint8Array(size * size * 4);
-  const rough = new Uint8Array(size * size * 4);
-  const ao = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const warp = tileableFbm2D(u, v, 4, 3, 0.5, 1607);
-      const ridge = tileableRidged2D(u, v, 6, 3, 0.52, 1709);
-      const chute = tileableFbm2D(u * 2, v * 0.5, 8, 3, 0.52, 1811);
-      const snowMix = smoothstep((0.52 - v + warp * 0.18 + (ridge - 0.5) * 0.25 + chute * 0.14) / 0.16);
-      const mist = smoothstep((v - 0.72) / 0.28) * 0.78;
-
-      macroH[y * size + x] = ridge * lerp(1.0, 0.42, snowMix) + chute * 0.25;
-      microH[y * size + x] = warp * lerp(0.85, 0.2, snowMix);
-
-      const rockR = 0.39 + ridge * 0.16 + warp * 0.05;
-      const rockG = 0.46 + ridge * 0.15 + warp * 0.05;
-      const rockB = 0.56 + ridge * 0.14 + warp * 0.05;
-      const snowR = 0.94 + chute * 0.05;
-      const snowG = 0.95 + chute * 0.04;
-      const snowB = 0.98 + chute * 0.02;
-
-      const o = (y * size + x) * 4;
-      albedo[o] = Math.round(clamp(lerp(lerp(rockR, snowR, snowMix), 0.914, mist), 0, 1) * 255);
-      albedo[o + 1] = Math.round(clamp(lerp(lerp(rockG, snowG, snowMix), 0.851, mist), 0, 1) * 255);
-      albedo[o + 2] = Math.round(clamp(lerp(lerp(rockB, snowB, snowMix), 0.769, mist), 0, 1) * 255);
-      albedo[o + 3] = 255;
-
-      // Powdery snow (0.93-0.99), matte cliff rock (0.85-0.95), sparse sunlit ice veins (0.52-0.66)
-      const iceVein = smoothstep((ridge - 0.82) / 0.15) * snowMix * 0.38;
-      writeGray(rough, o, lerp(0.88 + Math.max(0, warp) * 0.07, 0.96 - iceVein, snowMix));
-      // Deep atmospheric gully occlusion inside mountain chutes & valleys
-      writeGray(ao, o, clamp(0.48 + ridge * 0.46 + snowMix * 0.14, 0.4, 1.0));
-    }
-  }
-  const baseN = createNormalMapFromHeight(macroH, size, 2.4);
-  const detailN = createNormalMapFromHeight(microH, size, 1.3);
-  return {
-    map: makeTex(albedo, size, 1, 1, maxAniso),
-    normalMap: makeTex(blendNormals(baseN, detailN, 0.55), size, 1, 1, maxAniso),
-    roughnessMap: makeTex(rough, size, 1, 1, maxAniso),
-    aoMap: makeTex(ao, size, 1, 1, maxAniso),
-  };
-}
-
-/** Procedural golden-hour Kashmir sky dome texture with soft fBm wispy clouds. */
-export function createSkyTexture(maxAniso = 4) {
-  const width = 512;
-  const height = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(width, height);
-  const data = img.data;
-
-  for (let y = 0; y < height; y++) {
-    const v = y / (height - 1);
-    const elev = clamp((0.5 - v) * 2.0, 0, 1);
-    const skyT = Math.pow(smoothstep(elev / 0.36), 0.72);
-    const zenithT = Math.pow(elev, 1.25);
-    const baseR = lerp(lerp(0.914, 0.56, skyT), 0.36, zenithT);
-    const baseG = lerp(lerp(0.851, 0.76, skyT), 0.61, zenithT);
-    const baseB = lerp(lerp(0.769, 0.94, skyT), 0.89, zenithT);
-    const band = Math.exp(-Math.pow((elev - 0.19) / 0.16, 2));
-
-    for (let x = 0; x < width; x++) {
-      const u = x / width;
-      const warp = tileableFbm2D(u, v, 3, 3, 0.5, 2003);
-      const cloudN = tileableFbm2D(u + warp * 0.06, v * 2 + warp * 0.04, 4, 4, 0.52, 2111);
-      const wisp = smoothstep((cloudN * 0.5 + 0.5 - 0.45) / 0.28) * band * 0.72;
-
-      const r = lerp(baseR, 1.0, wisp);
-      const g = lerp(baseG, 0.98, wisp);
-      const b = lerp(baseB, 0.95, wisp);
-
-      const o = (y * width + x) * 4;
-      data[o] = Math.round(clamp(r, 0, 1) * 255);
-      data[o + 1] = Math.round(clamp(g, 0, 1) * 255);
-      data[o + 2] = Math.round(clamp(b, 0, 1) * 255);
-      data[o + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = Math.min(maxAniso, 4);
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /** Stamped painted sheet-metal, crinkle-coat off-road armor & brushed alloy PBR maps (256x256). */
 export function createMetalMaps(maxAniso = 4) {
   const size = 256;
@@ -521,92 +377,6 @@ export function createMetalMaps(maxAniso = 4) {
     armorRoughnessMap: makeTex(armorRough, size, 4, 4, maxAniso),
     brassRoughnessMap: makeTex(brassRough, size, 2, 2, maxAniso),
     aoMap: makeTex(ao, size, 2, 2, maxAniso),
-  };
-}
-
-/** Ribbed steel fuel drum maps: corrugated rolling hoops, brushed steel bands & weathered scratches (256x256). */
-export function createBarrelMaps(maxAniso = 4) {
-  const size = 256;
-  const height = new Float32Array(size * size);
-  const albedo = new Uint8Array(size * size * 4);
-  const rough = new Uint8Array(size * size * 4);
-  const ao = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    // Two raised horizontal rolling hoops + top/bottom chimes
-    const hoop1 = Math.exp(-Math.pow((v - 0.34) / 0.032, 2));
-    const hoop2 = Math.exp(-Math.pow((v - 0.66) / 0.032, 2));
-    const chime = Math.exp(-Math.pow((v - 0.04) / 0.028, 2)) + Math.exp(-Math.pow((v - 0.96) / 0.028, 2));
-    const stripe = smoothstep((0.065 - Math.abs(v - 0.5)) / 0.015);
-    const rib = Math.min(1, hoop1 + hoop2 + chime);
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const wear = tileableFbm2D(u, v, 8, 3, 0.55, 2903);
-      const scratch = tileableRidged2D(u * 2, v, 14, 2, 0.5, 2971);
-      const scuffed = smoothstep((scratch - 0.72 + wear * 0.14) / 0.14);
-      height[y * size + x] = rib * 0.88 + (wear - 0.5) * 0.12 - scuffed * 0.14;
-
-      const o = (y * size + x) * 4;
-      const baseLum = clamp(0.88 + wear * 0.10 - scuffed * 0.18 + rib * 0.08, 0.56, 1.0);
-      // Center hazard band slightly brighter/warm-gold tinted, worn edges darkened
-      albedo[o] = Math.round(clamp(lerp(baseLum, 1.0, stripe * 0.55), 0, 1) * 255);
-      albedo[o + 1] = Math.round(clamp(lerp(baseLum * 0.96, 0.94, stripe * 0.55), 0, 1) * 255);
-      albedo[o + 2] = Math.round(clamp(lerp(baseLum * 0.92, 0.78, stripe * 0.45), 0, 1) * 255);
-      albedo[o + 3] = 255;
-
-      // Glossy enamel drum skin (0.30-0.44) vs scuffed bare steel ribs (0.20) vs dusty seams (0.72)
-      writeGray(rough, o, lerp(0.36 + Math.max(0, wear) * 0.18, 0.20, Math.max(rib * 0.65, scuffed * 0.5)));
-      writeGray(ao, o, clamp(0.88 + rib * 0.10 - Math.abs(v - 0.34 < 0.06 ? 0.12 : 0) - scuffed * 0.16, 0.45, 1.0));
-    }
-  }
-  return {
-    map: makeTex(albedo, size, 1, 1, maxAniso),
-    normalMap: makeNormalDataTexture(height, size, 2.35, 1, 1, maxAniso),
-    roughnessMap: makeTex(rough, size, 1, 1, maxAniso),
-    aoMap: makeTex(ao, size, 1, 1, maxAniso),
-  };
-}
-
-/** Strapped wooden expedition crate maps: plank slats, diagonal brace, corner brackets & nail heads (256x256). */
-export function createCrateMaps(maxAniso = 4) {
-  const size = 256;
-  const height = new Float32Array(size * size);
-  const albedo = new Uint8Array(size * size * 4);
-  const rough = new Uint8Array(size * size * 4);
-  const ao = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const borderX = Math.min(u, 1 - u);
-      const borderY = Math.min(v, 1 - v);
-      const frame = (borderX < 0.12 || borderY < 0.12) ? 1 : 0;
-      const diag = Math.abs(u - v) < 0.085 ? 1 : 0;
-      const slat = Math.sin(v * 5 * Math.PI * 2);
-      const slatSeam = smoothstep((Math.abs(slat) - 0.04) / 0.12);
-      const cornerIron = (borderX < 0.13 && borderY < 0.13) ? 1 : 0;
-      const grain = tileableFbm2D(u * 0.6, v * 2.5, 14, 3, 0.52, 3041);
-
-      const raised = Math.max(frame, diag * 0.85, cornerIron * 1.1);
-      height[y * size + x] = raised * 0.65 + slatSeam * 0.25 + grain * 0.15;
-
-      const o = (y * size + x) * 4;
-      const woodLum = clamp((0.86 + grain * 0.14) * (0.76 + 0.24 * slatSeam) * (frame || diag ? 1.08 : 0.94), 0.52, 1.0);
-      const lum = cornerIron ? 0.34 + Math.abs(grain) * 0.08 : woodLum;
-      albedo[o] = Math.round(clamp(lum, 0, 1) * 255);
-      albedo[o + 1] = Math.round(clamp(lum * (cornerIron ? 1.02 : 0.94), 0, 1) * 255);
-      albedo[o + 2] = Math.round(clamp(lum * (cornerIron ? 1.08 : 0.86), 0, 1) * 255);
-      albedo[o + 3] = 255;
-
-      writeGray(rough, o, cornerIron ? 0.34 : lerp(0.95, 0.72 + Math.max(0, grain) * 0.16, slatSeam));
-      writeGray(ao, o, cornerIron ? 0.82 : lerp(0.38, 0.94, slatSeam) * (frame || diag ? 1.0 : 0.88));
-    }
-  }
-  return {
-    map: makeTex(albedo, size, 1, 1, maxAniso),
-    normalMap: makeNormalDataTexture(height, size, 2.2, 1, 1, maxAniso),
-    roughnessMap: makeTex(rough, size, 1, 1, maxAniso),
-    aoMap: makeTex(ao, size, 1, 1, maxAniso),
   };
 }
 
@@ -726,10 +496,10 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
   const sy = sunDir.y / sLen;
   const sz = sunDir.z / sLen;
 
-  // Horizon evening orange exact match to FOG_COLOR = 0xdf8648 (0.875, 0.525, 0.282)
-  const horR = 0.875;
-  const horG = 0.525;
-  const horB = 0.282;
+  // Permanent crisp daylight blue sky matching reference photo (exact horizon match to FOG_COLOR = 0xa8d8f5)
+  const horR = 0.659;
+  const horG = 0.847;
+  const horB = 0.961;
 
   for (let y = 0; y < height; y++) {
     const v = y / (height - 1);
@@ -738,22 +508,22 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
     const dy = Math.cos(phi); // +1 zenith, 0 horizon, -1 nadir
 
     const elev = clamp(dy, 0, 1);
-    const midT = Math.pow(smoothstep(elev / 0.36), 0.78);
-    const zenithT = Math.pow(elev, 1.05);
+    const midT = Math.pow(smoothstep(elev / 0.30), 0.72);
+    const zenithT = Math.pow(elev, 0.92);
 
-    // Rich 5:30 PM evening orange horizon -> warm apricot/rose -> twilight indigo-cobalt zenith
-    const skyR = lerp(lerp(horR, 0.68, midT), 0.20, zenithT);
-    const skyG = lerp(lerp(horG, 0.43, midT), 0.25, zenithT);
-    const skyB = lerp(lerp(horB, 0.39, midT), 0.42, zenithT);
+    // Reference photo palette: pale powder-blue horizon -> vivid azure mid-sky -> deep cerulean zenith
+    const skyR = lerp(lerp(horR, 0.14, midT), 0.015, zenithT);
+    const skyG = lerp(lerp(horG, 0.59, midT), 0.44, zenithT);
+    const skyB = lerp(lerp(horB, 0.88, midT), 0.79, zenithT);
 
-    // Warm terracotta-dusk lower-hemisphere earth bounce for grounded car reflections
+    // Fresh natural meadow green lower-hemisphere bounce for clean car reflections (zero orange shine)
     const downT = clamp(-dy * 1.8, 0, 1);
-    const gndR = lerp(0.74, 0.24, downT);
-    const gndG = lerp(0.48, 0.19, downT);
-    const gndB = lerp(0.32, 0.16, downT);
+    const gndR = lerp(0.50, 0.24, downT);
+    const gndG = lerp(0.68, 0.38, downT);
+    const gndB = lerp(0.58, 0.26, downT);
 
-    const lowCloudBand = Math.exp(-Math.pow((elev - 0.19) / 0.17, 2));
-    const upperCloudBand = Math.exp(-Math.pow((elev - 0.44) / 0.22, 2));
+    const lowCloudBand = Math.exp(-Math.pow((elev - 0.16) / 0.18, 2));
+    const upperCloudBand = Math.exp(-Math.pow((elev - 0.46) / 0.26, 2));
 
     for (let x = 0; x < width; x++) {
       const u = x / width;
@@ -764,100 +534,96 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
       let r, g, b;
       if (dy >= 0) {
         const sunDot = Math.max(0, dx * sx + dy * sy + dz * sz);
-        const antiSun = Math.max(0, -(dx * sx + dz * sz));
 
-        // Warm sunset azimuth glow brightening sky toward the low evening sun
-        const sunHorizonGlow = Math.pow(sunDot, 2.4) * (1 - smoothstep(elev / 0.55));
-        r = skyR + sunHorizonGlow * 0.16 - antiSun * 0.05 * smoothstep(elev / 0.35);
-        g = skyG + sunHorizonGlow * 0.11 - antiSun * 0.04 * smoothstep(elev / 0.35);
-        b = skyB + sunHorizonGlow * 0.02 + antiSun * 0.03 * smoothstep(elev / 0.35);
+        // Clean crisp daylight atmospheric brightening around sun (zero orange tint)
+        const sunGlow = Math.pow(sunDot, 3.0) * (1 - smoothstep(elev / 0.65));
+        r = skyR + sunGlow * 0.14;
+        g = skyG + sunGlow * 0.14;
+        b = skyB + sunGlow * 0.10;
 
-        // Layer 1: Sculpted hyper-realistic evening stratocumulus & cumulus banks
+        // Layer 1: Big lush fluffy bright-white daytime cumulus clouds matching reference photo
         const warp = tileableFbm2D(u, v, 3, 3, 0.52, 3109);
-        const billow = tileableFbm2D(u + warp * 0.07, v * 2.3 + warp * 0.04, 5, 4, 0.56, 3221);
-        const crispEdge = tileableRidged2D(u * 1.9 - warp * 0.03, v * 3.6, 6, 3, 0.52, 3389);
-        const wispMicro = tileableFbm2D(u * 3.4 + warp * 0.02, v * 5.2, 8, 2, 0.5, 3467);
+        const billow = tileableFbm2D(u * 1.2 + warp * 0.06, v * 2.1 + warp * 0.04, 5, 4, 0.56, 3221);
+        const crispEdge = tileableRidged2D(u * 2.1 - warp * 0.03, v * 3.4, 6, 3, 0.54, 3389);
+        const wispMicro = tileableFbm2D(u * 3.8 + warp * 0.02, v * 5.6, 8, 2, 0.5, 3467);
 
-        const cloudMass = billow * 0.58 + 0.48 + (crispEdge - 0.5) * 0.24 + wispMicro * 0.12;
-        const density = smoothstep((cloudMass - 0.37) / 0.26) * lowCloudBand;
+        const cloudMass = billow * 0.60 + 0.46 + (crispEdge - 0.5) * 0.22 + wispMicro * 0.12;
+        const density = smoothstep((cloudMass - 0.34) / 0.21) * Math.max(lowCloudBand, upperCloudBand * 0.78);
 
         if (density > 0.005) {
-          // 3D directional lighting inside cloud deck: glowing gold-orange rims vs plum-violet undersides
-          const rimFactor = clamp(smoothstep((crispEdge * 0.65 + (elev - 0.08) * 1.6) / 0.95) * (0.45 + 0.55 * Math.pow(sunDot, 1.5)), 0, 1);
-          const silverLining = Math.pow(sunDot, 5.5) * (1 - density * 0.45) * 0.55;
-          const bellyShade = clamp(0.42 + 0.58 * smoothstep((billow + 0.25) / 0.65), 0, 1);
+          // Crisp pure sunlit white cumulus tops with soft cool silver-blue lower undersides
+          const topLight = clamp(smoothstep((crispEdge * 0.55 + billow * 0.45 + 0.18) / 0.85), 0, 1);
+          const sunKiss = 0.65 + 0.35 * Math.pow(sunDot, 1.5);
+          const bellyShade = clamp(0.45 + 0.55 * smoothstep((billow + 0.30) / 0.70), 0, 1);
 
-          // Deep dusk plum-slate underside -> fiery tangerine midtone -> blazing molten gold rim
-          const darkR = lerp(0.32, 0.64, bellyShade);
-          const darkG = lerp(0.22, 0.35, bellyShade);
-          const darkB = lerp(0.29, 0.31, bellyShade);
+          // Cool powder-slate cloud shadows (matches photo!)
+          const darkR = lerp(0.62, 0.82, bellyShade);
+          const darkG = lerp(0.72, 0.88, bellyShade);
+          const darkB = lerp(0.81, 0.94, bellyShade);
 
-          const litR = clamp(lerp(0.98, 1.00, rimFactor) + silverLining * 0.40, 0, 1.15);
-          const litG = clamp(lerp(0.56, 0.80, rimFactor) + silverLining * 0.28, 0, 1.05);
-          const litB = clamp(lerp(0.30, 0.50, rimFactor) + silverLining * 0.14, 0, 0.92);
+          // Bright pure sunlit white cloud tops
+          const litR = clamp(lerp(0.95, 1.00, topLight) * sunKiss + 0.08, 0, 1.0);
+          const litG = clamp(lerp(0.97, 1.00, topLight) * sunKiss + 0.08, 0, 1.0);
+          const litB = clamp(lerp(0.99, 1.00, topLight) * sunKiss + 0.08, 0, 1.0);
 
-          const cR = lerp(darkR, litR, rimFactor);
-          const cG = lerp(darkG, litG, rimFactor);
-          const cB = lerp(darkB, litB, rimFactor);
-          const horizFade = smoothstep(elev / 0.065);
-          r = lerp(r, cR, density * 0.90 * horizFade);
-          g = lerp(g, cG, density * 0.90 * horizFade);
-          b = lerp(b, cB, density * 0.90 * horizFade);
+          const cR = lerp(darkR, litR, topLight);
+          const cG = lerp(darkG, litG, topLight);
+          const cB = lerp(darkB, litB, topLight);
+          const horizFade = smoothstep(elev / 0.055);
+          r = lerp(r, cR, density * 0.96 * horizFade);
+          g = lerp(g, cG, density * 0.96 * horizFade);
+          b = lerp(b, cB, density * 0.96 * horizFade);
         }
 
-        // Layer 2: High-altitude swept evening rose-amber cirrus & altocumulus sheets
-        const cirrusN = tileableFbm2D(u * 1.45 + warp * 0.11, v * 5.8 - warp * 0.04, 6, 3, 0.52, 3511);
-        const cirrusDen = smoothstep((cirrusN - 0.05) / 0.34) * upperCloudBand;
+        // Layer 2: Scattered crisp bright-white fair-weather upper cumulus wisps
+        const cirrusN = tileableFbm2D(u * 1.65 + warp * 0.09, v * 4.2 - warp * 0.04, 6, 3, 0.54, 3511);
+        const cirrusDen = smoothstep((cirrusN - 0.06) / 0.28) * upperCloudBand;
         if (cirrusDen > 0.005) {
-          const sunKiss = 0.45 + 0.55 * Math.pow(sunDot, 2.0);
-          r = lerp(r, lerp(0.86, 1.00, sunKiss), cirrusDen * 0.52);
-          g = lerp(g, lerp(0.52, 0.72, sunKiss), cirrusDen * 0.52);
-          b = lerp(b, lerp(0.46, 0.52, sunKiss), cirrusDen * 0.52);
+          r = lerp(r, 0.98, cirrusDen * 0.68);
+          g = lerp(g, 0.99, cirrusDen * 0.68);
+          b = lerp(b, 1.00, cirrusDen * 0.68);
         }
 
-        // Radiant low evening sun Mie scattering & glowing amber solar disc
-        const mie = Math.pow(sunDot, 5) * 0.28 + Math.pow(sunDot, 36) * 0.48;
-        const disc = smoothstep((sunDot - 0.9960) / 0.0024);
-        r += mie * 1.15 + disc * 1.35;
-        g += mie * 0.68 + disc * 1.02;
-        b += mie * 0.30 + disc * 0.62;
+        // Pure crisp white daylight sun disc & clean soft scatter (zero orange glow)
+        const mie = Math.pow(sunDot, 12) * 0.14 + Math.pow(sunDot, 64) * 0.36;
+        const disc = smoothstep((sunDot - 0.9968) / 0.0018);
+        r += mie * 0.96 + disc * 1.25;
+        g += mie * 0.98 + disc * 1.25;
+        b += mie * 1.00 + disc * 1.22;
 
-        // Distant jagged snow-dusted Himalayan peaks glowing orange on sunlit slopes, twilight violet in shadows
-        if (elev < 0.28) {
+        // Crisp distant alpine Himalayan peaks in cool slate-blue rock & pure white snow fading into blue haze
+        if (elev < 0.26) {
           const farRidgeN = tileableRidged2D(u, 0.25, 8, 3, 0.56, 4111);
           const farCrag = tileableRidged2D(u * 2.4, 0.41, 6, 2, 0.52, 4391);
-          const farPeakH = 0.056 + farRidgeN * 0.158 + farCrag * 0.022;
+          const farPeakH = 0.052 + farRidgeN * 0.148 + farCrag * 0.020;
           const farSlope = smoothstep((farPeakH - elev) / 0.0042);
           if (farSlope > 0.01) {
             const sunFace = 0.5 + 0.5 * (dx * sx + dz * sz);
-            const snowLine = smoothstep((elev - farPeakH * 0.40 + farCrag * 0.025) / 0.048);
-            const rockR = lerp(0.24, 0.46, sunFace);
-            const rockG = lerp(0.20, 0.34, sunFace);
-            const rockB = lerp(0.28, 0.31, sunFace);
-            const snowR = lerp(0.62, 0.98, sunFace);
-            const snowG = lerp(0.50, 0.74, sunFace);
-            const snowB = lerp(0.58, 0.54, sunFace);
+            const snowLine = smoothstep((elev - farPeakH * 0.38 + farCrag * 0.025) / 0.048);
+            const rockR = lerp(0.28, 0.46, sunFace);
+            const rockG = lerp(0.36, 0.54, sunFace);
+            const rockB = lerp(0.48, 0.66, sunFace);
+            const snowR = lerp(0.76, 0.97, sunFace);
+            const snowG = lerp(0.84, 0.99, sunFace);
+            const snowB = lerp(0.92, 1.00, sunFace);
             const mr = lerp(rockR, snowR, snowLine);
             const mg = lerp(rockG, snowG, snowLine);
             const mb = lerp(rockB, snowB, snowLine);
             const baseHaze = smoothstep((0.12 - elev) / 0.12);
-            const peakMist = smoothstep((tileableFbm2D(u * 2.6, elev * 8.0, 4, 2, 0.5, 4519) + 0.08) / 0.42) * smoothstep((elev - 0.09) / 0.08) * 0.45;
-            const mistAmt = Math.min(1, baseHaze * 0.84 + peakMist);
-            const finR = lerp(mr, horR, mistAmt);
-            const finG = lerp(mg, horG, mistAmt);
-            const finB = lerp(mb, horB, mistAmt);
-            r = lerp(r, finR, farSlope * 0.92);
-            g = lerp(g, finG, farSlope * 0.92);
-            b = lerp(b, finB, farSlope * 0.92);
+            const peakMist = smoothstep((tileableFbm2D(u * 2.6, elev * 8.0, 4, 2, 0.5, 4519) + 0.08) / 0.42) * smoothstep((elev - 0.09) / 0.08) * 0.42;
+            const mistAmt = Math.min(1, baseHaze * 0.80 + peakMist);
+            r = lerp(r, lerp(mr, horR, mistAmt), farSlope * 0.90);
+            g = lerp(g, lerp(mg, horG, mistAmt), farSlope * 0.90);
+            b = lerp(b, lerp(mb, horB, mistAmt), farSlope * 0.90);
           }
           const nearRidgeN = tileableRidged2D(u + 0.37, 0.62, 6, 2, 0.52, 4219);
-          const nearPeakH = 0.020 + nearRidgeN * 0.072;
+          const nearPeakH = 0.018 + nearRidgeN * 0.068;
           const nearSlope = smoothstep((nearPeakH - elev) / 0.0036);
           if (nearSlope > 0.01) {
-            const mist = smoothstep((0.082 - elev) / 0.082);
-            r = lerp(r, lerp(0.28, horR, mist * 0.85), nearSlope * 0.86);
-            g = lerp(g, lerp(0.22, horG, mist * 0.85), nearSlope * 0.86);
-            b = lerp(b, lerp(0.24, horB, mist * 0.85), nearSlope * 0.86);
+            const mist = smoothstep((0.080 - elev) / 0.080);
+            r = lerp(r, lerp(0.24, horR, mist * 0.80), nearSlope * 0.84);
+            g = lerp(g, lerp(0.38, horG, mist * 0.80), nearSlope * 0.84);
+            b = lerp(b, lerp(0.46, horB, mist * 0.80), nearSlope * 0.84);
           }
         }
       } else {

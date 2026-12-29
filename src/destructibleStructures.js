@@ -183,12 +183,16 @@ export function buildDestructibleHut(
   trackPiece(pieces, makeBox(group, 0.30, 0.22, 5.18, darkTimberMat, -2.98, 4.02, 0, 0, 0, 0, castSh), 'beam', 0.14);
   trackPiece(pieces, makeBox(group, 0.30, 0.22, 5.18, darkTimberMat, 2.98, 4.02, 0, 0, 0, 0, castSh), 'beam', 0.14);
 
-  // --- FRONT WOODEN PORCH DECK & SEPARATE PORCH POSTS ---
+  // --- FRONT WOODEN PORCH DECK, STONE ENTRY STEPS & SEPARATE PORCH POSTS ---
   makeBox(group, 6.1, 0.24, 1.55, cedarDark, 0, 0.96, 3.24, 0, 0, 0, castSh, ensureUV2);
+  makeBox(group, 2.2, 0.42, 0.62, stoneMat, 0, 0.22, 4.22, 0, 0, 0, false, ensureUV2);
+  makeBox(group, 1.9, 0.42, 0.56, stoneMat, 0, 0.64, 3.98, 0, 0, 0, false, ensureUV2);
   for (const sx of [-2.58, 2.58]) {
-    trackPiece(pieces, makeBox(group, 0.22, 2.86, 0.22, darkTimberMat, sx, 2.50, 3.84, 0, 0, 0, castSh), 'porchPost', 0.18);
+    trackPiece(pieces, makeBox(group, 0.24, 2.86, 0.24, darkTimberMat, sx, 2.50, 3.84, 0, 0, 0, castSh), 'porchPost', 0.18);
+    // Diagonal timber knee-brace supporting porch beam
+    makeBox(group, 0.12, 0.68, 0.12, darkTimberMat, sx * 0.92, 3.55, 3.84, 0, 0, sx < 0 ? -0.78 : 0.78, false);
   }
-  trackPiece(pieces, makeBox(group, 5.85, 0.20, 0.28, darkTimberMat, 0, 3.92, 3.84, 0, 0, 0, castSh), 'beam', 0.14);
+  trackPiece(pieces, makeBox(group, 5.95, 0.22, 0.30, darkTimberMat, 0, 3.92, 3.84, 0, 0, 0, castSh), 'beam', 0.14);
 
   // --- FRONT & BACK GABLE TRIANGLES (real extruded wood walls under the roof ridge!) ---
   const gableGeo = makeGableGeo(5.15, 2.02, 0.22);
@@ -224,13 +228,16 @@ export function buildDestructibleHut(
       trackPiece(pieces, slab, 'roof', 0.18);
     }
   }
-  trackPiece(pieces, makeBox(group, 7.55, 0.28, 0.34, darkTimberMat, 0, 6.06, 0, 0, 0, 0, castSh), 'beam', 0.18);
+  trackPiece(pieces, makeBox(group, 7.65, 0.32, 0.38, darkTimberMat, 0, 6.08, 0, 0, 0, 0, castSh), 'beam', 0.18);
+  // Subtle overhanging eaves fascia snow-trim caps along front & rear roof edges
+  makeBox(group, 7.45, 0.16, 0.16, capStone, 0, 3.74, 3.68, 0, 0, 0, false);
+  makeBox(group, 7.45, 0.16, 0.16, capStone, 0, 3.74, -3.68, 0, 0, 0, false);
 
   // --- STACKED MULTI-BLOCK STONE CHIMNEY (tumbles block-by-block!) ---
   for (let i = 0; i < 3; i++) {
     trackPiece(pieces, makeBox(group, 0.84, 0.72, 0.84, chimneyStone, 2.02, 4.65 + i * 0.74, -0.92, 0, 0, 0, castSh), 'chimney', 0.36);
   }
-  trackPiece(pieces, makeBox(group, 1.06, 0.20, 1.06, capStone, 2.02, 6.62, -0.92, 0, 0, 0, castSh), 'chimney', 0.14);
+  trackPiece(pieces, makeBox(group, 1.12, 0.24, 1.12, capStone, 2.02, 6.62, -0.92, 0, 0, 0, castSh), 'chimney', 0.14);
 
   scene.add(group);
 
@@ -503,16 +510,25 @@ export function buildDestructibleTemple(scene, x, z, y, { rockMat, brassRoofMat,
   const pieces = [];
 
   for (let i = 0; i < 3; i++) {
-    const base = makeBox(group, 7 - i * 2, 2, 7 - i * 2, stoneM, 0, 1 + i * 2.6, 0, 0, 0, 0, castSh);
+    const w = 7 - i * 2;
+    const base = makeBox(group, w, 2, w, stoneM, 0, 1 + i * 2.6, 0, 0, 0, 0, castSh);
     trackPiece(pieces, base, 'tier', 1.0);
-    const roof = new THREE.Mesh(applyUV2(new THREE.ConeGeometry(6 - i * 1.6, 1.2, 4)), brassRoofMat);
-    roof.position.set(0, 2.5 + i * 2.6, 0);
+    // Molded stone cornice band beneath each pagoda roof tier
+    makeBox(group, w + 0.38, 0.26, w + 0.38, stoneM, 0, 1.92 + i * 2.6, 0, 0, 0, 0, false);
+    const roof = new THREE.Mesh(applyUV2(new THREE.ConeGeometry(6 - i * 1.6, 1.28, 4)), brassRoofMat);
+    roof.position.set(0, 2.55 + i * 2.6, 0);
     roof.rotation.y = Math.PI / 4;
     roof.castShadow = castSh;
     roof.receiveShadow = true;
     group.add(roof);
     trackPiece(pieces, roof, 'roof', 0.45);
   }
+  // Ornate brass temple Kalash finial spire crowning the pagoda peak
+  const spire = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.75, 8), brassRoofMat);
+  spire.position.set(0, 9.25, 0);
+  spire.castShadow = castSh;
+  group.add(spire);
+  trackPiece(pieces, spire, 'chimney', 0.35);
   scene.add(group);
 
   const record = { x, z, r: 4.0, type: 'temple', hp: 1, broken: false, py: y, pieces, hasActiveAnim: false };
