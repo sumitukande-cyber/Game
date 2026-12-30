@@ -199,7 +199,7 @@ export const MATERIALS = {
 };
 
 export const LARGE_ROCK_MIN_RADIUS = 0.72;
-export const HARD_DAMAGE_TYPES = new Set([
+const HARD_DAMAGE_TYPES = new Set([
   'cliff',
   'temple',
   'terrace',

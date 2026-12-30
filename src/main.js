@@ -28,7 +28,7 @@ import {
   createContactAOTexture,
 } from './textures.js';
 import { createRealisticJeep } from './jeepModel.js';
-import { loadExtraVehicles, VEHICLE_CATALOG } from './vehicleLibrary.js';
+import { loadExtraVehicles } from './vehicleLibrary.js';
 import { createVehicleState, stepVehiclePhysics, rightVehicleInPlace, WHEEL_OFFSETS, buildObstacleGrid, COM_LOCAL_Y } from './vehiclePhysics.js';
 import { createCockpitInterior } from './cockpitInterior.js';
 import {
@@ -545,11 +545,7 @@ curves.forEach((c,n)=>{
   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));ensureUV2(g);g.setIndex(ix);g.computeVertexNormals();
   const m=new T.Mesh(g,roadMat);m.receiveShadow=true;m.frustumCulled=false;m.renderOrder=1;scene.add(m);
 });
-// Non-blocking roadside timber trail markers along outer shoulders of main loop & valley spur
-const postGeo=new T.CylinderGeometry(0.055,0.075,0.92,6).translate(0,0.46,0);
 const postMat=woodMat(0x6b4b32);
-const reflMat=new T.MeshStandardMaterial({color:0xf2f0ea,emissive:0xf2a830,emissiveIntensity:0.25,roughness:0.3});
-const reflGeo=new T.BoxGeometry(0.08,0.14,0.08);
 const solid=[],bendCells=new Map(),activeBent=[],prayerFlags=[],dm=new T.Object3D(),aoM=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
 const damagedObjects=[];
 const activeCollapses=[];
@@ -900,7 +896,6 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
    i++;
  }
  const rawChunks=groupItemsIntoChunks(items,gridSize);
- const useNear3D=true;
  const layerList=[[treeAsset.barkGeo,treeAsset.barkMat,null]];
  if(treeAsset.leafGeo&&treeAsset.leafMat)layerList.push([treeAsset.leafGeo,treeAsset.leafMat,treeAsset.depthMat]);
  rawChunks.forEach(rc=>{
@@ -947,7 +942,7 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
    const cy=(rc.minY+rc.maxY)*0.5+8.0;
    const rad=Math.hypot(gridSize*0.74,(rc.maxY-rc.minY)*0.5)+18.0;
    const sphere=new T.Sphere(new T.Vector3(rc.cx,cy,rc.cz),rad);
-    streamChunks.push({cx:rc.cx,cz:rc.cz,sphere,nearMeshes:aoMesh?[...ms,aoMesh]:ms,shadowMeshes:!isLowEnd&&!isMobile&&useNear3D?[ms[0]]:[],midMesh,lod:LOD_MID,alwaysMid:false});
+    streamChunks.push({cx:rc.cx,cz:rc.cz,sphere,nearMeshes:aoMesh?[...ms,aoMesh]:ms,shadowMeshes:!isLowEnd&&!isMobile?[ms[0]]:[],midMesh,lod:LOD_MID,alwaysMid:false});
   });
 }
 
@@ -1089,7 +1084,7 @@ curves.forEach(c=>{
 const valleyGrassField=createMotoGrassField(scene,{
   grassModels:G_GLB,
   bounds:[-344,344,-338,338],
-  gridStep:2.65,
+  gridStep:1.18,
   chunkSize:36,
   waterLevel:WATER,
   minAboveWater:0.08,
@@ -1099,10 +1094,10 @@ const valleyGrassField=createMotoGrassField(scene,{
   hAt,
   roadDistAt:(x,z)=>near(x,z)[0],
   skipPoint:(x,z)=>Math.hypot(x,z-124)<7.5,
-  nearDist:isLowEnd?34:(isMobile?44:54),
-  midDist:isLowEnd?82:(isMobile?102:126),
+  nearDist:isLowEnd?36:(isMobile?48:60),
+  midDist:isLowEnd?88:(isMobile?112:142),
   seed:1849,
-  densityScale:isSoftwareGl?0.65:(isLowRam?0.78:1.0),
+  densityScale:isSoftwareGl?0.72:(isLowRam?0.85:1.0),
 });
 scatterLodChunks(stonePts,roadsideStoneGeo,rockMat(0x6d6a64),0.5,1.4,isLowEnd?56:(isMobile?72:102),0.16,-0.02,88,839);
 scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?62:(isMobile?75:110),0.0,0.01,96,853);
@@ -1278,10 +1273,10 @@ const drops=new T.Points(fall,new T.PointsMaterial({color:0xeefaff,size:.95,tran
 
 // Distant Himalayan peaks are now baked into the 5:30 PM HDRI skybox (zero triangle cost & zero fog clipping!)
 
-const places=[['Village',0,128],['River Ford',6,30],['Blue Lake',88,-112],['East Hamlet',232,72],['Deep Jungle',-144,242],['Rock Garden',194,-124],['Snow Temple',132,-248],['Waterfall Cliff',-238,56]].map(([n,x,z])=>{
+[['Village',0,128],['River Ford',6,30],['Blue Lake',88,-112],['East Hamlet',232,72],['Deep Jungle',-144,242],['Rock Garden',194,-124],['Snow Temple',132,-248],['Waterfall Cliff',-238,56]].forEach(([n,x,z])=>{
  const fr=closestRoadFrame(x,z),sx=fr.px+fr.nx*6.5,sz=fr.pz+fr.nz*6.5,y=hAt(sx,sz),g=new T.Group();
  box(g,.25,6.8,.25,woodMat(0x5b3d2a),0,3.4,0);const f=sign(n,'#a82d1c','#ffe9b0',5,1.2);f.position.set(0,6.6,0.135);const fb=new T.Mesh(f.geometry,f.material);fb.rotation.y=Math.PI;fb.position.set(0,6.6,-0.135);g.add(f,fb);
- g.position.set(sx,y,sz);g.rotation.y=fr.yaw;scene.add(g);return{n,x,z,found:false}});
+ g.position.set(sx,y,sz);g.rotation.y=fr.yaw;scene.add(g)});
 
 // Per-level Valley dynamic course pool (sharp-turn chevron arrows + escalating stage chicane props)
 const vChevCanvas=document.createElement('canvas');vChevCanvas.width=128;vChevCanvas.height=128;
@@ -1470,7 +1465,6 @@ function persistOdometer(force=false){
 }
 // Reusable pre-allocated vectors/quaternions for zero-GC 360° flip & cockpit camera
 const _intEyeWorld=new THREE.Vector3();
-const _intLookLocal=new THREE.Vector3();
 const _intBodyQuat=new THREE.Quaternion();
 const _intLeanQuat=new THREE.Quaternion();
 const _intLeanEuler=new THREE.Euler(0,0,0,'YXZ');
@@ -2221,7 +2215,6 @@ function reset(){
   if(hitVigEl)hitVigEl.style.opacity='0';
   clearDetachedParts();
   updateDamageHud(0);
-  places.forEach(p=>p.found=false);
   // Restore every multi-part destructible cottage & temple
   for(const st of destructibleStructures)st.reset();
   // Restore every animated/damaged single obstacle & flying debris chunk back to pristine state
@@ -2377,7 +2370,7 @@ if(selfRightBtn)selfRightBtn.onclick=e=>{e.stopPropagation();audio.unlock();audi
 if(lvBtn)lvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
 if(lobbyHudBtn)lobbyHudBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLobby()};
 if(toLobbyBtn)toLobbyBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLobby()};
-const androidNative=initAndroidNative({
+initAndroidNative({
   onPause:()=>{audio.setPaused(true)},
   onResume:()=>{last=performance.now();audio.setPaused(false)},
   getNavState:()=>({

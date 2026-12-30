@@ -344,13 +344,131 @@ export function buildGrassChunkBuffers(
   };
 }
 
+const CLUSTER_CLUMP_OFFSETS = [
+  [0.0, 0.0, 0.0, 1.0, 1.0],
+  [0.36, 0.22, 1.57, 0.94, 0.92],
+  [-0.34, 0.26, 3.21, 0.98, 1.04],
+  [0.06, -0.38, 4.79, 0.90, 0.88],
+];
+
+/**
+ * Builds a compact 4-clump 3D grass cluster geometry from a single high-poly grass GLB.
+ * Preserves authentic GLB blade shapes & vertex colors while multiplying visible land coverage 4x
+ * per instance at lower total triangle cost per clump.
+ */
+export function build20xGrassClusterGeometry(
+  srcGeo,
+  { targetBladesPerClump = 6, clumpsPerCluster = 4, rootSink = 0.025 } = {}
+) {
+  const posAttr = srcGeo && srcGeo.attributes && srcGeo.attributes.position;
+  const nrmAttr = srcGeo && srcGeo.attributes && srcGeo.attributes.normal;
+  const colAttr = srcGeo && srcGeo.attributes && srcGeo.attributes.color;
+  const idxAttr = srcGeo && srcGeo.index;
+
+  const vertsPerBlade = 12;
+  const indicesPerBlade = 30;
+  const totalBlades = posAttr && idxAttr && posAttr.count % vertsPerBlade === 0 && idxAttr.count % indicesPerBlade === 0
+    ? Math.floor(idxAttr.count / indicesPerBlade)
+    : 0;
+
+  if (totalBlades < 1 || !posAttr || !idxAttr) {
+    const fallback = srcGeo.clone();
+    fallback.userData = { ...(fallback.userData || {}), clumpCount: 1 };
+    return fallback;
+  }
+
+  const pickCount = Math.max(2, Math.min(totalBlades, targetBladesPerClump));
+  const clumpCount = Math.max(1, Math.min(CLUSTER_CLUMP_OFFSETS.length, clumpsPerCluster));
+  const step = totalBlades / pickCount;
+  const chosenBlades = [];
+  for (let i = 0; i < pickCount; i++) {
+    chosenBlades.push(Math.min(totalBlades - 1, Math.floor((i + 0.35) * step)));
+  }
+
+  const outVerts = clumpCount * pickCount * vertsPerBlade;
+  const outIdxCount = clumpCount * pickCount * indicesPerBlade;
+  const positions = new Float32Array(outVerts * 3);
+  const normals = new Float32Array(outVerts * 3);
+  const colors = colAttr ? new Float32Array(outVerts * 3) : null;
+  const indices = outVerts > 65535 ? new Uint32Array(outIdxCount) : new Uint16Array(outIdxCount);
+
+  const idxSrc = idxAttr.array;
+  const posSrc = posAttr.array;
+  const nrmSrc = nrmAttr ? nrmAttr.array : null;
+  const colSrc = colAttr ? colAttr.array : null;
+
+  let vOut = 0;
+  let iOut = 0;
+
+  for (let ci = 0; ci < clumpCount; ci++) {
+    const [ox, oz, yaw, scW, scH] = CLUSTER_CLUMP_OFFSETS[ci];
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+
+    for (let bi = 0; bi < pickCount; bi++) {
+      const srcBlade = chosenBlades[bi];
+      const srcVertBase = srcBlade * vertsPerBlade;
+      const srcIdxBase = srcBlade * indicesPerBlade;
+      const dstVertBase = vOut;
+
+      for (let vi = 0; vi < vertsPerBlade; vi++) {
+        const sIdx = (srcVertBase + vi) * 3;
+        const px = posSrc[sIdx] * scW;
+        const py = posSrc[sIdx + 1] * scH - rootSink;
+        const pz = posSrc[sIdx + 2] * scW;
+
+        const dIdx = vOut * 3;
+        positions[dIdx] = ox + px * cy + pz * sy;
+        positions[dIdx + 1] = py;
+        positions[dIdx + 2] = oz - px * sy + pz * cy;
+
+        if (nrmSrc) {
+          const nx = nrmSrc[sIdx];
+          const ny = nrmSrc[sIdx + 1];
+          const nz = nrmSrc[sIdx + 2];
+          normals[dIdx] = nx * cy + nz * sy;
+          normals[dIdx + 1] = ny;
+          normals[dIdx + 2] = -nx * sy + nz * cy;
+        } else {
+          normals[dIdx] = 0;
+          normals[dIdx + 1] = 1;
+          normals[dIdx + 2] = 0;
+        }
+
+        if (colors && colSrc) {
+          const tone = 0.94 + ((ci + bi) % 3) * 0.05;
+          colors[dIdx] = Math.min(1, colSrc[sIdx] * tone);
+          colors[dIdx + 1] = Math.min(1, colSrc[sIdx + 1] * tone);
+          colors[dIdx + 2] = Math.min(1, colSrc[sIdx + 2] * tone);
+        }
+
+        vOut++;
+      }
+
+      for (let ii = 0; ii < indicesPerBlade; ii++) {
+        indices[iOut++] = dstVertBase + (idxSrc[srcIdxBase + ii] - srcVertBase);
+      }
+    }
+  }
+
+  const outGeo = new THREE.BufferGeometry();
+  outGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  outGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  if (colors) outGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  outGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+  outGeo.computeBoundingBox();
+  outGeo.computeBoundingSphere();
+  outGeo.userData = { clumpCount };
+  return outGeo;
+}
+
 /**
  * Generate chunked 20x grass placement descriptors across an entire rally map.
  * Fills every non-road, above-water terrain zone plus thick roadside verges.
  */
 export function generate20xGrassFieldSpec({
   bounds,
-  gridStep = 1.24,
+  gridStep = 1.18,
   chunkSize = 36,
   waterLevel = -1.3,
   minAboveWater = 0.08,
@@ -437,7 +555,7 @@ export function generate20xGrassFieldSpec({
       const nx = -(b.z - a.z) / len;
       const nz = (b.x - a.x) / len;
       for (const side of [-1, 1]) {
-        const subCount = densityScale >= 0.8 ? 2 : 1;
+        const subCount = densityScale >= 0.8 ? 3 : 2;
         for (let s = 0; s < subCount; s++) {
           const lat = roadHalfW + 0.30 + rng() * 2.8;
           const x = p.x + nx * side * lat + (rng() - 0.5) * 1.1;
@@ -461,16 +579,6 @@ export function generate20xGrassFieldSpec({
   };
 }
 
-function makeThreeGeo(buf) {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(buf.positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(buf.normals, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(buf.uvs, 2));
-  geo.setAttribute('color', new THREE.Uint8BufferAttribute(buf.colorsU8, 3, true));
-  geo.setIndex(new THREE.BufferAttribute(buf.indices, 1));
-  return geo;
-}
-
 const SPECIES_ORDER = ['meadow', 'broadleaf', 'dry', 'short_turf', 'tall_seed'];
 // Scale multipliers tuned to each uploaded GLB's real bounding height (0.13m..0.81m)
 const SPECIES_SCALE = [
@@ -488,9 +596,9 @@ const SPECIES_SCALE = [
 export function createMotoGrassField(parentGroup, opts) {
   const {
     grassModels,
-    nearDist = 48,
-    midDist = 112,
-    gridStep = 2.6,
+    nearDist = 52,
+    midDist = 128,
+    gridStep = 1.18,
     chunkSize = 36,
     hAt,
     ...specOpts
@@ -547,16 +655,18 @@ export function createMotoGrassField(parentGroup, opts) {
       im.visible = false;
 
       const [swMult, shMult] = SPECIES_SCALE[spIdx];
+      const isCluster = (model.clumpCount || 1) > 1;
+      const clusterWAdjust = isCluster ? 0.86 : 1.0;
 
       for (let k = 0; k < list.length; k++) {
         const t = list[k];
-        const wScale = (0.95 + (t.w / 0.85) * 0.48) * swMult;
+        const wScale = (0.95 + (t.w / 0.85) * 0.48) * swMult * clusterWAdjust;
         const hScale = (0.90 + (t.h / 0.56) * 0.42) * shMult;
-        const footR = Math.max(0.24, model.width * 0.36 * wScale);
-        const anchor = computeTuftGroundAnchor(t.x, t.z, footR, hAt, 0.032);
+        const footR = Math.max(isCluster ? 0.34 : 0.24, model.width * (isCluster ? 0.42 : 0.36) * wScale);
+        const anchor = computeTuftGroundAnchor(t.x, t.z, footR, hAt, isCluster ? 0.065 : 0.032);
 
-        // Gently tilt to follow mountain slopes while remaining upright
-        targetN.set(anchor.nx * 0.65, anchor.ny * 0.65 + 0.35, anchor.nz * 0.65).normalize();
+        // Align tightly to mountain slopes so multi-clump patches hug ground with zero floating edges
+        targetN.set(anchor.nx * 0.78, anchor.ny * 0.78 + 0.22, anchor.nz * 0.78).normalize();
         alignQ.setFromUnitVectors(upVec, targetN);
         yawQ.setFromAxisAngle(upVec, t.yaw);
         dummy.quaternion.copy(alignQ).multiply(yawQ);
@@ -625,10 +735,12 @@ export function createMotoGrassField(parentGroup, opts) {
     }
   }
 
+  const clumpsPerInstance = modelList[0].clumpCount || 1;
   return {
     material: modelList[0].material,
     chunks,
-    totalTufts: spec.totalTufts,
+    totalAnchors: spec.totalTufts,
+    totalTufts: spec.totalTufts * clumpsPerInstance,
     update,
   };
 }

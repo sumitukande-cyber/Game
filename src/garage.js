@@ -3,11 +3,11 @@
  * Zero Three.js / DOM dependencies — fully unit-tested with node:test.
  */
 
-export const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v1';
+const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v1';
 export const BUGGY_UNLOCK_PRICE = 18500;
 export const MAX_UPGRADE_LEVEL = 5;
-export const REPLAY_PAYOUT_RATIO = 0.10;
-export const MISSED_MISSION_PAYOUT_RATIO = 0.10;
+const REPLAY_PAYOUT_RATIO = 0.10;
+const MISSED_MISSION_PAYOUT_RATIO = 0.10;
 export const MAX_UPGRADED_SPEED_KMH = 230;
 
 export const VEHICLE_BASE_SPECS = {
@@ -200,7 +200,7 @@ export function loadGarageState() {
   }
 }
 
-export function saveGarageState(state) {
+function saveGarageState(state) {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(GARAGE_STORAGE_KEY, JSON.stringify(state));

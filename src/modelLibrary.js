@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildMotoTreeGeometries } from './motoVegBuilder.js';
+import { build20xGrassClusterGeometry } from './motoGrassSystem.js';
 
 const TREE_SPECS = [
   { id: 'pine', file: './models/tree_pine.glb', swayAmt: 0.42, speed: 1.05, heightBias: 0.35, flutter: 0.06, trunkR: 0.56, emb: 0x0f2013, embI: 0.14 },
@@ -25,7 +26,7 @@ const TREE_SPECS = [
 ];
 
 // 5 uploaded static (still) vertex-colored 3D grass clump GLBs
-export const GRASS_SPECS = [
+const GRASS_SPECS = [
   { id: 'meadow', file: './models/grass_meadow.glb', emb: 0x152811, embI: 0.14 },
   { id: 'broadleaf', file: './models/grass_broadleaf.glb', emb: 0x132610, embI: 0.14 },
   { id: 'dry', file: './models/grass_dry.glb', emb: 0x241e0e, embI: 0.12 },
@@ -433,15 +434,22 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       });
       if (!mesh) throw new Error(`Missing grass mesh in ${spec.file}`);
 
-      // Keep the uploaded 3D still grass geometry directly (vertex-colored, grounded at y = 0, ZERO wind)
-      const geo = mesh.geometry.clone();
-      geo.computeBoundingBox();
-      const bb = geo.boundingBox;
+      // Build compact 4-clump still 3D grass cluster preserving authentic GLB blade shapes & vertex colors
+      const rawGeo = mesh.geometry;
+      rawGeo.computeBoundingBox();
+      const bb = rawGeo.boundingBox;
+      const baseGeo = rawGeo.clone();
       if (bb && Math.abs(bb.min.y) > 1e-4) {
-        geo.translate(0, -bb.min.y, 0);
-        geo.computeBoundingBox();
+        baseGeo.translate(0, -bb.min.y, 0);
       }
-      if (!geo.attributes.normal) geo.computeVertexNormals();
+      if (!baseGeo.attributes.normal) baseGeo.computeVertexNormals();
+      const geo = build20xGrassClusterGeometry(baseGeo, {
+        targetBladesPerClump: 6,
+        clumpsPerCluster: 4,
+        rootSink: 0.025,
+      });
+      baseGeo.dispose();
+      geo.computeBoundingBox();
       geo.computeBoundingSphere();
 
       const hasVertexColors = Boolean(geo.attributes.color);
@@ -464,8 +472,9 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
         material: mat,
         width: Math.max(size.x, size.z),
         height: size.y,
+        clumpCount: (geo.userData && geo.userData.clumpCount) || 1,
       };
-      tick(`Loading still ${spec.id} grass model…`);
+      tick(`Loading still 20x ${spec.id} grass cluster…`);
     }),
     (async () => {
       const gltf = await loadGlb(loader, MUDDY_ROAD_FILE);

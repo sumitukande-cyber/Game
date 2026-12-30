@@ -79,58 +79,6 @@ export function applyTerrainPbrEnhancement(material, waterLevel, { wetHeight = 1
 }
 
 /**
- * Adds ultra-fast zero-CPU GPU vertex wind sway to live 3D GLB trees, impostors & grass.
- * Uses a single shared uWindTime uniform so one update animates the entire forest smoothly
- * with locked ground roots (y <= heightBias moves 0.000) and zero leaf-to-branch tearing.
- */
-export function applyFoliageWindSway(
-  material,
-  sharedTimeUniform,
-  { swayAmt = 0.32, speed = 1.15, heightBias = 0.25, heightScale = 0.09, flutter = 0.0 } = {}
-) {
-  material.customProgramCacheKey = () =>
-    `kashmir-wind-${swayAmt.toFixed(3)}-${speed.toFixed(2)}-${heightBias.toFixed(3)}-${heightScale.toFixed(3)}-${flutter.toFixed(3)}`;
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uWindTime = sharedTimeUniform;
-    shader.uniforms.uSwayAmt = { value: swayAmt };
-    shader.uniforms.uWindSpeed = { value: speed };
-    shader.uniforms.uHeightBias = { value: heightBias };
-    shader.uniforms.uHeightScale = { value: heightScale };
-    shader.uniforms.uFlutter = { value: flutter };
-
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uWindTime;
-        uniform float uSwayAmt;
-        uniform float uWindSpeed;
-        uniform float uHeightBias;
-        uniform float uHeightScale;
-        uniform float uFlutter;`
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        float _wNorm = clamp((position.y - uHeightBias) * uHeightScale, 0.0, 1.0);
-        float _wBend = _wNorm * _wNorm;
-        #ifdef USE_INSTANCING
-          vec2 _wCell = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
-        #else
-          vec2 _wCell = vec2(modelMatrix[3][0], modelMatrix[3][2]);
-        #endif
-        float _wPhase = _wCell.x * 0.17 + _wCell.y * 0.13;
-        float _gust = sin(uWindTime * uWindSpeed + _wPhase) + sin(uWindTime * (uWindSpeed * 1.72) + _wPhase * 1.45) * 0.32;
-        float _cross = cos(uWindTime * (uWindSpeed * 0.84) + _wPhase * 1.18) * 0.52;
-        float _flutX = uFlutter * _wNorm * sin(uWindTime * (uWindSpeed * 2.8) + _wPhase * 1.9 + position.y * 0.35 + position.x * 0.22);
-        transformed.x += (_gust * uSwayAmt * _wBend) + _flutX;
-        transformed.z += (_cross * uSwayAmt * _wBend);`
-      );
-  };
-  return material;
-}
-
-/**
  * Photorealistic animated cascading waterfall GLSL curtain material with sunlit foam streaks,
  * roaring aerated base mist, soft lateral alpha feathering, and horizon fog matching.
  */

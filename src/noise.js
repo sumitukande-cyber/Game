@@ -18,7 +18,7 @@ export function smoothstep(t) {
 }
 
 /** Quintic fade curve (zero first & second derivatives at grid edges). */
-export function fade(t) {
+function fade(t) {
   return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
@@ -114,7 +114,7 @@ export function warpedFbm2D(
 }
 
 /** Strictly periodic 2D gradient noise over period [0, period) in [-1, 1]. */
-export function periodicGradientNoise2D(x, z, period, seed = 0) {
+function periodicGradientNoise2D(x, z, period, seed = 0) {
   const p = Math.max(1, Math.round(period));
   const ix = Math.floor(x);
   const iz = Math.floor(z);

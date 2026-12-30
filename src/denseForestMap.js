@@ -45,15 +45,15 @@ import {
 } from './levelCourse.js';
 import { buildObstacleGrid, WHEEL_OFFSETS } from './vehiclePhysics.js';
 
-export const FOREST_WATER = -1.25;
-export const FOREST_ROAD_HALF_W = 2.85;
-export const FOREST_FOG_COLOR = 0x9ed3f3;
+const FOREST_WATER = -1.25;
+const FOREST_ROAD_HALF_W = 2.85;
+const FOREST_FOG_COLOR = 0x9ed3f3;
 
 /** Winding shallow jungle river flowing directly beneath the Waterfall Arch (-10, -42) & East Rapids (96, 2). */
-export const forestRiverZ = (x) => -24 + 26 * Math.sin((x - 18) / 55);
+const forestRiverZ = (x) => -24 + 26 * Math.sin((x - 18) / 55);
 
 /** Deep mud bog pits positioned directly inside low road dips along the F0–F5 rally network. */
-export const FOREST_MUD_PITS = [
+const FOREST_MUD_PITS = [
   [16, 112, 12.0],    // F0 Central entry dip (Lv 11)
   [-116, 98, 13.0],   // F1 West Fern Hollow basin
   [132, 92, 12.0],    // F2 East Rapids approach hollow
@@ -64,14 +64,14 @@ export const FOREST_MUD_PITS = [
 ];
 
 /** Rocky jungle rapids zones for authentic wheel articulation & splashy boulder weaving. */
-export const FOREST_RAPIDS_ZONES = [
+const FOREST_RAPIDS_ZONES = [
   [96, 2, 34],
   [42, -18, 28],
   [-10, -42, 22],
   [202, 6, 28],
 ];
 
-export function isInMudPit(x, z) {
+function isInMudPit(x, z) {
   for (let i = 0; i < FOREST_MUD_PITS.length; i++) {
     const [cx, cz, r] = FOREST_MUD_PITS[i];
     const dx = x - cx;
@@ -81,7 +81,7 @@ export function isInMudPit(x, z) {
   return false;
 }
 
-export function mudPitFactor(x, z) {
+function mudPitFactor(x, z) {
   let best = 0;
   for (let i = 0; i < FOREST_MUD_PITS.length; i++) {
     const [cx, cz, r] = FOREST_MUD_PITS[i];
@@ -94,7 +94,7 @@ export function mudPitFactor(x, z) {
   return best;
 }
 
-export function forestRockyAt(x, z) {
+function forestRockyAt(x, z) {
   let best = 0;
   for (let i = 0; i < FOREST_RAPIDS_ZONES.length; i++) {
     const [cx, cz, r] = FOREST_RAPIDS_ZONES[i];
@@ -155,7 +155,7 @@ function mergeSimple(geos) {
 }
 
 /** Procedural equirectangular permanent bright cerulean daylight sky dome with fluffy white cumulus clouds. */
-export function createForestCanopySkyTexture(sunDir, maxAniso = 4) {
+function createForestCanopySkyTexture(sunDir, maxAniso = 4) {
   const w = 1024, h = 512;
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -819,7 +819,6 @@ export function createDenseForestMap(scene, opts) {
   }
 
   function addSpeciesChunks(items, treeAsset, aoMult = 4.2) {
-    const useNear3D = true;
     const rawChunks = groupItemsIntoChunks(items, 48);
     rawChunks.forEach((rc) => {
       const cnt = rc.items.length;
@@ -897,7 +896,7 @@ export function createDenseForestMap(scene, opts) {
         cz: rc.cz,
         sphere: new THREE.Sphere(new THREE.Vector3(rc.cx, cy, rc.cz), rad),
         nearMeshes: aoMsh ? [...ms, aoMsh] : ms,
-        shadowMeshes: !isLowEnd && !isMobile && useNear3D ? [trunkM] : [],
+        shadowMeshes: !isLowEnd && !isMobile ? [trunkM] : [],
         midMesh: midM,
         lod: LOD_MID,
         alwaysMid: false,
@@ -966,11 +965,11 @@ export function createDenseForestMap(scene, opts) {
     });
   }
 
-  // ── 7. Uploaded 5-species STILL grass GLB models blanketing all off-road forest terrain ──
+  // ── 7. Uploaded 5-species 20x STILL grass clusters blanketing all off-road forest terrain ──
   const forestGrassField = createMotoGrassField(group, {
     grassModels: G_GLB,
     bounds: [-286, 286, -276, 276],
-    gridStep: 2.75,
+    gridStep: 1.22,
     chunkSize: 36,
     waterLevel: FOREST_WATER,
     minAboveWater: 0.08,
@@ -980,10 +979,10 @@ export function createDenseForestMap(scene, opts) {
     hAt,
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
     skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 6.8 || Math.hypot(px + 10, pz + 42) < 8.4,
-    nearDist: isLowEnd ? 32 : (isMobile ? 42 : 52),
-    midDist: isLowEnd ? 78 : (isMobile ? 96 : 120),
+    nearDist: isLowEnd ? 34 : (isMobile ? 45 : 56),
+    midDist: isLowEnd ? 84 : (isMobile ? 104 : 132),
     seed: 2801,
-    densityScale: isSoftwareGl ? 0.55 : (isLowRam ? 0.72 : 1.0),
+    densityScale: isSoftwareGl ? 0.65 : (isLowRam ? 0.82 : 1.0),
   });
 
   // ── 8. Overhead drooping jungle liana vines spanning narrow muddy trails (Image 2!) ──
@@ -1039,8 +1038,6 @@ export function createDenseForestMap(scene, opts) {
     roughness: 0.95,
     metalness: 0.0,
   });
-  const postGeo = new THREE.CylinderGeometry(0.11, 0.14, 1.35, 6);
-  postGeo.translate(0, 0.67, 0);
   const postMat = new THREE.MeshStandardMaterial({
     color: 0x7b5e3c,
     roughness: 0.92,
@@ -1050,7 +1047,6 @@ export function createDenseForestMap(scene, opts) {
   const isNearHub = (x, z, d) => junctionHubs.some(([hx, hz]) => Math.hypot(x - hx, z - hz) < d);
 
   const logPts = [];
-  const guidePostPts = [];
   curves.forEach((c) => {
     for (let i = 10; i < c.length - 10; i += 6) {
       const p = c[i], a = c[i - 3], b = c[i + 3];

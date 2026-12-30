@@ -51,7 +51,7 @@ const VEHICLE_COCKPIT_CAL = {
   },
 };
 
-export function getCockpitCalibration(vehicleId = 'jeep') {
+function getCockpitCalibration(vehicleId = 'jeep') {
   const c = VEHICLE_COCKPIT_CAL[vehicleId] || VEHICLE_COCKPIT_CAL.jeep;
   return {
     ...c,
@@ -272,7 +272,6 @@ export function createCockpitInterior() {
 
     pg.textAlign = 'center';
     pg.textBaseline = 'middle';
-    const majSteps = max > 50 ? 23 : 8;
     const totalTicks = max > 50 ? 46 : 40;
     pg.font = 'bold 24px system-ui, sans-serif';
     for (let i = 0; i <= totalTicks; i++) {

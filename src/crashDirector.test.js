@@ -2,8 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CRASH_MODES,
-  HEAVY_CUT_COOLDOWN,
-  HEAVY_CUT_DURATION,
   HEAVY_IMPACT_THRESHOLD,
   WRECK_IMPACT_DURATION,
   WRECK_REVEAL_TIME,

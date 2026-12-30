@@ -5,7 +5,7 @@
  * so mid- and low-end Android phones sustain 30–60 FPS with generous view distances and zero overheating.
  */
 
-export const GPU_TIERS = [
+const GPU_TIERS = [
   {
     name: 'eco',
     dprScale: 0.72,

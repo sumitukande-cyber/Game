@@ -24,7 +24,7 @@ export const HIT_ZONES = Object.freeze({
 
 export const CAR_OBB_HALF_W = 1.25;
 export const CAR_OBB_HALF_L = 1.94;
-export const CAR_OBB_HEIGHT = 2.48;
+const CAR_OBB_HEIGHT = 2.48;
 export const CRASH_PART_THRESHOLD = 3.6;
 
 /**
@@ -45,7 +45,7 @@ export const ZONE_PART_ORDER = Object.freeze({
 /**
  * Local-space outward mount normal (+right, +fwd, +up) & mass feel per detachable part key.
  */
-export const PART_LAUNCH_PROFILES = Object.freeze({
+const PART_LAUNCH_PROFILES = Object.freeze({
   frontBumper: { r: 0.0, f: 1.0, u: 0.45, spin: 7.5 },
   grille:      { r: 0.0, f: 1.0, u: 0.55, spin: 8.5 },
   hood:        { r: 0.0, f: 0.65, u: 1.15, spin: 6.2 },

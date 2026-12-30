@@ -12,7 +12,7 @@
  *   expanding concentric ripple rings
  */
 import * as THREE from 'three';
-import { WaterSim, Spray } from './waterSim.js';
+import { WaterSim } from './waterSim.js';
 
 const MAX_RIPPLES = 16;
 const DEFAULT_WHEEL_OFFSETS = [
@@ -22,21 +22,6 @@ const DEFAULT_WHEEL_OFFSETS = [
   { right: 0.98, fwd: -1.16 },
 ];
 
-function createSprayDropTexture() {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(16, 16, 2, 16, 16, 15);
-  grad.addColorStop(0, 'rgba(255,255,255,1.0)');
-  grad.addColorStop(0.45, 'rgba(235,248,255,0.85)');
-  grad.addColorStop(1, 'rgba(220,242,255,0.0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 32, 32);
-  const tex = new THREE.CanvasTexture(c);
-  tex.needsUpdate = true;
-  return tex;
-}
 
 export function createReactiveWater(
   scene,
@@ -125,7 +110,6 @@ export function createReactiveWater(
   const _target = new THREE.Vector3();
 
   const waterSim = new WaterSim({ nx: 160, nz: 96, cell: 0.125, originX: -10, originZ: -6 });
-  const spray = new Spray(1500);
   const simBytes = new Uint8Array(waterSim.nx * waterSim.nz * 4);
   waterSim.packToRGBA(simBytes);
   const simTex = new THREE.DataTexture(simBytes, waterSim.nx, waterSim.nz, THREE.RGBAFormat);
@@ -532,36 +516,10 @@ export function createReactiveWater(
   mesh.position.y = waterLevel;
   scene.add(mesh);
 
-  // Live Spray droplet Points renderer fed directly by Spray (max = 1500)
-  const sprayDrawBuf = new Float32Array(spray.max * 3);
-  const sprayGeo = new THREE.BufferGeometry();
-  const sprayPosAttr = new THREE.BufferAttribute(sprayDrawBuf, 3);
-  sprayPosAttr.setUsage(THREE.DynamicDrawUsage);
-  sprayGeo.setAttribute('position', sprayPosAttr);
-  sprayGeo.setDrawRange(0, 0);
-  const sprayMat = new THREE.PointsMaterial({
-    map: createSprayDropTexture(),
-    color: 0xf4fbff,
-    size: 0.28,
-    sizeAttenuation: true,
-    transparent: true,
-    opacity: 0.90,
-    depthWrite: false,
-  });
-  const sprayPoints = new THREE.Points(sprayGeo, sprayMat);
-  sprayPoints.frustumCulled = false;
-  sprayPoints.visible = false;
-  scene.add(sprayPoints);
-
   function addRipple(wx, wz, strength = 1.0) {
     ripples[rippleHead].set(wx, wz, uniforms.uTime.value, Math.min(1.7, Math.max(0.15, strength)));
     rippleHead = (rippleHead + 1) % MAX_RIPPLES;
   }
-
-  let lastEmitTime = -1;
-  let emitSide = 0;
-  let wasSimActive = false;
-  const sprayFrac = new Float32Array(4);
 
   function update(
     timeSec,
@@ -584,10 +542,6 @@ export function createReactiveWater(
     uniforms.uCarSteer.value += (steer - uniforms.uCarSteer.value) * 0.20;
     uniforms.uCarDepth.value += (Math.max(0, depth) - uniforms.uCarDepth.value) * 0.20;
     uniforms.uCarInWater.value += ((inWater ? 1 : 0) - uniforms.uCarInWater.value) * 0.22;
-    if (sprayPoints.visible) {
-      sprayGeo.setDrawRange(0, 0);
-      sprayPoints.visible = false;
-    }
   }
 
   function surfaceAtWorld(x, z) {
@@ -629,14 +583,10 @@ export function createReactiveWater(
 
   return {
     mesh,
-    sprayPoints,
-    waterSim,
-    spray,
     uniforms,
     addRipple,
     surfaceAtWorld,
     update,
     renderReflection,
-    reflectionTarget: reflRT,
   };
 }

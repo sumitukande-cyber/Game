@@ -16,7 +16,7 @@ export function isAndroidRuntime(win = typeof window !== 'undefined' ? window : 
   return /Android/i.test(ua);
 }
 
-export function isCapacitorNative(win = typeof window !== 'undefined' ? window : null) {
+function isCapacitorNative(win = typeof window !== 'undefined' ? window : null) {
   return Boolean(win && win.Capacitor && (win.Capacitor.isNativePlatform?.() || win.Capacitor.platform === 'android'));
 }
 

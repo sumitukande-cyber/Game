@@ -738,3 +738,19 @@ test('odometer and trip meters accumulate distance accurately while driving', ()
   assert.ok(Math.abs(s.tripM - traveled) < 0.8, `tripM (${s.tripM.toFixed(2)}) must match traveled (${traveled.toFixed(2)})`);
 });
 
+test('heavy road-planted setup stays grounded over high-speed undulations & stones without false launch', () => {
+  const hillH = (x, z) => Math.sin(z * 0.12) * 0.55 + Math.cos(z * 0.31) * 0.12;
+  const stones = Array.from({ length: 16 }, (_, i) => ({ x: i % 2 === 0 ? -0.98 : 0.98, z: -10 - i * 8, r: 0.45 }));
+  const q = flatQuery({ groundAt: hillH, onRoadAt: () => false, rockyAt: () => 0.4, smallStones: stones });
+  const s = createVehicleState(0, 0, hillH(0, 0), 0);
+  s.vz = -30;
+  s.v = 30;
+  let airFrames = 0;
+  for (let i = 0; i < 240; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 60);
+    if (s.airborne) airFrames++;
+  }
+  assert.equal(airFrames, 0, `expected heavy downforce & suspension to stay planted over undulations at 30 m/s, got ${airFrames} airborne frames`);
+  assert.equal(s.bestAirTime, 0, 'expected zero sustained airtime on undulating off-road terrain');
+});
+

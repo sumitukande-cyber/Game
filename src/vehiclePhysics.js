@@ -37,7 +37,7 @@ export const WHEEL_OFFSETS = {
   RR: { right: 0.98, fwd: -1.16 },
 };
 
-export const DEFAULT_WHEEL_MOUNTS = {
+const DEFAULT_WHEEL_MOUNTS = {
   FL: { x: -0.98, y: 0.52, z: -1.18, front: true },
   FR: { x: 0.98, y: 0.52, z: -1.18, front: true },
   RL: { x: -0.98, y: 0.52, z: 1.16, front: false },
@@ -46,19 +46,19 @@ export const DEFAULT_WHEEL_MOUNTS = {
 
 const WHEEL_KEYS = ['FL', 'FR', 'RL', 'RR'];
 
-// Exact Reference Code 1 constants (mapped from +X forward to Kashmir Rally -Z forward)
-export const VEHICLE_MASS = 1200; // kg
-const INERTIA_X = 1400;           // pitch around X
-const INERTIA_Y = 1180;           // yaw around Y (agile rally rotation)
-const INERTIA_Z = 600;            // roll around Z
-const PHYS_G = 9.81;              // m/s^2
-const SPRING_COMP_OFFSET = 0.9;   // m (Reference Code 1: comp = 0.9 - (a.y - H)/max(up.y, 0.3))
-const SPRING_K = 22000;           // N/m (softer = full suspension dive/travel)
-const BUMP_COMP_LIMIT = 0.3;      // m
-const BUMP_K = 60000;             // N/m
-const DAMPER_BUMP = 2600;         // Ns/m, wheel moving up
-const DAMPER_REBOUND = 5200;      // Ns/m, wheel extending (stops the car being thrown up)
-const ANTI_ROLL_K = 3600;         // N/m, lateral sway bar resistance (balanced lean + stability)
+// Heavy, planted 4x4 rigid-body constants (mapped from +X forward to Kashmir Rally -Z forward)
+const VEHICLE_MASS = 2600;        // kg (heavy expedition 4x4 planted firmly to terrain)
+const INERTIA_X = 3200;           // pitch around X (weighted stability over bumps)
+const INERTIA_Y = 2580;           // yaw around Y (crisp rally rotation)
+const INERTIA_Z = 1320;           // roll around Z (resists light tipping while showing natural lean)
+const PHYS_G = 12.2;              // m/s^2 (firm downward road-hugging weight)
+const SPRING_COMP_OFFSET = 0.9;   // m
+const SPRING_K = 64000;           // N/m (weighted coil-over spring, REST_COMP ≈ 0.124m)
+const BUMP_COMP_LIMIT = 0.28;     // m
+const BUMP_K = 105000;            // N/m
+const DAMPER_BUMP = 8200;         // Ns/m, wheel compressing (high-speed blow-off prevents launch spikes)
+const DAMPER_REBOUND = 12600;     // Ns/m, critically damped rebound tracks dips fast & stops upward launch
+const ANTI_ROLL_K = 7800;         // N/m, lateral sway bar resistance
 const COM_SHIFT_Z = 0.09;         // m, forward weight bias (~53.5% front) for crisp squat, dive & turn-in
 const TIRE_CONTACT_H = 0.46;      // m, longitudinal pitch lever height below COM (authentic squat/dive)
 const TIRE_ROLL_H = 0.32;         // m, lateral roll-center lever height (prevents flat-ground rollovers)
@@ -68,29 +68,31 @@ const LONG_GRIP_USE = 0.28;       // preserve strong cornering grip while accele
 const MAX_STEER_RAD = 0.62;       // rad (~35.5 deg full rally steering lock)
 const STEER_SPEED_ATTEN = 0.020;  // light speed curve retains tight turning authority at mid/high speed
 const STEER_SLEW_RATE = 9.5;      // rad/s responsive steering rack
-const LAT_GRIP_MULT = 1.84;       // high-bite rally tire lateral capacity (~20m U-turn width)
+const LAT_GRIP_MULT = 1.68;       // planted rally tire lateral bite (~20m U-turn width with heavier chassis)
 const WHEEL_DROP_MAX = 0.45;      // m (full droop in air)
 const WHEEL_COMP_MAX = 0.4;       // m (max visual travel)
-const AIR_DRAG_QUAD = 0.6;        // F += vel * (-0.6 * |vel|)
-const BODY_HIT_K = 60000;         // N/m
-const BODY_HIT_C = 5000;          // Ns/m
-const BODY_HIT_FRIC = 600;        // Ns/m
-const SUBSTEPS = 8;               // exact Reference Code 1 fixed substeps
+const AIR_DRAG_QUAD = 1.35;       // F += vel * (-1.35 * |vel|), scaled with heavy mass
+const DOWNFORCE_COEFF = 0.0052;   // m/s^2 per (m/s)^2 aerodynamic + ground-effect downforce
+const DOWNFORCE_MAX_G = 7.2;      // max downward downforce acceleration (m/s^2)
+const BODY_HIT_K = 130000;        // N/m
+const BODY_HIT_C = 11500;         // Ns/m
+const BODY_HIT_FRIC = 1300;       // Ns/m
+const SUBSTEPS = 8;               // exact fixed substeps
 
 // Exact rest equilibrium so tire bottoms sit squarely at ground y = 0 at spawn/rest
-export const REST_COMP = (VEHICLE_MASS * PHYS_G) / (4 * SPRING_K); // 0.09196875 m
-export const COM_LOCAL_Y = SPRING_COMP_OFFSET - REST_COMP;         // 0.80803125 m
-export const REST_DROP = WHEEL_DROP_MAX - REST_COMP;               // 0.35803125 m
+const REST_COMP = (VEHICLE_MASS * PHYS_G) / (4 * SPRING_K); // ~0.1239 m (< 0.14 m droop test bound)
+export const COM_LOCAL_Y = SPRING_COMP_OFFSET - REST_COMP;
+const REST_DROP = WHEEL_DROP_MAX - REST_COMP;
 
-export const WHEEL_RADIUS = 0.45;
-export const MAX_SPEED_KMH = 119;
-export const MAX_SPEED_MS = MAX_SPEED_KMH / 3.6; // 33.0556 m/s exact
+const WHEEL_RADIUS = 0.45;
+const MAX_SPEED_KMH = 119;
+const MAX_SPEED_MS = MAX_SPEED_KMH / 3.6; // 33.0556 m/s exact
 
 // 5-speed automatic gearbox speed bands (m/s) spanning cleanly up to 119 km/h (33.06 m/s)
-export const GEAR_THRESHOLDS = [0, 7.2, 13.4, 19.4, 25.0, MAX_SPEED_MS];
+const GEAR_THRESHOLDS = [0, 7.2, 13.4, 19.4, 25.0, MAX_SPEED_MS];
 
 // Physical surface library (grip mu, rolling resistance, rough scale, dust color)
-export const SURFACE_PROPS = {
+const SURFACE_PROPS = {
   road:   { mu: 1.00, peakSlip: 0.24, slide: 0.88, roll: 0.015, latGrip: 5.8,  topMult: 1.00, rough: 0.58, wheelSpinBase: 0.0, dustColor: [0.76, 0.67, 0.52] },
   gravel: { mu: 0.86, peakSlip: 0.27, slide: 0.90, roll: 0.028, latGrip: 3.45, topMult: 0.86, rough: 0.90, wheelSpinBase: 0.14, dustColor: [0.68, 0.63, 0.56] },
   grass:  { mu: 0.80, peakSlip: 0.25, slide: 0.85, roll: 0.042, latGrip: 3.6,  topMult: 0.78, rough: 0.86, wheelSpinBase: 0.08, dustColor: [0.54, 0.52, 0.36] },
@@ -387,7 +389,7 @@ export function rightVehicleInPlace(s, groundY) {
 /**
  * Resolves the active physical driving surface string using query hooks.
  */
-export function resolveSurface(query, x, z, y) {
+function resolveSurface(query, x, z, y) {
   if (query.surfaceAt) {
     const s = query.surfaceAt(x, z, y);
     if (s && SURFACE_PROPS[s]) return s;
@@ -400,7 +402,7 @@ export function resolveSurface(query, x, z, y) {
   return 'grass';
 }
 
-export const DEEP_WATER_THRESHOLD = 0.36;
+const DEEP_WATER_THRESHOLD = 0.36;
 
 export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
   const depth = Math.max(0, waterDepth);
@@ -454,13 +456,7 @@ export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
   };
 }
 
-export function computeEngineTorqueCurve(rpm) {
-  const r = clamp(rpm, 0.1, 1.08);
-  const peakOffset = (r - 0.58) / 0.52;
-  return clamp(1.10 - peakOffset * peakOffset * 0.42, 0.58, 1.12);
-}
-
-export function computeTireLateralFactor(slipAngleAbs, peak = 0.18, slide = 0.68) {
+function computeTireLateralFactor(slipAngleAbs, peak = 0.18, slide = 0.68) {
   if (slipAngleAbs <= peak) {
     const t = slipAngleAbs / peak;
     return Math.sin(t * Math.PI * 0.5);
@@ -618,7 +614,7 @@ function sampleWheelBumpHeight(smallStones, wx, wz, dampMult) {
     const dSq = dx * dx + dz * dz;
     if (dSq < sr * sr) {
       const frac = 1.0 - Math.sqrt(dSq) / sr;
-      const lift = Math.min(0.18, sr * 0.38 * frac) * dampMult;
+      const lift = Math.min(0.085, sr * 0.22 * frac) * dampMult;
       if (lift > liftMax) liftMax = lift;
     }
   }
@@ -1057,7 +1053,7 @@ function resolveObstacles(s, query, dt) {
           s.angVel.z = clamp(s.angVel.z + (cross !== 0 ? Math.sign(cross) : (rSeed > 0.5 ? 1 : -1)) * spinKick * 0.95, -7.5, 7.5);
           s.angVel.y = clamp(s.angVel.y + cross * spinKick * 0.8, -5.8, 5.8);
         } else {
-          applyWorldTorqueImpulseAt(s, nmx * impact * 420, 0, nmz * impact * 420, rContactX, 0.15, rContactZ);
+          applyWorldTorqueImpulseAt(s, nmx * impact * 950, 0, nmz * impact * 950, rContactX, 0.15, rContactZ);
         }
       } else {
         nx += nmx * (solidPen + (canDamage ? 0.04 : 0.0));
@@ -1067,7 +1063,7 @@ function resolveObstacles(s, query, dt) {
         s.vel.x = vtX * res.tangentKeep + nmx * bounceN;
         s.vel.z = vtZ * res.tangentKeep + nmz * bounceN;
         if (impact > 2.2) {
-          const jMag = impact * (canDamage ? 520 : 280);
+          const jMag = impact * (canDamage ? 1150 : 620);
           applyWorldTorqueImpulseAt(s, nmx * jMag * 0.35, 0, nmz * jMag * 0.35, rContactX, 0.12, rContactZ);
         }
       }
@@ -1178,7 +1174,6 @@ function stepSub(s, input, query, dt) {
 
   const fwdHorizLen = Math.hypot(_fwd.x, _fwd.z) || 1;
   const fwdSpeed = s.vel.x * (_fwd.x / fwdHorizLen) + s.vel.z * (_fwd.z / fwdHorizLen);
-  const latSpeed = s.vel.x * _right.x + s.vel.z * _right.z;
 
   const centerWaterDepth = query.waterSurfaceAt
     ? clamp(query.waterSurfaceAt(s.pos.x, s.pos.z) - centerGround, 0, 1.5)
@@ -1188,8 +1183,10 @@ function stepSub(s, input, query, dt) {
         ? 0.55
         : 0;
 
-  // Reset forces & torques (gravity first)
-  vSet(_F, 0, -PHYS_G * VEHICLE_MASS, 0);
+  // Reset forces & torques (heavy gravity + speed-based aerodynamic downforce)
+  const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
+  const downforceN = VEHICLE_MASS * Math.min(DOWNFORCE_MAX_G, DOWNFORCE_COEFF * horizSpeed * horizSpeed);
+  vSet(_F, 0, -PHYS_G * VEHICLE_MASS - downforceN, 0);
   vSet(_T, 0, 0, 0);
 
   const mounts = query.wheelMounts || s.mounts || DEFAULT_WHEEL_MOUNTS;
@@ -1230,16 +1227,15 @@ function stepSub(s, input, query, dt) {
   const mudMult = surfaceName === 'mud' ? stageMudDrag : 1.0;
   const speedHeadroom = vehMaxSpeedMs / MAX_SPEED_MS;
   const speedBrakeScale = 1.0 + Math.max(0, speedHeadroom - 1.0) * 0.38;
-  const rollDragWheel = 25 * (road ? 1.0 : 1.0 + surf.roll * 14 * mudMult) + waterInfo.rollResistAdd * 180;
+  const rollDragWheel = 54 * (road ? 1.0 : 1.0 + surf.roll * 14 * mudMult) + waterInfo.rollResistAdd * 390;
   const hydroDragWheel = waterInfo.hydroDragDecel * (VEHICLE_MASS * 0.25) * 0.55;
-  const longGripScale = clamp(surfMu, 0.45, 1.35);
 
   // Steep slope normal guard (> ~36 deg off-road cliff stalls realistically)
   const sinFwd = clamp(_fwd.y, -0.95, 0.95);
   s.slopeSin = sinFwd;
   const cliffDriveFactor = sinFwd > 0.58 ? clamp(1 - (sinFwd - 0.58) / 0.14, 0.04, 1.0) : 1.0;
   const lagMult = s.waterEntryLag > 0 ? 1.0 - clamp(s.waterEntryLag * 0.85, 0, 0.78) : 1.0;
-  const engineForceWheel = 2200 * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
+  const engineForceWheel = 4800 * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
 
   // === Reference Code 1 four-wheel spring-damper suspension loop ===
   const eps = 0.3;
@@ -1257,7 +1253,7 @@ function stepSub(s, input, query, dt) {
     const bumpLift = sampleWheelBumpHeight(smallStones, _a.x, _a.z, vehStoneDamp);
     if (bumpLift > 0) {
       wg += bumpLift;
-      s.stoneBumpImpact = Math.max(s.stoneBumpImpact || 0, bumpLift * 2.2);
+      s.stoneBumpImpact = Math.max(s.stoneBumpImpact || 0, bumpLift * 4.0);
     }
     s.wheelGround[key] = wg;
 
@@ -1296,13 +1292,16 @@ function stepSub(s, input, query, dt) {
       const vDotN = vDot(_v, _n);
       if (-vDotN > maxCompVel) maxCompVel = -vDotN;
 
-      // Exact spring + bump stop + damper + lateral anti-roll sway bar normal force
+      // Weighted spring + bump stop + blow-off damper + lateral anti-roll sway bar
       const oppKey = key[0] + (key[1] === 'L' ? 'R' : 'L');
       const curSelfComp = clamp((s.wheelY[key] || 0) + REST_COMP, 0, WHEEL_COMP_MAX);
       const curOppComp = clamp((s.wheelY[oppKey] || 0) + REST_COMP, 0, WHEEL_COMP_MAX);
       const antiRollF = (curSelfComp - curOppComp) * ANTI_ROLL_K;
       const bump = comp > BUMP_COMP_LIMIT ? (comp - BUMP_COMP_LIMIT) * BUMP_K : 0;
-      const N = Math.max(0, SPRING_K * comp + bump + antiRollF - (vDotN < 0 ? DAMPER_BUMP : DAMPER_REBOUND) * vDotN);
+      const dampForce = vDotN < 0
+        ? -DAMPER_BUMP * Math.max(vDotN, -2.5)
+        : -DAMPER_REBOUND * vDotN;
+      const N = Math.max(0, SPRING_K * comp + bump + antiRollF + dampForce);
       if (N > maxWheelN) maxWheelN = N;
 
       vSet(_force, _n.x * N, _n.y * N, _n.z * N);
@@ -1342,10 +1341,10 @@ function stepSub(s, input, query, dt) {
         longF += Math.min(engineForceWheel, rollDragWheel * vDotF + 0.15 * AIR_DRAG_QUAD * vDotF * vDotF);
       }
       if (brk) {
-        const bMag = vDotF > 1 ? 3500 * speedBrakeScale * (0.78 + 0.22 * s.brakePressure) : 1500 * Math.min(1.4, vehPowerMult);
+        const bMag = vDotF > 1 ? 7600 * speedBrakeScale * (0.78 + 0.22 * s.brakePressure) : 3250 * Math.min(1.4, vehPowerMult);
         longF -= bMag;
       }
-      const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 42 : 0;
+      const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 90 : 0;
       longF -= vDotF * rollDragWheel + Math.sign(vDotF) * (hydroDragWheel + steerScrubDrag);
       longF = clamp(longF, -lim, lim);
 
@@ -1433,10 +1432,10 @@ function stepSub(s, input, query, dt) {
   qInvert(_invQ, s.quat);
   applyQuat(_tLocal, _T.x, _T.y, _T.z, _invQ);
 
-  // Mid-air pitch & roll control torques (Reference Code 1 line 91, mapped to -Z forward)
+  // Mid-air pitch & roll control torques (scaled with heavy chassis inertia)
   if (!touching && !bodyTouching) {
-    _tLocal.x += (gas - brk) * 1500;          // Gas = nose up, Brake = nose down
-    _tLocal.z += -targetClamped * 900;        // Right = roll right, Left = roll left
+    _tLocal.x += (gas - brk) * 3500;          // Gas = nose up, Brake = nose down
+    _tLocal.z += -targetClamped * 2250;       // Right = roll right, Left = roll left
   }
 
   // Integrate angular velocity & damping (Reference Code 1 line 92)

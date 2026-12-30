@@ -24,8 +24,7 @@ export const CRASH_MODES = Object.freeze({
 });
 
 export const HEAVY_IMPACT_THRESHOLD = 5.4;
-export const HEAVY_CUT_DURATION = 5.2;
-export const HEAVY_CUT_COOLDOWN = 7.5;
+const HEAVY_CUT_DURATION = 5.2;
 export const WRECK_IMPACT_DURATION = 1.8;
 export const WRECK_REVEAL_TIME = 5.5;
 
@@ -45,7 +44,7 @@ function smoothstep01(t) {
 /**
  * Resolves side sign (+1 right, -1 left) from actual collision contact relative to vehicle heading.
  */
-export function resolveImpactSide(vehicleState, impactX, impactZ) {
+function resolveImpactSide(vehicleState, impactX, impactZ) {
   const a = vehicleState?.a || 0;
   const rx = Math.cos(a);
   const rz = Math.sin(a);
@@ -65,7 +64,7 @@ export function resolveImpactSide(vehicleState, impactX, impactZ) {
  * Computes ideal initial cinematic camera angle offset around the car to showcase the exact hit area
  * and parts tearing away from that direction.
  */
-export function resolveZoneCameraAngle(heading, side, zone = 'front') {
+function resolveZoneCameraAngle(heading, side, zone = 'front') {
   switch (zone) {
     case 'front':
       return heading + side * 0.56;
