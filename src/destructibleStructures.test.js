@@ -37,7 +37,7 @@ test('crates and barrels stay above sloped terrain, remain rigid on second hit, 
   assert.equal(crates.record.hasActiveAnim, false, 'crates should settle cleanly');
   assert.equal(barrels.record.hasActiveAnim, false, 'barrels should settle cleanly');
 
-  // Drive car directly into a settled crate piece -> must wake, shove outward above ground, and slow car!
+  // Drive car directly into a settled crate piece -> must wake and fly outward above ground WITHOUT slowing the car!
   const targetCrate = crates.record.pieces[0];
   const beforeX = targetCrate.curPos.x;
   const beforeZ = targetCrate.curPos.z;
@@ -53,8 +53,8 @@ test('crates and barrels stay above sloped terrain, remain rigid on second hit, 
   };
   crates.step(1 / 60, null, vs, 1 / 60, slopedGround);
   const movedDist = Math.hypot(targetCrate.curPos.x - beforeX, targetCrate.curPos.z - beforeZ);
-  assert.ok(movedDist > 0.2, `settled crate must remain rigid and shove outward on second hit, moved=${movedDist.toFixed(3)}`);
-  assert.ok(vs.v < 10, 'shoving rigid crate must impart tactile resistance to the vehicle');
+  assert.ok(movedDist > 0.2, `settled crate must wake and fling outward on touch, moved=${movedDist.toFixed(3)}`);
+  assert.equal(vs.v, 10, 'lightweight crate must never slow the vehicle down');
   assert.ok(
     targetCrate.curPos.y >= slopedGround(targetCrate.curPos.x, targetCrate.curPos.z) + targetCrate.floorY - 1e-5,
     'shoved crate must stay above terrain after second hit'

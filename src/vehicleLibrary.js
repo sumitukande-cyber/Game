@@ -18,7 +18,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 export const VEHICLE_CATALOG = [
   { id: 'jeep', label: 'Classic Jeep', driveLabel: '4×4', kmhLabel: '119', defaultColor: 0xe05a1b },
   { id: 'pickup', label: 'Expedition Pickup', driveLabel: '4×4', kmhLabel: '119', file: './models/expedition_pickup.glb', paintMatName: 'pickup_paint_green', defaultColor: 0x2f5a38 },
-  { id: 'buggy', label: 'Off-Road Buggy', driveLabel: 'AWD', kmhLabel: '119', file: './models/offroad_buggy.glb', paintMatName: 'buggy_paint_blue', defaultColor: 0x1e4ea8 },
+  { id: 'buggy', label: 'Off-Road Buggy', driveLabel: 'AWD', kmhLabel: '160', file: './models/offroad_buggy.glb', paintMatName: 'buggy_paint_blue', defaultColor: 0x1e4ea8 },
 ];
 
 function loadGlb(loader, url) {
@@ -143,6 +143,7 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
   root.add(wheelWrap);
 
   const wheels = {};
+  const wheelMounts = {};
   const tmpPos = new THREE.Vector3();
   for (const wn of wheelNodes) {
     tmpPos.copy(wn.position);
@@ -166,13 +167,21 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     wheelWrap.add(mount);
 
     wheels[key] = { mount, steerPivot, spinGroup, baseY: ry };
+    wheelMounts[key] = { x: rx, y: ry, z: rz, front: rz < 0 };
   }
 
   // Ensure all 4 wheel slots always exist even if a GLB omitted one
+  const fallbackMounts = {
+    FL: { x: -0.95, y: 0.5, z: -1.2, front: true },
+    FR: { x: 0.95, y: 0.5, z: -1.2, front: true },
+    RL: { x: -0.95, y: 0.5, z: 1.2, front: false },
+    RR: { x: 0.95, y: 0.5, z: 1.2, front: false },
+  };
   for (const k of ['FL', 'FR', 'RL', 'RR']) {
     if (!wheels[k]) {
       const dummyG = new THREE.Group();
       wheels[k] = { mount: dummyG, steerPivot: dummyG, spinGroup: dummyG, baseY: 0.5 };
+      wheelMounts[k] = { ...fallbackMounts[k] };
     }
   }
 
@@ -376,6 +385,7 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     spareGroup,
     antennaPivot,
     wheels,
+    wheelMounts,
     axles: null,
     parts,
     paintMat: primaryPaintMat,

@@ -254,87 +254,7 @@ export function createForestCanopySkyTexture(sunDir, maxAniso = 4) {
   return tex;
 }
 
-/** Rich glossy ochre-brown mud rut road texture matching the rainforest reference photos. */
-function createForestMudRoadTextures(maxAniso = 4) {
-  const size = 256;
-  const cMap = document.createElement('canvas'); cMap.width = size; cMap.height = size;
-  const cRough = document.createElement('canvas'); cRough.width = size; cRough.height = size;
-  const cNorm = document.createElement('canvas'); cNorm.width = size; cNorm.height = size;
-  const gM = cMap.getContext('2d');
-  const gR = cRough.getContext('2d');
-  const gN = cNorm.getContext('2d');
-  const imgM = gM.createImageData(size, size);
-  const imgR = gR.createImageData(size, size);
-  const imgN = gN.createImageData(size, size);
-  const hBuf = new Float32Array(size * size);
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const v = y / size;
-      // Organic faded alpha edge so trail melts seamlessly into dark fern humus
-      const edgeDist = Math.min(u, 1 - u);
-      const edgeNoise = fbm2D(u * 6.0, v * 10.0, { octaves: 2, seed: 811 }) * 0.08;
-      const alpha = nClamp(nSmooth((edgeDist + edgeNoise - 0.02) / 0.16), 0, 1);
-
-      // Deep glossy twin tire ruts around u=0.28 and u=0.72
-      const rutL = Math.exp(-((u - 0.28) ** 2) / 0.011);
-      const rutR = Math.exp(-((u - 0.72) ** 2) / 0.011);
-      const rut = Math.min(1, rutL + rutR);
-      const centerRidge = Math.exp(-((u - 0.50) ** 2) / 0.016);
-      const n1 = fbm2D(u * 8.0, v * 12.0, { octaves: 3, seed: 331 });
-      const n2 = fbm2D(u * 26.0, v * 26.0, { octaves: 2, seed: 577 });
-
-      // Wet mud ruts = darker glossy warm ochre-brown; mossy center ridge = olive-brown
-      const baseR = nLerp(86, 62, rut) + n1 * 18 + centerRidge * 14;
-      const baseG = nLerp(64, 44, rut) + n1 * 13 + centerRidge * 18;
-      const baseB = nLerp(42, 26, rut) + n1 * 8 + centerRidge * 6;
-      const mossShoulder = nSmooth((0.20 - edgeDist) / 0.14) * 0.55;
-      const r = nClamp(nLerp(baseR, 48, mossShoulder) + n2 * 10, 0, 255);
-      const g = nClamp(nLerp(baseG, 62, mossShoulder) + n2 * 8, 0, 255);
-      const b = nClamp(nLerp(baseB, 34, mossShoulder) + n2 * 5, 0, 255);
-
-      // Roughness: glistening wet puddles inside ruts (low roughness ~0.18), damp earth outside (~0.74)
-      const rough = nClamp((nLerp(0.76, 0.20, rut * (0.65 + n1 * 0.5)) - n2 * 0.06) * 255, 32, 240);
-      const idx = (y * size + x) * 4;
-      imgM.data[idx] = r; imgM.data[idx + 1] = g; imgM.data[idx + 2] = b; imgM.data[idx + 3] = Math.round(alpha * 255);
-      imgR.data[idx] = rough; imgR.data[idx + 1] = rough; imgR.data[idx + 2] = rough; imgR.data[idx + 3] = 255;
-
-      // Height for normal map (deep curved tire ruts + gravelly tread ripples)
-      hBuf[y * size + x] = -rut * 0.65 + centerRidge * 0.25 + n2 * 0.18 + Math.sin(v * Math.PI * 18) * rut * 0.06;
-    }
-  }
-  gM.putImageData(imgM, 0, 0);
-  gR.putImageData(imgR, 0, 0);
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const xm = (x - 1 + size) % size;
-      const xp = (x + 1) % size;
-      const ym = (y - 1 + size) % size;
-      const yp = (y + 1) % size;
-      const dx = (hBuf[y * size + xp] - hBuf[y * size + xm]) * 3.8;
-      const dy = (hBuf[yp * size + x] - hBuf[ym * size + x]) * 3.8;
-      const len = Math.hypot(dx, dy, 1);
-      const idx = (y * size + x) * 4;
-      imgN.data[idx] = Math.round((-dx / len * 0.5 + 0.5) * 255);
-      imgN.data[idx + 1] = Math.round((-dy / len * 0.5 + 0.5) * 255);
-      imgN.data[idx + 2] = Math.round((1 / len * 0.5 + 0.5) * 255);
-      imgN.data[idx + 3] = 255;
-    }
-  }
-  gN.putImageData(imgN, 0, 0);
-
-  const mk = (canvas) => {
-    const t = new THREE.CanvasTexture(canvas);
-    t.wrapS = THREE.ClampToEdgeWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = maxAniso;
-    t.needsUpdate = true;
-    return t;
-  };
-  return { map: mk(cMap), roughnessMap: mk(cRough), normalMap: mk(cNorm) };
-}
 
 /** Procedural redwood fibrous dark bark texture (rich warm cedar-mahogany crevices with green moss). */
 function createRedwoodBarkTexture(maxAniso = 4) {
@@ -438,7 +358,7 @@ export function createDenseForestMap(scene, opts) {
   scene.add(group);
 
   const skyMap = createForestCanopySkyTexture(sunDir, maxAniso);
-  const mudRoadTex = createForestMudRoadTextures(maxAniso);
+  const mudRoadModel = envModels.muddyRoad;
   const redwoodBarkTex = createRedwoodBarkTexture(maxAniso);
 
   // ── 1. Logical connected Dense Forest Rally Road Network (F0–F5) ──
@@ -480,7 +400,7 @@ export function createDenseForestMap(scene, opts) {
   const pts = [];
   const cells = {};
   const curves = routes.map((r) =>
-    new THREE.CatmullRomCurve3(r.map((p) => new THREE.Vector3(p[0], 0, p[1]))).getSpacedPoints(190)
+    new THREE.CatmullRomCurve3(r.map((p) => new THREE.Vector3(p[0], 0, p[1]))).getSpacedPoints(380)
   );
   curves.forEach((c) => {
     c.forEach((p) => {
@@ -632,23 +552,24 @@ export function createDenseForestMap(scene, opts) {
     water.uniforms.uHasReflection.value = 0.0;
   }
 
-  // ── 4. Glossy ochre-brown muddy rut trail strips ──
-  const ROAD_COLS = [[-1.0, 0.05], [-0.52, 0.02], [0.0, 0.14], [0.52, 0.02], [1.0, 0.05]];
+  // ── 4. Uploaded muddy_road_tile.glb PBR material + authentic rutted cross-section profile ──
+  const ROAD_COLS = (mudRoadModel && mudRoadModel.crossProfile) || [[-1.0, 0.04], [-0.52, 0.02], [0.0, 0.14], [0.52, 0.02], [1.0, 0.04]];
   const roadMat = new THREE.MeshStandardMaterial({
-    map: mudRoadTex.map,
-    normalMap: mudRoadTex.normalMap,
-    normalScale: new THREE.Vector2(1.35, 1.35),
-    roughnessMap: mudRoadTex.roughnessMap,
+    map: mudRoadModel ? mudRoadModel.map : null,
+    normalMap: mudRoadModel ? mudRoadModel.normalMap : null,
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    roughnessMap: mudRoadModel ? mudRoadModel.roughnessMap : null,
+    alphaMap: mudRoadModel ? mudRoadModel.alphaMap : null,
     roughness: 1.0,
-    metalness: 0.08,
-    envMapIntensity: 0.95,
+    metalness: 0.04,
+    envMapIntensity: 0.9,
     transparent: true,
     depthWrite: false,
     alphaTest: 0.03,
     side: THREE.DoubleSide,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   curves.forEach((c, n) => {
     const cols = ROAD_COLS.length;
@@ -666,7 +587,7 @@ export function createDenseForestMap(scene, opts) {
         const x = p.x + nx * lat * FOREST_ROAD_HALF_W;
         const z = p.z + nz * lat * FOREST_ROAD_HALF_W;
         v.push(x, hAt(x, z) + lift + n * 0.004, z);
-        uv.push(ci / (cols - 1), dist / 6.2);
+        uv.push(ci / (cols - 1), dist / 8.0);
       }
       if (i) {
         const row = i * cols;
@@ -685,6 +606,8 @@ export function createDenseForestMap(scene, opts) {
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, roadMat);
     m.receiveShadow = true;
+    m.frustumCulled = false;
+    m.renderOrder = 1;
     group.add(m);
   });
 
@@ -1043,11 +966,11 @@ export function createDenseForestMap(scene, opts) {
     });
   }
 
-  // ── 7. Motorola G57 Power 20x strictly grounded still grass blanketing ALL off-road forest terrain ──
+  // ── 7. Uploaded 5-species STILL grass GLB models blanketing all off-road forest terrain ──
   const forestGrassField = createMotoGrassField(group, {
-    atlasTex: envModels.grassAtlasTex,
+    grassModels: G_GLB,
     bounds: [-286, 286, -276, 276],
-    gridStep: 1.12,
+    gridStep: 2.75,
     chunkSize: 36,
     waterLevel: FOREST_WATER,
     minAboveWater: 0.08,
@@ -1057,10 +980,8 @@ export function createDenseForestMap(scene, opts) {
     hAt,
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
     skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 6.8 || Math.hypot(px + 10, pz + 42) < 8.4,
-    nearDist: isLowEnd ? 26 : (isMobile ? 38 : 46),
-    midDist: isLowEnd ? 105 : (isMobile ? 140 : 168),
-    emissive: 0x224219,
-    emissiveIntensity: 0.26,
+    nearDist: isLowEnd ? 32 : (isMobile ? 42 : 52),
+    midDist: isLowEnd ? 78 : (isMobile ? 96 : 120),
     seed: 2801,
     densityScale: isSoftwareGl ? 0.55 : (isLowRam ? 0.72 : 1.0),
   });
@@ -1159,18 +1080,7 @@ export function createDenseForestMap(scene, opts) {
         }
       }
 
-      // Pair low wooden trail guideposts along road shoulders & mud-bog approaches
-      if (i % 18 === 0 || (curv > 0.18 && i % 6 === 0)) {
-        for (const side of [-1, 1]) {
-          const gx = p.x + nx * side * (FOREST_ROAD_HALF_W + 1.15);
-          const gz = p.z + nz * side * (FOREST_ROAD_HALF_W + 1.15);
-          if (nearRoad(gx, gz)[0] < FOREST_ROAD_HALF_W + 0.55) continue;
-          const gh = hAt(gx, gz);
-          if (gh >= FOREST_WATER + 0.12) {
-            guidePostPts.push({ x: gx, y: gh - 0.08, z: gz, yaw: Math.atan2(ux, uz) });
-          }
-        }
-      }
+      // Trail guideposts intentionally omitted to keep road edges clean of small rods
     }
   });
   const logMesh = new THREE.InstancedMesh(logGeo, logMat, Math.max(1, logPts.length));
@@ -1191,25 +1101,7 @@ export function createDenseForestMap(scene, opts) {
   logMesh.instanceMatrix.needsUpdate = true;
   group.add(logMesh);
 
-  if (guidePostPts.length) {
-    const postMesh = new THREE.InstancedMesh(postGeo, postMat, guidePostPts.length);
-    postMesh.castShadow = false;
-    postMesh.receiveShadow = true;
-    postMesh.frustumCulled = false;
-    guidePostPts.forEach((it, idx) => {
-      dm.position.set(it.x, it.y, it.z);
-      dm.scale.set(1, 1, 1);
-      dm.rotation.set(0, it.yaw, 0);
-      dm.updateMatrix();
-      postMesh.setMatrixAt(idx, dm.matrix);
-      solid.push({
-        x: it.x, z: it.z, r: 0.24, type: 'post', hp: 1, broken: false,
-        ms: [postMesh], idx, h: it.y, s: 1, sW: 1, sH: 1, rotY: it.yaw,
-      });
-    });
-    postMesh.instanceMatrix.needsUpdate = true;
-    group.add(postMesh);
-  }
+  // Roadside wooden trail guideposts removed so small shoulder rods never snag or clutter the road.
 
   // Mossy wet boulders along the jungle river & rocky rapids (Image 4!)
   const boulderN = Math.round(280 * qScale);

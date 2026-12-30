@@ -45,18 +45,22 @@ test('buildGrassChunkBuffers embeds every blade base vertex strictly at or below
       shade: 0.95,
     });
   }
-  const buf = buildGrassChunkBuffers(tufts, hHill, { embed: 0.055 });
-  assert.equal(buf.vertCount, 40 * 12);
-  assert.equal(buf.triCount, 40 * 4);
-  assert.ok(buf.vertCount < 65535);
+  const buf = buildGrassChunkBuffers(tufts, hHill, { embed: 0.055, segments: 3 });
+  assert.equal(buf.segments, 3);
+  assert.equal(buf.bladesPerTuft, 5);
+  assert.equal(buf.vertsPerBlade, 7);
+  assert.equal(buf.trisPerBlade, 5);
+  assert.equal(buf.vertCount, 40 * 35);
+  assert.equal(buf.triCount, 40 * 25);
+  assert.ok(buf.indices instanceof Uint16Array, 'small chunk should use compact Uint16Array');
 
-  // Check every base vertex (vertices 0 and 1 of each 3-vertex blade) strictly touches/embeds ground
+  // Check every base vertex (vertices 0 and 1 of each 7-vertex curved blade) strictly embeds below/on terrain
   for (let i = 0; i < buf.vertCount; i++) {
     const x = buf.positions[i * 3];
     const y = buf.positions[i * 3 + 1];
     const z = buf.positions[i * 3 + 2];
     assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z));
-    if (i % 3 !== 2) {
+    if (i % buf.vertsPerBlade < 2) {
       const groundY = hHill(x, z);
       assert.ok(y <= groundY + 0.002, `base vertex y=${y} must strictly stay below/on surface ${groundY}`);
     }
@@ -85,6 +89,6 @@ test('generate20xGrassFieldSpec multiplies grass >= 180,000 tufts across full ra
   );
   assert.ok(spec.chunks.length > 200, 'Expected full map coverage across chunks');
   for (const ch of spec.chunks) {
-    assert.ok(ch.tufts.length * 12 < 65535, 'Every chunk must stay within Uint16 index limits');
+    assert.ok(ch.tufts.length <= 5000, 'Every chunk must stay capped for smooth mobile rendering');
   }
 });

@@ -401,52 +401,91 @@ export function buildMotoTreeGeometries(speciesId) {
 }
 
 /** Draw an image source into a clamped atlas quadrant to eliminate mipmap seam bleeding. */
-function drawQuadrant(ctx, tex, qx, qy, qSize, fallbackColors) {
-  const pad = 10;
+function drawQuadrant(ctx, tex, qx, qy, qSize, fallbackColors, seedOffset = 0) {
+  const pad = 12;
   const x0 = qx * qSize;
   const y0 = qy * qSize;
+  const rng = makeRng(7129 + seedOffset * 977);
 
-  // Always paint an opaque sunlit blade-gradient background beneath transparent GLB grass cutouts
+  // Paint an opaque photorealistic blade-gradient & vein base beneath transparent GLB grass cutouts
   // so ZERO (0,0,0,0) black pixels appear while Adreno Early-Z stays 100% active without alphaTest!
-  const [darkCol, midCol, tipCol] = fallbackColors;
+  const [darkCol, midCol, tipCol, amberTip] = fallbackColors;
   const grad = ctx.createLinearGradient(0, y0 + qSize, 0, y0);
   grad.addColorStop(0.0, darkCol);
-  grad.addColorStop(0.55, midCol);
-  grad.addColorStop(1.0, tipCol);
+  grad.addColorStop(0.28, midCol);
+  grad.addColorStop(0.76, tipCol);
+  grad.addColorStop(1.0, amberTip);
   ctx.fillStyle = grad;
   ctx.fillRect(x0, y0, qSize, qSize);
-  for (let i = 0; i < 20; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,220,0.18)' : 'rgba(34,76,22,0.12)';
-    const sx = x0 + (i / 20) * qSize;
-    ctx.fillRect(sx, y0, Math.ceil(qSize / 28), qSize);
+
+  // Fine longitudinal vascular grass veins & sunlit central midribs
+  const veinCount = 64;
+  for (let i = 0; i < veinCount; i++) {
+    const u = i / veinCount;
+    const vx = x0 + u * qSize;
+    const isMidrib = (i % 8 === 4);
+    const w = isMidrib ? Math.max(2, qSize / 96) : Math.max(1, qSize / 160);
+    ctx.fillStyle = isMidrib
+      ? 'rgba(244,250,198,0.28)'
+      : i % 2 === 0
+      ? 'rgba(218,242,168,0.14)'
+      : 'rgba(18,46,12,0.18)';
+    ctx.fillRect(vx, y0, w, qSize);
+  }
+
+  // Organic chlorophyll mottling & subtle tip weathering flecks
+  for (let i = 0; i < 42; i++) {
+    const bx = x0 + rng() * qSize;
+    const by = y0 + rng() * qSize;
+    const bw = 6 + rng() * 18;
+    const bh = 28 + rng() * 90;
+    const isUpper = by < y0 + qSize * 0.42;
+    ctx.fillStyle = isUpper
+      ? `rgba(222,196,110,${(0.05 + rng() * 0.10).toFixed(3)})`
+      : `rgba(28,62,18,${(0.06 + rng() * 0.10).toFixed(3)})`;
+    ctx.fillRect(bx, by, bw, bh);
   }
 
   const img = tex && tex.image;
   if (img && (img.width > 0 || img.videoWidth > 0)) {
     ctx.save();
-    ctx.globalAlpha = 0.72;
+    ctx.globalAlpha = 0.78;
     ctx.drawImage(img, x0 + pad, y0 + pad, qSize - pad * 2, qSize - pad * 2);
     ctx.restore();
   }
+
+  // Soft root ambient occlusion vignette at the bottom of the blade quadrant
+  const aoGrad = ctx.createLinearGradient(0, y0 + qSize, 0, y0 + qSize * 0.72);
+  aoGrad.addColorStop(0.0, 'rgba(16,32,12,0.42)');
+  aoGrad.addColorStop(1.0, 'rgba(16,32,12,0.0)');
+  ctx.fillStyle = aoGrad;
+  ctx.fillRect(x0, y0 + qSize * 0.72, qSize, qSize * 0.28);
+
+  // Subtle translucent sunlight sheen near blade tip
+  const tipGrad = ctx.createLinearGradient(0, y0, 0, y0 + qSize * 0.24);
+  tipGrad.addColorStop(0.0, 'rgba(248,242,190,0.22)');
+  tipGrad.addColorStop(1.0, 'rgba(248,242,190,0.0)');
+  ctx.fillStyle = tipGrad;
+  ctx.fillRect(x0, y0, qSize, qSize * 0.24);
 }
 
 /**
  * Composite all 4 uploaded GLB grass textures (meadow, broadleaf, drygolden, seedhead)
- * into one single 512x512 2x2 CanvasTexture atlas so the 20x grass field renders ALL 4 species
- * in ONE opaque MeshLambertMaterial draw call per chunk!
+ * into one single 1024x1024 2x2 CanvasTexture atlas so the 20x grass field renders ALL 4 species
+ * in ONE opaque MeshLambertMaterial draw call per chunk with crisp cockpit close-up detail!
  */
 export function buildGrassAtlasTexture(grassTexMap, maxAniso = 2) {
-  const size = 512;
+  const size = 1024;
   const half = size / 2;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
 
-  drawQuadrant(ctx, grassTexMap.meadow, 0, 0, half, ['#4a822c', '#73b344', '#a4dc64']);
-  drawQuadrant(ctx, grassTexMap.broadleaf, 1, 0, half, ['#407526', '#67a43d', '#93cd58']);
-  drawQuadrant(ctx, grassTexMap.drygolden, 0, 1, half, ['#786928', '#b59d42', '#e4ca66']);
-  drawQuadrant(ctx, grassTexMap.seedhead, 1, 1, half, ['#4f7a2e', '#84b24c', '#b7d46f']);
+  drawQuadrant(ctx, grassTexMap.meadow, 0, 0, half, ['#2c551a', '#4f8c2f', '#82be4b', '#bcd868'], 1);
+  drawQuadrant(ctx, grassTexMap.broadleaf, 1, 0, half, ['#234815', '#427b28', '#73ae42', '#a8cc5c'], 2);
+  drawQuadrant(ctx, grassTexMap.drygolden, 0, 1, half, ['#54481b', '#8f7b30', '#c7b04c', '#ebd378'], 3);
+  drawQuadrant(ctx, grassTexMap.seedhead, 1, 1, half, ['#345420', '#5e8c34', '#94b952', '#d2cf7a'], 4);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.encoding = THREE.sRGBEncoding;

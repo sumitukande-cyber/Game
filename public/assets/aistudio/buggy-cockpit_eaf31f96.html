@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Buggy cockpit</title>
+<meta name="claude:search" content="A detailed 3D off-road buggy cockpit seen from the driver's seat, with carbon dashboard, stitched steering wheel, live dials, switches, gear stick and roll cage. Drag to look around and hold Rev to move the needles.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}html,body{height:100%;margin:0;overflow:hidden;background:#111}canvas{display:block;touch-action:none}
+button{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));padding:16px 24px;border-radius:40px;border:2px solid #fff6;background:#b3261e;color:#fff;font:700 15px system-ui;touch-action:none}</style></head><body><button>Hold to rev</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,scene=new T.Scene(),cam=new T.PerspectiveCamera(60,1,.02,300),rd=new T.WebGLRenderer({antialias:true});
+rd.setPixelRatio(Math.min(devicePixelRatio,2));rd.outputEncoding=T.sRGBEncoding;rd.toneMapping=T.ACESFilmicToneMapping;rd.shadowMap.enabled=true;rd.shadowMap.type=T.PCFSoftShadowMap;document.body.prepend(rd.domElement);
+function canvas(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;return t}
+// Sky, also used for reflections
+const sky=canvas(512,256,(g,w,h)=>{const l=g.createLinearGradient(0,0,0,h);l.addColorStop(0,'#3d6e9e');l.addColorStop(.48,'#e8d9bd');l.addColorStop(.52,'#6b5b3e');l.addColorStop(1,'#2a2418');g.fillStyle=l;g.fillRect(0,0,w,h);g.fillStyle='#fff6da';g.beginPath();g.arc(330,60,16,0,7);g.fill()});
+sky.mapping=T.EquirectangularReflectionMapping;scene.background=sky;scene.environment=new T.PMREMGenerator(rd).fromEquirectangular(sky).texture;
+const sun=new T.DirectionalLight(0xffe2b5,2.2);sun.position.set(2,4,-2);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-2,right:2,top:2,bottom:-2});sun.shadow.bias=-.001;scene.add(sun,new T.HemisphereLight(0xcfe0ff,0x403020,.35));
+const noise=(base,v,rep)=>{const t=canvas(256,256,(g)=>{for(let x=0;x<256;x+=2)for(let y=0;y<256;y+=2){const n=base+Math.random()*v;g.fillStyle=`rgb(${n},${n},${n})`;g.fillRect(x,y,2,2)}});t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep,rep);return t};
+const carbon=canvas(256,256,g=>{for(let x=0;x<16;x++)for(let y=0;y<16;y++){const a=(x+y)%4<2;const l=g.createLinearGradient(x*16,y*16,x*16+(a?16:0),y*16+(a?0:16));l.addColorStop(0,'#111');l.addColorStop(.5,'#4a4d52');l.addColorStop(1,'#111');g.fillStyle=l;g.fillRect(x*16,y*16,16,16)}});carbon.wrapS=carbon.wrapT=T.RepeatWrapping;carbon.repeat.set(4,2);
+const std=o=>new T.MeshStandardMaterial(o),grain=noise(90,120,3);
+const M={carbon:new T.MeshPhysicalMaterial({map:carbon,roughness:.35,clearcoat:1,clearcoatRoughness:.15}),leather:std({color:0x17130f,roughness:.6,bumpMap:grain,bumpScale:.004}),metal:std({color:0xc9ccd0,metalness:1,roughness:.28,roughnessMap:grain}),steel:std({color:0x2a2d30,metalness:.8,roughness:.45}),red:std({color:0xa81f16,roughness:.4}),stitch:std({color:0xe0a12b,roughness:.8}),paint:new T.MeshPhysicalMaterial({color:0x123c32,metalness:.5,roughness:.4,clearcoat:1}),dirt:std({color:0x8a6b45,roughness:1,map:noise(150,100,60)})};
+function add(geo,m,x=0,y=0,z=0,p=scene){const o=new T.Mesh(geo,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o}
+function slab(w,h,d,r,m,x,y,z,p){const s=new T.Shape(),a=w/2-r,b=h/2-r;s.absarc(a,b,r,0,Math.PI/2);s.absarc(-a,b,r,Math.PI/2,Math.PI);s.absarc(-a,-b,r,Math.PI,Math.PI*1.5);s.absarc(a,-b,r,Math.PI*1.5,Math.PI*2);
+const g=new T.ExtrudeGeometry(s,{depth:d,bevelEnabled:true,bevelSize:.012,bevelThickness:.012,bevelSegments:3,curveSegments:10});g.translate(0,0,-d/2);return add(g,m,x,y,z,p)}
+function tube(pts,r,m,p){return add(new T.TubeGeometry(new T.CatmullRomCurve3(pts.map(a=>new T.Vector3(...a)),false,'catmullrom',.1),64,r,14),m,0,0,0,p)}
+// Dashboard
+slab(1.7,.3,.22,.06,M.leather,0,.82,-.12);slab(1.62,.17,.02,.04,M.carbon,0,.8,.005);slab(.56,.09,.24,.04,M.leather,-.35,1,-.1);
+for(const x of[-.78,-.08,.78]){add(new T.TorusGeometry(.045,.012,10,32),M.metal,x,.86,.035);for(let i=-2;i<3;i++)add(new T.BoxGeometry(.075,.006,.012),M.steel,x,.86+i*.014,.03)}
+for(const x of[-.66,-.04,.66])for(const y of[-.07,.07])add(new T.SphereGeometry(.007,10,8),M.metal,x,.8+y,.03);
+// Live instruments
+const panel=document.createElement('canvas');panel.width=1024;panel.height=384;const g=panel.getContext('2d'),pt=new T.CanvasTexture(panel);pt.encoding=T.sRGBEncoding;
+add(new T.PlaneGeometry(.46,.172),new T.MeshBasicMaterial({map:pt}),-.35,.925,.04);
+function dial(x,v,max,name,red){g.save();g.translate(x,192);g.fillStyle='#07090a';g.beginPath();g.arc(0,0,180,0,7);g.fill();g.lineWidth=10;g.strokeStyle='#b9bdc2';g.stroke();g.textAlign='center';g.textBaseline='middle';g.font='bold 28px sans-serif';
+for(let i=0;i<=40;i++){const a=2.36+i/40*4.71,c=Math.cos(a),s=Math.sin(a);g.strokeStyle=i/40>=red?'#ff3b2f':'#eee';g.lineWidth=i%5?3:7;g.beginPath();g.moveTo(c*(i%5?150:138),s*(i%5?150:138));g.lineTo(c*165,s*165);g.stroke();if(!(i%5)){g.fillStyle='#eee';g.fillText(Math.round(max*i/40),c*108,s*108)}}
+g.fillText(name,0,72);g.rotate(2.36+v/max*4.71);g.fillStyle='#ff6a1f';g.beginPath();g.moveTo(-28,-8);g.lineTo(148,-2);g.lineTo(148,2);g.lineTo(-28,8);g.fill();g.beginPath();g.arc(0,0,20,0,7);g.fill();g.restore()}
+// Centre screen
+const map=canvas(512,320,(g,w,h)=>{g.fillStyle='#0d1a14';g.fillRect(0,0,w,h);g.strokeStyle='#2f5a43';g.lineWidth=2;for(let i=0;i<9;i++){g.beginPath();g.ellipse(360,90,30+i*28,18+i*20,.4,0,7);g.stroke()}g.strokeStyle='#ffb020';g.lineWidth=10;g.beginPath();g.moveTo(90,320);g.bezierCurveTo(130,180,330,240,300,120);g.lineTo(380,40);g.stroke();g.fillStyle='#fff';g.font='bold 30px sans-serif';g.fillText('River ford 240 m',20,40)});
+slab(.3,.2,.04,.02,M.steel,.18,.86,.02);add(new T.PlaneGeometry(.27,.17),new T.MeshBasicMaterial({map}),.18,.86,.055);
+// Switch row
+for(let i=0;i<5;i++){const x=.07+i*.056;add(new T.CylinderGeometry(.014,.014,.01,16),M.metal,x,.725,.035).rotation.x=Math.PI/2;const s=add(new T.CylinderGeometry(.006,.008,.045,10),i?M.metal:M.red,x,.725,.06);s.rotation.x=i%2?1:2.1}
+// Steering wheel
+const tilt=new T.Group();tilt.position.set(-.35,.78,.24);tilt.rotation.x=-.35;scene.add(tilt);const wh=new T.Group();tilt.add(wh);
+add(new T.TorusGeometry(.19,.024,24,96),M.leather,0,0,0,wh);
+for(let i=0;i<90;i++){const a=i/90*Math.PI*2;add(new T.BoxGeometry(.004,.011,.003),M.stitch,Math.cos(a)*.172,Math.sin(a)*.172,.016,wh).rotation.z=a+1}
+add(new T.TorusGeometry(.19,.0255,16,12,.22),M.red,0,0,0,wh).rotation.z=Math.PI/2-.11;
+for(const a of[0,Math.PI,-Math.PI/2]){const s=add(new T.BoxGeometry(.15,.035,.014),M.metal,Math.cos(a)*.1,Math.sin(a)*.1,0,wh);s.rotation.z=a}
+add(new T.CylinderGeometry(.055,.062,.04,40),M.carbon,0,0,.01,wh).rotation.x=Math.PI/2;add(new T.CylinderGeometry(.022,.022,.012,30),M.red,0,0,.035,wh).rotation.x=Math.PI/2;
+add(new T.CylinderGeometry(.03,.03,.3,20),M.steel,0,0,-.17,tilt).rotation.x=Math.PI/2;
+// Console, gear stick, handbrake, seat
+slab(.26,.14,.8,.04,M.carbon,.02,.45,.35);tube([[.04,.5,.28],[.03,.7,.32]],.013,M.metal);add(new T.SphereGeometry(.038,32,24),M.leather,.03,.72,.323);add(new T.ConeGeometry(.07,.1,24,1,true),M.leather,.04,.56,.29);
+tube([[.14,.5,.5],[.14,.66,.34]],.012,M.steel);tube([[.14,.62,.38],[.14,.68,.32]],.02,M.leather);
+for(const x of[-.35,.42]){slab(.42,.12,.45,.05,M.leather,x,.36,.65);for(const s of[-.18,.18])slab(.08,.09,.45,.035,M.red,x+s,.43,.65)}
+slab(1.8,.05,1.6,.02,M.steel,0,.22,.3);
+// Roll cage, windscreen frame, doors, hood
+for(const s of[-1,1]){tube([[s*.84,.35,-.2],[s*.82,.95,-.22],[s*.68,1.55,.02],[s*.68,1.62,.9]],.032,M.steel);slab(.08,.5,1.3,.02,M.paint,s*.88,.55,.35);tube([[s*.84,.82,-.1],[s*.84,.86,.9]],.028,M.steel);
+const m=add(new T.SphereGeometry(.07,24,16),M.paint,s*.92,1.02,-.2);m.scale.set(1,.65,.45)}
+tube([[-.68,1.55,.02],[0,1.58,0],[.68,1.55,.02]],.032,M.steel);
+slab(1.5,.04,1.1,.015,M.paint,0,.8,-.82).rotation.x=.08;for(const x of[-.4,.4])slab(.05,.035,.7,.01,M.steel,x,.83,-.82).rotation.x=.08;
+// World outside
+add(new T.PlaneGeometry(300,300),M.dirt,0,-.2,0).rotation.x=-Math.PI/2;
+for(let i=0;i<90;i++){const x=(i%2?1:-1)*(4+Math.random()*20),z=-Math.random()*90,h=3+Math.random()*4;add(new T.ConeGeometry(h*.25,h,9),std({color:0x24402a,roughness:1}),x,h/2,z)}
+let yaw=0,pitch=-.22,drag,rev=0,rpm=900,speed=0;const el=rd.domElement,b=document.querySelector('button');
+el.onpointerdown=e=>drag=[e.clientX,e.clientY];el.onpointerup=el.onpointercancel=()=>drag=null;
+el.onpointermove=e=>{if(!drag)return;yaw=Math.max(-1.3,Math.min(1.3,yaw+(e.clientX-drag[0])*.004));pitch=Math.max(-.8,Math.min(.4,pitch+(e.clientY-drag[1])*.004));drag=[e.clientX,e.clientY]};
+b.onpointerdown=()=>rev=1;b.onpointerup=b.onpointerleave=b.onpointercancel=()=>rev=0;
+function size(){rd.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.fov=cam.aspect<1?78:58;cam.updateProjectionMatrix()}onresize=size;size();
+function frame(t){rpm+=((rev?7200:900)-rpm)*.04;speed+=((rev?150:0)-speed)*.012;
+const shake=(rpm/7200)*.0015;cam.position.set(-.35+Math.sin(t*.09)*shake,1.24+Math.sin(t*.07)*shake,.82);cam.rotation.set(pitch,yaw,0,'YXZ');
+wh.rotation.z=Math.sin(t*.0008)*.12;g.clearRect(0,0,1024,384);dial(280,speed,200,'km/h',.85);dial(744,rpm/1000,8,'x1000 rpm',.8);pt.needsUpdate=true;
+rd.render(scene,cam);requestAnimationFrame(frame)}requestAnimationFrame(frame);
+</script></body></html>

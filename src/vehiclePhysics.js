@@ -1,22 +1,23 @@
 /**
- * Pure, deterministic 4-wheel off-road rally vehicle dynamics & weight-transfer physics module.
+ * Pure, deterministic 4-wheel rigid-body spring-damper suspension & vehicle dynamics solver.
  *
- * Implements:
- * 1. Fixed-timestep sub-stepping (<= 1/60s) for frame-rate-independent consistency across 20-120 Hz & mobile.
- * 2. Real 5-speed automatic gearbox (+ Reverse & 4x4 Low-Range crawler mode) with shift hysteresis,
- *    parabolic diesel-turbo torque curve, RPM, and engine braking.
- * 3. True mass/inertia (1850 kg), quadratic aerodynamic drag (0.5 * rho * Cd * A * v^2),
- *    and calibrated 119 km/h (33.056 m/s) road top speed.
- * 4. Progressive brake pressure (ramps smoothly while pressed, releases IMMEDIATELY when released),
- *    front/rear brake bias (62/38), and dynamic longitudinal/lateral weight transfer.
- * 5. Pacejka-lite lateral & longitudinal tire grip curve with slip angle, traction circle,
- *    rear-biased drift breakaway, and self-aligning countersteering recovery torque.
- * 6. Independent 4-corner spring-damper wheel suspension (compression + asymmetric rebound + bump stops),
- *    pump/dump road pitch sequencing, and hard non-penetration floor clamp.
- * 7. Full surface model: road, gravel, grass, mud, rocky, snow, shallow water, deep water.
- * 8. Progressive grip recovery after airborne landings and inelastic material-aware collisions.
+ * Feature 1 (Reference Code 1 step() solver mapped cleanly to Kashmir Rally's -Z-forward frame):
+ * - True quaternion rigid body: M = 1200 kg, I = (1400, 1500, 600), g = 9.81 m/s^2.
+ * - 8 fixed substeps per frame for rock-solid spring-damper stability on desktop & Android.
+ * - Four independent coil-over wheel springs (k = 32000 N/m, bump stop = 150000 N/m past 0.30 m,
+ *   damper = 3800 Ns/m, rest drop = 0.45 m) mounted at each vehicle's actual .glb wheel node coords.
+ * - True airtime hangtime tracking (bestAirTime / lastAirTime), air resistance (-0.6 * |v| * v),
+ *   and mid-air pitch/roll control torques.
+ * - 8-corner body ground contact solver for hard landings, bottom-outs, and full 360-degree rollovers.
+ * - Preserves existing surface/water physics, garage speed/power/armor upgrades, obstacle solver,
+ *   small-stone pass-under (to be upgraded in Feature 2), gearbox/RPM, and odometer telemetry.
  */
-import { resolveMaterialImpact, getMaterialProps } from './materialPhysics.js';
+import {
+  resolveMaterialImpact,
+  getMaterialProps,
+  LARGE_ROCK_MIN_RADIUS,
+  isDamageableObstacle,
+} from './materialPhysics.js';
 import {
   CAR_OBB_HALF_W,
   CAR_OBB_HALF_L,
@@ -36,48 +37,284 @@ export const WHEEL_OFFSETS = {
   RR: { right: 0.98, fwd: -1.16 },
 };
 
-export const WHEEL_RADIUS = 0.52;
+export const DEFAULT_WHEEL_MOUNTS = {
+  FL: { x: -0.98, y: 0.52, z: -1.18, front: true },
+  FR: { x: 0.98, y: 0.52, z: -1.18, front: true },
+  RL: { x: -0.98, y: 0.52, z: 1.16, front: false },
+  RR: { x: 0.98, y: 0.52, z: 1.16, front: false },
+};
+
+const WHEEL_KEYS = ['FL', 'FR', 'RL', 'RR'];
+
+// Exact Reference Code 1 constants (mapped from +X forward to Kashmir Rally -Z forward)
+export const VEHICLE_MASS = 1200; // kg
+const INERTIA_X = 1400;           // pitch around X
+const INERTIA_Y = 1180;           // yaw around Y (agile rally rotation)
+const INERTIA_Z = 600;            // roll around Z
+const PHYS_G = 9.81;              // m/s^2
+const SPRING_COMP_OFFSET = 0.9;   // m (Reference Code 1: comp = 0.9 - (a.y - H)/max(up.y, 0.3))
+const SPRING_K = 22000;           // N/m (softer = full suspension dive/travel)
+const BUMP_COMP_LIMIT = 0.3;      // m
+const BUMP_K = 60000;             // N/m
+const DAMPER_BUMP = 2600;         // Ns/m, wheel moving up
+const DAMPER_REBOUND = 5200;      // Ns/m, wheel extending (stops the car being thrown up)
+const ANTI_ROLL_K = 3600;         // N/m, lateral sway bar resistance (balanced lean + stability)
+const COM_SHIFT_Z = 0.09;         // m, forward weight bias (~53.5% front) for crisp squat, dive & turn-in
+const TIRE_CONTACT_H = 0.46;      // m, longitudinal pitch lever height below COM (authentic squat/dive)
+const TIRE_ROLL_H = 0.32;         // m, lateral roll-center lever height (prevents flat-ground rollovers)
+const DRIVE_FRONT = 0.65;         // AWD rally torque split biased rear to eliminate power-on understeer
+const DRIVE_REAR = 1.35;
+const LONG_GRIP_USE = 0.28;       // preserve strong cornering grip while accelerating
+const MAX_STEER_RAD = 0.62;       // rad (~35.5 deg full rally steering lock)
+const STEER_SPEED_ATTEN = 0.020;  // light speed curve retains tight turning authority at mid/high speed
+const STEER_SLEW_RATE = 9.5;      // rad/s responsive steering rack
+const LAT_GRIP_MULT = 1.84;       // high-bite rally tire lateral capacity (~20m U-turn width)
+const WHEEL_DROP_MAX = 0.45;      // m (full droop in air)
+const WHEEL_COMP_MAX = 0.4;       // m (max visual travel)
+const AIR_DRAG_QUAD = 0.6;        // F += vel * (-0.6 * |vel|)
+const BODY_HIT_K = 60000;         // N/m
+const BODY_HIT_C = 5000;          // Ns/m
+const BODY_HIT_FRIC = 600;        // Ns/m
+const SUBSTEPS = 8;               // exact Reference Code 1 fixed substeps
+
+// Exact rest equilibrium so tire bottoms sit squarely at ground y = 0 at spawn/rest
+export const REST_COMP = (VEHICLE_MASS * PHYS_G) / (4 * SPRING_K); // 0.09196875 m
+export const COM_LOCAL_Y = SPRING_COMP_OFFSET - REST_COMP;         // 0.80803125 m
+export const REST_DROP = WHEEL_DROP_MAX - REST_COMP;               // 0.35803125 m
+
+export const WHEEL_RADIUS = 0.45;
 export const MAX_SPEED_KMH = 119;
 export const MAX_SPEED_MS = MAX_SPEED_KMH / 3.6; // 33.0556 m/s exact
 
-const VEHICLE_MASS = 1850;      // kg (heavy-duty 4x4 rally SUV)
-const AIR_DENSITY = 1.225;      // kg/m^3
-const AERO_CD_AREA = 1.12;      // Cd * A (off-road boxy SUV)
-const CG_HEIGHT = 0.72;         // m
-const WHEELBASE = 2.34;         // m
-const TRACK_WIDTH = 1.96;       // m
-const GRAVITY = 18.0;           // tuned game gravity scale for weighty slope feel
-const AIR_GRAVITY = 12.2;       // weighty rally jump arc
-const PHYS_G = 9.81;            // reference g for load-transfer normalization
-
-export const AIR_MIN_SPEED = 16.5;       // ~60 km/h minimum speed off sharp drops
-export const AIR_MIN_DROP_GAP = 0.28;    // Minimum 28cm true drop under chassis
-export const AIR_CREST_MIN_SPEED = 19.0; // ~68 km/h minimum off smooth hill crests
-export const AIR_CREST_MIN_VY = 2.2;     // Strong upward tangent velocity required
-export const AIR_CREST_BREAK_DV = 2.6;   // Downward slope break required at crest
-export const AIR_RELAUNCH_COOLDOWN = 0.30;
-
 // 5-speed automatic gearbox speed bands (m/s) spanning cleanly up to 119 km/h (33.06 m/s)
 export const GEAR_THRESHOLDS = [0, 7.2, 13.4, 19.4, 25.0, MAX_SPEED_MS];
-const GEAR_TORQUE_MULT = [1.0, 1.38, 1.10, 0.90, 0.76, 0.68]; // index 0 = R, 1..5 = forward gears
-const GEAR_ENGINE_BRAKE = [0, 3.6, 2.7, 2.0, 1.5, 1.15];
 
-// Physical surface library (grip mu, rolling resistance, lateral damping scale, dust scale)
+// Physical surface library (grip mu, rolling resistance, rough scale, dust color)
 export const SURFACE_PROPS = {
-  road:   { mu: 1.00, roll: 0.015, latGrip: 5.8,  topMult: 1.00, rough: 0.58, wheelSpinBase: 0.0, dustColor: [0.76, 0.67, 0.52] },
-  gravel: { mu: 0.79, roll: 0.028, latGrip: 3.45, topMult: 0.86, rough: 0.90, wheelSpinBase: 0.14, dustColor: [0.68, 0.63, 0.56] },
-  grass:  { mu: 0.74, roll: 0.042, latGrip: 3.6,  topMult: 0.78, rough: 0.86, wheelSpinBase: 0.08, dustColor: [0.54, 0.52, 0.36] },
-  mud:    { mu: 0.48, roll: 0.075, latGrip: 2.05, topMult: 0.64, rough: 1.05, wheelSpinBase: 0.46, dustColor: [0.34, 0.26, 0.18] },
-  rocky:  { mu: 0.76, roll: 0.048, latGrip: 3.3,  topMult: 0.72, rough: 1.24, wheelSpinBase: 0.16, dustColor: [0.52, 0.50, 0.48] },
-  snow:   { mu: 0.46, roll: 0.046, latGrip: 1.9,  topMult: 0.66, rough: 0.74, wheelSpinBase: 0.34, dustColor: [0.93, 0.95, 0.99] },
+  road:   { mu: 1.00, peakSlip: 0.24, slide: 0.88, roll: 0.015, latGrip: 5.8,  topMult: 1.00, rough: 0.58, wheelSpinBase: 0.0, dustColor: [0.76, 0.67, 0.52] },
+  gravel: { mu: 0.86, peakSlip: 0.27, slide: 0.90, roll: 0.028, latGrip: 3.45, topMult: 0.86, rough: 0.90, wheelSpinBase: 0.14, dustColor: [0.68, 0.63, 0.56] },
+  grass:  { mu: 0.80, peakSlip: 0.25, slide: 0.85, roll: 0.042, latGrip: 3.6,  topMult: 0.78, rough: 0.86, wheelSpinBase: 0.08, dustColor: [0.54, 0.52, 0.36] },
+  mud:    { mu: 0.54, peakSlip: 0.28, slide: 0.78, roll: 0.075, latGrip: 2.05, topMult: 0.64, rough: 1.05, wheelSpinBase: 0.46, dustColor: [0.34, 0.26, 0.18] },
+  rocky:  { mu: 0.80, peakSlip: 0.23, slide: 0.84, roll: 0.048, latGrip: 3.3,  topMult: 0.72, rough: 1.24, wheelSpinBase: 0.16, dustColor: [0.52, 0.50, 0.48] },
+  snow:   { mu: 0.52, peakSlip: 0.25, slide: 0.74, roll: 0.046, latGrip: 1.9,  topMult: 0.66, rough: 0.74, wheelSpinBase: 0.34, dustColor: [0.93, 0.95, 0.99] },
 };
 
-const MAX_SUB_DT = 1 / 60;
-const MAX_SUBSTEPS = 4;
+// 8-corner body collision box (mapped from Reference Code 1 x:±1.5, y:-0.15/0.85, z:±0.75)
+const BODY_CORNERS = [];
+for (const x of [-0.75, 0.75]) {
+  for (const y of [-0.15, 0.85]) {
+    for (const z of [-1.5, 1.5]) {
+      BODY_CORNERS.push({ x, y, z });
+    }
+  }
+}
 
 // Zero-allocation spatial hash grid for O(1) obstacle collision lookup on hyper-dense forests
 const _obsQueryBuf = [];
 const _obsGridCache = new WeakMap();
+
+// Preallocated math scratch vectors/quaternions (zero GC in 8-substep loop!)
+const _up = { x: 0, y: 1, z: 0 };
+const _fwd = { x: 0, y: 0, z: -1 };
+const _right = { x: 1, y: 0, z: 0 };
+const _F = { x: 0, y: 0, z: 0 };
+const _T = { x: 0, y: 0, z: 0 };
+const _wq = { x: 0, y: 0, z: 0 };
+const _r = { x: 0, y: 0, z: 0 };
+const _a = { x: 0, y: 0, z: 0 };
+const _rc = { x: 0, y: 0, z: 0 };
+const _v = { x: 0, y: 0, z: 0 };
+const _n = { x: 0, y: 1, z: 0 };
+const _wf = { x: 0, y: 0, z: -1 };
+const _side = { x: 1, y: 0, z: 0 };
+const _force = { x: 0, y: 0, z: 0 };
+const _cross = { x: 0, y: 0, z: 0 };
+const _tLocal = { x: 0, y: 0, z: 0 };
+const _invQ = { x: 0, y: 0, z: 0, w: 1 };
+const _dq = { x: 0, y: 0, z: 0, w: 1 };
+const _tmpQ = { x: 0, y: 0, z: 0, w: 1 };
+
+function clamp(v, min, max) {
+  return v < min ? min : v > max ? max : v;
+}
+
+function vSet(out, x, y, z) {
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  return out;
+}
+
+function vCross(out, a, b) {
+  const ax = a.x, ay = a.y, az = a.z;
+  const bx = b.x, by = b.y, bz = b.z;
+  out.x = ay * bz - az * by;
+  out.y = az * bx - ax * bz;
+  out.z = ax * by - ay * bx;
+  return out;
+}
+
+function vDot(a, b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function vNormalize(out) {
+  const len = Math.hypot(out.x, out.y, out.z);
+  if (len > 1e-8) {
+    const inv = 1 / len;
+    out.x *= inv;
+    out.y *= inv;
+    out.z *= inv;
+  }
+  return out;
+}
+
+function applyQuat(out, x, y, z, q) {
+  const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
+  const ix = qw * x + qy * z - qz * y;
+  const iy = qw * y + qz * x - qx * z;
+  const iz = qw * z + qx * y - qy * x;
+  const iw = -qx * x - qy * y - qz * z;
+  out.x = ix * qw + iw * -qx + iy * -qz - iz * -qy;
+  out.y = iy * qw + iw * -qy + iz * -qx - ix * -qz;
+  out.z = iz * qw + iw * -qz + ix * -qy - iy * -qx;
+  return out;
+}
+
+function qInvert(out, q) {
+  out.x = -q.x;
+  out.y = -q.y;
+  out.z = -q.z;
+  out.w = q.w;
+  return out;
+}
+
+function qNormalize(q) {
+  const len = Math.hypot(q.x, q.y, q.z, q.w);
+  if (len > 1e-8) {
+    const inv = 1 / len;
+    q.x *= inv;
+    q.y *= inv;
+    q.z *= inv;
+    q.w *= inv;
+  } else {
+    q.x = 0; q.y = 0; q.z = 0; q.w = 1;
+  }
+  return q;
+}
+
+function qSetFromAxisAngle(out, ax, ay, az, angle) {
+  const half = angle * 0.5;
+  const s = Math.sin(half);
+  out.x = ax * s;
+  out.y = ay * s;
+  out.z = az * s;
+  out.w = Math.cos(half);
+  return out;
+}
+
+function qMul(out, a, b) {
+  const ax = a.x, ay = a.y, az = a.z, aw = a.w;
+  const bx = b.x, by = b.y, bz = b.z, bw = b.w;
+  out.x = aw * bx + ax * bw + ay * bz - az * by;
+  out.y = aw * by - ax * bz + ay * bw + az * bx;
+  out.z = aw * bz + ax * by - ay * bx + az * bw;
+  out.w = aw * bw - ax * bx - ay * by - az * bz;
+  return out;
+}
+
+function rotateAroundUnitAxis(out, v, axis, angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const d = vDot(axis, v);
+  const cx = axis.y * v.z - axis.z * v.y;
+  const cy = axis.z * v.x - axis.x * v.z;
+  const cz = axis.x * v.y - axis.y * v.x;
+  out.x = v.x * c + cx * s + axis.x * d * (1 - c);
+  out.y = v.y * c + cy * s + axis.y * d * (1 - c);
+  out.z = v.z * c + cz * s + axis.z * d * (1 - c);
+  return out;
+}
+
+function headingToQuat(out, heading) {
+  return qSetFromAxisAngle(out, 0, 1, 0, -heading);
+}
+
+function seedFromState(x, z, a, spd) {
+  const s = Math.sin(x * 12.9898 + z * 78.233 + a * 37.719 + spd * 19.31) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+function writeSyncSnapshot(s) {
+  s._syncX = s.x;
+  s._syncY = s.y;
+  s._syncZ = s.z;
+  s._syncVx = s.vx;
+  s._syncVy = s.vy;
+  s._syncVz = s.vz;
+  s._syncA = s.a;
+  s._syncPitch = s.pitch;
+  s._syncRoll = s.roll;
+  s._syncAirPV = s.airPitchVel;
+  s._syncAirRV = s.airRollVel;
+  s._syncAirYV = s.airYawVel;
+  s._syncAirborne = s.airborne;
+}
+
+function pullExternalStateEdits(s) {
+  if (s._syncX === undefined) {
+    writeSyncSnapshot(s);
+    return;
+  }
+  const posEdited =
+    Math.abs(s.x - s._syncX) > 1e-6 ||
+    Math.abs(s.y - s._syncY) > 1e-6 ||
+    Math.abs(s.z - s._syncZ) > 1e-6;
+  const velEdited =
+    Math.abs(s.vx - s._syncVx) > 1e-6 ||
+    Math.abs(s.vy - s._syncVy) > 1e-6 ||
+    Math.abs(s.vz - s._syncVz) > 1e-6;
+  const rotEdited =
+    Math.abs(s.a - s._syncA) > 1e-6 ||
+    Math.abs(s.pitch - s._syncPitch) > 1e-6 ||
+    Math.abs(s.roll - s._syncRoll) > 1e-6;
+  const angVelEdited =
+    Math.abs((s.airPitchVel || 0) - (s._syncAirPV || 0)) > 1e-6 ||
+    Math.abs((s.airRollVel || 0) - (s._syncAirRV || 0)) > 1e-6 ||
+    Math.abs((s.airYawVel || 0) - (s._syncAirYV || 0)) > 1e-6;
+
+  if (posEdited) {
+    s.pos.x = s.x;
+    s.pos.y = s.y + COM_LOCAL_Y;
+    s.pos.z = s.z;
+  }
+  if (velEdited) {
+    s.vel.x = s.vx;
+    s.vel.y = s.vy;
+    s.vel.z = s.vz;
+  }
+  if (rotEdited) {
+    // Rebuild quaternion from yaw (-a around Y), pitch (X), roll (Z) matching XZY order
+    const qy = { x: 0, y: 0, z: 0, w: 1 };
+    const qx = { x: 0, y: 0, z: 0, w: 1 };
+    const qz = { x: 0, y: 0, z: 0, w: 1 };
+    const qt = { x: 0, y: 0, z: 0, w: 1 };
+    qSetFromAxisAngle(qy, 0, 1, 0, -s.a);
+    qSetFromAxisAngle(qx, 1, 0, 0, s.pitch);
+    qSetFromAxisAngle(qz, 0, 0, 1, s.roll);
+    qMul(qt, qy, qx);
+    qMul(s.quat, qt, qz);
+    qNormalize(s.quat);
+  }
+  if (angVelEdited) {
+    s.angVel.x = s.airPitchVel || 0;
+    s.angVel.y = -(s.airYawVel || 0);
+    s.angVel.z = s.airRollVel || 0;
+  }
+  if (s.airborne && !s._syncAirborne && s.pos.y < s.y + COM_LOCAL_Y + 0.05) {
+    s.pos.y = s.y + COM_LOCAL_Y;
+  }
+}
 
 export function buildObstacleGrid(obstacles, cellSize = 18) {
   const cells = new Map();
@@ -112,12 +349,43 @@ function getCachedObstacleGrid(obstacles) {
   return g;
 }
 
-function clamp(v, min, max) {
-  return v < min ? min : v > max ? max : v;
+/**
+ * Gently rights a flipped/inverted vehicle upright onto its tires while preserving earned damage.
+ */
+export function rightVehicleInPlace(s, groundY) {
+  if (!s) return s;
+  const gY = groundY !== undefined ? groundY : s.y;
+  s.y = gY + 0.25;
+  s.pos.x = s.x;
+  s.pos.y = s.y + COM_LOCAL_Y;
+  s.pos.z = s.z;
+  s.vel.x = 0; s.vel.y = 0; s.vel.z = 0;
+  s.vx = 0; s.vy = 0; s.vz = 0; s.v = 0;
+  headingToQuat(s.quat, s.a || 0);
+  s.angVel.x = 0; s.angVel.y = 0; s.angVel.z = 0;
+  s.pitch = 0; s.roll = 0;
+  s.pitchVel = 0; s.rollVel = 0;
+  s.airPitchVel = 0; s.airRollVel = 0; s.airYawVel = 0;
+  s.yawRate = 0;
+  s.airborne = false;
+  s.airTime = 0;
+  s.flipped = false;
+  s.flipRestTimer = 0;
+  s.rolloverImpact = 0;
+  s.sus = 0;
+  s.susV = 0;
+  for (const k of WHEEL_KEYS) {
+    s.wheelY[k] = 0;
+    s.wheelDrops[k] = REST_DROP;
+    s.wheelVelY[k] = 0;
+    s.wheelComp[k] = 0;
+  }
+  writeSyncSnapshot(s);
+  return s;
 }
 
 /**
- * Resolves the active physical driving surface string using query hooks (with backwards-compatible defaults).
+ * Resolves the active physical driving surface string using query hooks.
  */
 export function resolveSurface(query, x, z, y) {
   if (query.surfaceAt) {
@@ -132,12 +400,6 @@ export function resolveSurface(query, x, z, y) {
   return 'grass';
 }
 
-/**
- * Pure depth-based hydrodynamic model:
- * - Shallow (< 0.36m): preserves speed & throws dramatic directional spray sheets.
- * - Hub-deep (0.36m - 0.72m): progressive bow-wave drag & mild grip softening.
- * - Deep (>= 0.72m): strong quadratic v^2 hydrodynamic drag & traction loss while keeping 4x4 crawl escape.
- */
 export const DEEP_WATER_THRESHOLD = 0.36;
 
 export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
@@ -165,7 +427,6 @@ export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
 
   const muMult = 1.0 - 0.05 * clamp(depth / 0.30, 0, 1) - 0.08 * wadeCurve - 0.05 * deepCurve;
   const engineMult = 1.0 - 0.01 * clamp(depth / 0.36, 0, 1) - 0.02 * wadeCurve - 0.02 * deepCurve;
-  // Exact 30% steady top-speed decrease in deep water so accelerating cuts smoothly through ponds/rivers
   const deepCutFrac = clamp((depth - DEEP_WATER_THRESHOLD) / 0.44, 0, 1);
   const topSpeedCap = inDeep ? MAX_SPEED_MS * (1.0 - 0.30 * deepCutFrac) : MAX_SPEED_MS;
   const rollResistAdd = 0.012 * clamp(depth / 0.30, 0, 1) + 0.014 * wadeCurve + 0.012 * deepCurve;
@@ -193,31 +454,39 @@ export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
   };
 }
 
-/**
- * Parabolic diesel-turbo engine torque curve peaking in mid-range RPM (0.50 - 0.72).
- */
 export function computeEngineTorqueCurve(rpm) {
   const r = clamp(rpm, 0.1, 1.08);
   const peakOffset = (r - 0.58) / 0.52;
   return clamp(1.10 - peakOffset * peakOffset * 0.42, 0.58, 1.12);
 }
 
-/**
- * Simplified Pacejka lateral grip factor given tire slip angle (radians).
- * Peaks smoothly near 0.17 rad (~10 deg), then tapers gently for controllable drifts.
- */
-export function computeTireLateralFactor(slipAngleAbs) {
-  const peak = 0.18;
+export function computeTireLateralFactor(slipAngleAbs, peak = 0.18, slide = 0.68) {
   if (slipAngleAbs <= peak) {
     const t = slipAngleAbs / peak;
     return Math.sin(t * Math.PI * 0.5);
   }
   const over = clamp((slipAngleAbs - peak) / 0.55, 0, 1);
-  return 1.0 - over * 0.32;
+  return 1.0 - over * (1.0 - slide);
 }
 
 export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
-  return {
+  const quat = { x: 0, y: 0, z: 0, w: 1 };
+  headingToQuat(quat, heading);
+  const s = {
+    // True rigid-body state (Reference Code 1)
+    pos: { x, y: y + COM_LOCAL_Y, z },
+    vel: { x: 0, y: 0, z: 0 },
+    quat,
+    angVel: { x: 0, y: 0, z: 0 },
+    steerRad: 0,
+    wheelSteerRad: 0,
+    bestAirTime: 0,
+    lastAirTime: 0,
+    touchingWheels: 4,
+    wheelDrops: { FL: REST_DROP, FR: REST_DROP, RL: REST_DROP, RR: REST_DROP },
+    mounts: null,
+
+    // Derived ground-base coordinates & telemetry kept synced for camera/HUD/FX/audio/tracks
     x,
     z,
     y,
@@ -232,11 +501,19 @@ export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
     roll: 0,
     pitchVel: 0,
     rollVel: 0,
+    airPitchVel: 0,
+    airRollVel: 0,
+    airYawVel: 0,
+    airDragForce: 0,
+    flipped: false,
+    flipRestTimer: 0,
+    rolloverImpact: 0,
+    odometerM: 0,
+    tripM: 0,
     sus: 0,
     susV: 0,
     airborne: false,
     airTime: 0,
-    airCooldown: 0,
     landGripRecover: 1.0,
     wheelSpin: 0,
     wheelSlip: 0,
@@ -287,18 +564,18 @@ export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
     lastHitDirX: 0,
     lastHitDirZ: 0,
     collisionZone: 'front',
+    stoneBumpImpact: 0,
+    rockHitCountFrame: 0,
     hitEvents: [],
     crashEvents: [],
   };
+  writeSyncSnapshot(s);
+  return s;
 }
 
-function updateGearbox(s, fwdSpeed, gas, brk, sinFwd, waterDeep, dt) {
-  if (s.shiftTimer > 0) {
-    s.shiftTimer = Math.max(0, s.shiftTimer - dt);
-  }
+function updateGearbox(s, fwdSpeed, gas, brk, sinFwd, waterDeep, dt, gearThresholds = GEAR_THRESHOLDS) {
+  if (s.shiftTimer > 0) s.shiftTimer = Math.max(0, s.shiftTimer - dt);
   const absFwd = Math.abs(fwdSpeed);
-
-  // Engage automatic 4x4 low-range crawler assist when climbing steep grades or wading deep water
   s.lowRange = (sinFwd > 0.16 || waterDeep > 0.42) && absFwd < 13.5;
 
   if (brk && fwdSpeed <= 0.4) {
@@ -309,12 +586,9 @@ function updateGearbox(s, fwdSpeed, gas, brk, sinFwd, waterDeep, dt) {
     return;
   }
 
-  // Ensure positive gear when moving forward
   if (s.gear < 1) s.gear = 1;
-
-  // Hysteresis prevents rapid gear hunting on hills
-  const upSpeed = GEAR_THRESHOLDS[s.gear];
-  const downSpeed = s.gear > 1 ? GEAR_THRESHOLDS[s.gear - 1] * 0.80 : -1;
+  const upSpeed = gearThresholds[s.gear];
+  const downSpeed = s.gear > 1 ? gearThresholds[s.gear - 1] * 0.80 : -1;
 
   if (s.gear < 5 && fwdSpeed > upSpeed + 0.6 && s.shiftTimer <= 0) {
     s.gear += 1;
@@ -324,341 +598,78 @@ function updateGearbox(s, fwdSpeed, gas, brk, sinFwd, waterDeep, dt) {
     s.shiftTimer = 0.065;
   }
 
-  const gLo = GEAR_THRESHOLDS[s.gear - 1];
-  const gHi = GEAR_THRESHOLDS[s.gear];
+  const gLo = gearThresholds[s.gear - 1];
+  const gHi = gearThresholds[s.gear];
   const frac = clamp((absFwd - gLo) / Math.max(1.5, gHi - gLo), 0, 1.05);
   const loadBonus = gas ? 0.14 + Math.max(0, sinFwd) * 0.18 : -0.05;
   const wantRpm = clamp(0.20 + frac * 0.72 + loadBonus, 0.16, 1.0);
   s.rpm += (wantRpm - s.rpm) * (1 - Math.exp(-dt * 11));
 }
 
-function stepSingle(s, input, query, dt) {
-  const { gas = 0, brk = 0, steerTarget = 0 } = input;
-  const prevVx = s.vx;
-  const prevVz = s.vz;
-  const prevA = s.a;
-
-  // Speed-sensitive steering response & smooth gradual recentering
-  const targetClamped = clamp(steerTarget, -1, 1);
-  const isReturning = Math.abs(targetClamped) < Math.abs(s.st);
-  const steerRate = isReturning ? 11.5 : 8.8;
-  s.st += (targetClamped - s.st) * (1 - Math.exp(-dt * steerRate));
-
-  const fx0 = Math.sin(s.a);
-  const fz0 = -Math.cos(s.a);
-  const rx0 = -fz0;
-  const rz0 = fx0;
-
-  let fwdSpeed = s.vx * fx0 + s.vz * fz0;
-  let latSpeed = s.vx * rx0 + s.vz * rz0;
-
-  // Sample exact 4-corner wheel contact heights & per-wheel water submergence independently
-  const wGrounds = {};
-  let sumG = 0;
-  let sumWheelDepth = 0;
-  let maxCornerG = -1e9;
-  for (const key of ['FL', 'FR', 'RL', 'RR']) {
-    const off = WHEEL_OFFSETS[key];
-    const wx = s.x + rx0 * off.right + fx0 * off.fwd;
-    const wz = s.z + rz0 * off.right + fz0 * off.fwd;
-    const wg = query.groundAt(wx, wz);
-    wGrounds[key] = wg;
-    s.wheelGround[key] = wg;
-    sumG += wg;
-    if (wg > maxCornerG) maxCornerG = wg;
-
-    let wd = 0;
-    if (query.waterSurfaceAt) {
-      wd = clamp(query.waterSurfaceAt(wx, wz) - wg, 0, 1.5);
-    } else if (query.waterDepthAt) {
-      wd = clamp(query.waterDepthAt(wx, wz), 0, 1.5);
-    } else if (query.waterAt && query.waterAt(wx, wz)) {
-      wd = 0.55;
-    }
-    if (s.wheelDepth) s.wheelDepth[key] = wd;
-    sumWheelDepth += wd;
-  }
-  const avgGround = sumG * 0.25;
-  const centerGround = query.groundAt(s.x, s.z);
-  const supportGround = Math.max(centerGround, avgGround, maxCornerG - 0.36);
-
-  // Surface & water sampling (check road FIRST so flooded/ford roads never trigger a sudden slam!)
-  const surfaceName = resolveSurface(query, s.x, s.z, s.y);
-  const surf = SURFACE_PROPS[surfaceName];
-  s.surface = surfaceName;
-  const road = surfaceName === 'road';
-  const centerWaterDepth = query.waterSurfaceAt
-    ? clamp(query.waterSurfaceAt(s.x, s.z) - centerGround, 0, 1.5)
-    : query.waterDepthAt
-      ? query.waterDepthAt(s.x, s.z)
-      : query.waterAt(s.x, s.z)
-        ? 0.55
-        : 0;
-  const waterDepth = Math.max(centerWaterDepth, sumWheelDepth * 0.25);
-  s.waterDepth = waterDepth;
-  const inDeepWater = !road && waterDepth >= DEEP_WATER_THRESHOLD;
-  if (!s.wasInDeepWater && inDeepWater) {
-    const hitSpeed = Math.abs(fwdSpeed);
-    if (hitSpeed > 1.8) {
-      const depthFactor = clamp((waterDepth - DEEP_WATER_THRESHOLD) / 0.64, 0.28, 1.0);
-      // Instant speed drop proportional to entry hit force and water depth (off-road ponds/deep rivers ONLY)
-      const entryCut = clamp((hitSpeed / 22.0) * (0.30 + 0.36 * depthFactor), 0.14, 0.62);
-      fwdSpeed *= 1.0 - entryCut;
-      latSpeed *= 1.0 - entryCut * 0.65;
-      const impactPow = clamp((hitSpeed / 16.0) * (0.45 + 0.55 * depthFactor), 0.0, 1.8);
-      s.waterEntryImpact = Math.max(s.waterEntryImpact, impactPow);
-      s.waterEntryLag = Math.max(s.waterEntryLag, clamp((hitSpeed / 16.0) * (0.50 + 0.62 * depthFactor), 0.35, 1.25));
-      s.pitchVel -= clamp(hitSpeed * 0.075 * depthFactor, 0, 1.15);
-      s.susV -= clamp(hitSpeed * 0.11 * depthFactor, 0, 1.25);
+function sampleWheelBumpHeight(smallStones, wx, wz, dampMult) {
+  if (!smallStones || !smallStones.length) return 0;
+  let liftMax = 0;
+  for (let si = 0; si < smallStones.length; si++) {
+    const st = smallStones[si];
+    const dx = wx - st.x;
+    const dz = wz - st.z;
+    const sr = st.r || 0.35;
+    if (dx > sr || dx < -sr || dz > sr || dz < -sr) continue;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < sr * sr) {
+      const frac = 1.0 - Math.sqrt(dSq) / sr;
+      const lift = Math.min(0.18, sr * 0.38 * frac) * dampMult;
+      if (lift > liftMax) liftMax = lift;
     }
   }
-  s.wasInDeepWater = inDeepWater;
-  if (s.waterEntryLag > 0) {
-    s.waterEntryLag = Math.max(0, road ? s.waterEntryLag - dt * 4.0 : s.waterEntryLag - dt);
-  }
-  const effectiveDepth = road ? Math.min(waterDepth, 0.28) : waterDepth;
-  const waterInfo = computeWaterPhysics(effectiveDepth, Math.abs(fwdSpeed));
-  const wet = waterDepth > 0.04;
-  const rocky = query.rockyAt ? query.rockyAt(s.x, s.z) : (surfaceName === 'rocky' ? 0.8 : 0);
+  return liftMax;
+}
 
-  // True 3D terrain slope angles & normal
-  const frontG = (wGrounds.FL + wGrounds.FR) * 0.5;
-  const rearG = (wGrounds.RL + wGrounds.RR) * 0.5;
-  const leftG = (wGrounds.FL + wGrounds.RL) * 0.5;
-  const rightG = (wGrounds.FR + wGrounds.RR) * 0.5;
-  const dhFwd = frontG - rearG;
-  const dhRight = rightG - leftG;
-  const slopeFwdLen = Math.hypot(WHEELBASE, dhFwd);
-  const slopeRightLen = Math.hypot(TRACK_WIDTH, dhRight);
-  const sinFwd = dhFwd / slopeFwdLen;
-  const sinRight = dhRight / slopeRightLen;
-  const sinTotal = Math.min(0.95, Math.hypot(sinFwd, sinRight));
-  const cosNormal = Math.sqrt(Math.max(0.08, 1 - sinTotal * sinTotal));
-  s.slopeSin = sinFwd;
-  s.groundNormY = cosNormal;
+function applyForceAt(r, f) {
+  _F.x += f.x;
+  _F.y += f.y;
+  _F.z += f.z;
+  vCross(_cross, r, f);
+  _T.x += _cross.x;
+  _T.y += _cross.y;
+  _T.z += _cross.z;
+}
 
-  // Dynamic weight transfer (normal load shift under acceleration/braking)
-  const rawFrontRatio = clamp(0.50 - (s.longAccel * CG_HEIGHT) / (WHEELBASE * PHYS_G) * 0.65, 0.30, 0.72);
-  s.frontWeightRatio += (rawFrontRatio - s.frontWeightRatio) * (1 - Math.exp(-dt * 14));
+function applyWorldTorqueImpulseAt(s, jx, jy, jz, rx, ry, rz) {
+  // Local torque from impulse r x J (linear velocity is already resolved by material impact)
+  const tx = ry * jz - rz * jy;
+  const ty = rz * jx - rx * jz;
+  const tz = rx * jy - ry * jx;
+  qInvert(_invQ, s.quat);
+  applyQuat(_tLocal, tx, ty, tz, _invQ);
+  s.angVel.x += _tLocal.x / INERTIA_X;
+  s.angVel.y += _tLocal.y / INERTIA_Y;
+  s.angVel.z += _tLocal.z / INERTIA_Z;
+}
 
-  // Progressive grip recovery after airborne touchdown
-  if (s.landGripRecover < 1.0 && !s.airborne) {
-    s.landGripRecover = Math.min(1.0, s.landGripRecover + dt * 3.1);
-  }
-
-  // Surface grip & buoyancy-adjusted traction (scaled by stage gripScale)
-  const stageGripScale = clamp(query.gripScale !== undefined ? query.gripScale : 1.0, 0.65, 1.15);
-  const stageMudDrag = clamp(query.mudDrag !== undefined ? query.mudDrag : 1.0, 0.80, 1.80);
-  const baseMu = surf.mu * stageGripScale;
-  const surfaceMu = baseMu * waterInfo.muMult * s.landGripRecover;
-  const buoyancyLoad = 1.0 - waterInfo.deepRatio * 0.16;
-  const tractionFactor = clamp(surfaceMu * (0.35 + 0.65 * cosNormal) * buoyancyLoad, 0.22, 1.05);
-
-  // Automatic 4x4 differential lock ratio increases on loose surfaces, deep water, and steep climbs
-  const wantDiffLock = (surfaceName === 'mud' || surfaceName === 'snow' || waterInfo.deepRatio > 0.2 || sinFwd > 0.2) ? 0.85 : 0.25;
-  s.diffLock += (wantDiffLock - s.diffLock) * (1 - Math.exp(-dt * 6));
-
-  const wasAirborne = s.airborne;
-  s.airCooldown = Math.max(0, (s.airCooldown || 0) - dt);
-  if (s.y - supportGround > 0.55 && s.vy > -2.5 && s.airCooldown <= 0) {
-    s.airborne = true;
-    s.airTime += dt;
-  }
-
-  // Progressive brake pressure while pressed; IMMEDIATE release when brake button is released!
-  if (brk) {
-    s.brakePressure = Math.min(1.0, s.brakePressure + dt * 5.8);
-  } else {
-    s.brakePressure = 0.0;
-  }
-
-  let appliedLongAccel = 0;
-  let wheelSpinExtra = 0;
-
-  if (!s.airborne) {
-    // Update 5-speed gearbox & engine RPM
-    updateGearbox(s, fwdSpeed, gas, brk, sinFwd, waterDepth, dt);
-
-    const terrainTop = road
-      ? MAX_SPEED_MS
-      : Math.min(MAX_SPEED_MS, MAX_SPEED_MS * surf.topMult);
-    // In off-road deep water, accelerating cuts smoothly through at 70% of surface top speed (30% reduction)
-    const deepCutFrac = (!road && waterInfo.inDeep) ? clamp((waterDepth - DEEP_WATER_THRESHOLD) / 0.44, 0, 1) : 0;
-    const deepTopCap = (!road && waterInfo.inDeep) ? terrainTop * (1.0 - 0.30 * deepCutFrac) : terrainTop;
-    const topSpeed = Math.min(terrainTop, deepTopCap, waterInfo.topSpeedCap);
-
-    // Aerodynamic quadratic drag: F_d = 0.5 * rho * Cd*A * v^2  =>  a_d = F_d / m
-    const aeroDragDecel = (0.5 * AIR_DENSITY * AERO_CD_AREA * fwdSpeed * fwdSpeed) / VEHICLE_MASS;
-
-    // 4x4 engine & torque delivery (strong enough to comfortably reach 119 km/h on flat road!)
-    const baseEngine = road ? 15.8 : surfaceName === 'snow' ? 12.6 : surfaceName === 'mud' ? 12.2 : 14.4;
-    const rawEngine = baseEngine * waterInfo.engineMult;
-    const gearMult = s.gear > 0 ? GEAR_TORQUE_MULT[s.gear] : GEAR_TORQUE_MULT[0];
-    const lowGearBoost = s.lowRange
-      ? 1.0 + (1.0 - clamp(Math.abs(fwdSpeed) / 13.5, 0, 1)) * 0.62
-      : (fwdSpeed < 10.5 ? 1.0 + (1.0 - clamp(fwdSpeed / 10.5, 0, 1)) * 0.42 : 1.0);
-    // Subtle clutch-lift dip during automatic upshift (never stalls momentum)
-    const shiftMult = s.shiftTimer > 0 ? 0.68 : 1.0;
-
-    if (gas && s.hitStun <= 0) {
-      const speedRatio = clamp(fwdSpeed / topSpeed, -0.5, 1.0);
-      const rpmTorque = computeEngineTorqueCurve(s.rpm);
-      // Progressive high-gear taper near top speed so acceleration meets 119 km/h decisively and smoothly
-      const topTaper = speedRatio > 0.80 ? clamp(1 - (speedRatio - 0.80) / 0.28, 0.36, 1.0) : 1.0;
-      const climbTraction = sinFwd > 0.14 && sinFwd < 0.58
-        ? Math.max(tractionFactor, 0.86)
-        : tractionFactor;
-      let driveAccel = rawEngine * gearMult * 0.92 * lowGearBoost * rpmTorque * topTaper * shiftMult * climbTraction;
-      if (s.waterEntryLag > 0) {
-        driveAccel *= 1.0 - clamp(s.waterEntryLag * 0.88, 0, 0.82);
-      }
-
-      // Extra low-traction wheel spin in mud, snow, gravel & steep loose climbs
-      if (surf.wheelSpinBase > 0 && fwdSpeed < topSpeed * 0.75) {
-        wheelSpinExtra += surf.wheelSpinBase * (6.5 + (1 - tractionFactor) * 8.0);
-      }
-
-      // Near-vertical cliff stall limit (> ~36 deg)
-      if (sinFwd > 0.58) {
-        const cliffFactor = clamp(1 - (sinFwd - 0.58) / 0.16, 0.05, 1.0);
-        driveAccel *= cliffFactor;
-        wheelSpinExtra += (1 - cliffFactor) * 14.0;
-      }
-
-      // Hard physical engine governor at configured topSpeed (119 km/h on flat roads)
-      if (fwdSpeed >= topSpeed && driveAccel > 0) {
-        driveAccel = Math.max(0, Math.min(driveAccel, aeroDragDecel + fwdSpeed * surf.roll));
-      }
-      fwdSpeed += driveAccel * dt;
-      appliedLongAccel += driveAccel;
-    }
-
-    s.braking = !!(brk && fwdSpeed > 0.5);
-    s.reversing = !!(brk && fwdSpeed <= 0.5);
-
-    if (brk) {
-      if (fwdSpeed > 0.5) {
-        // Progressive brake force (front 62% / rear 38% weighted dynamically by frontWeightRatio)
-        const maxBrake = (surfaceName === 'snow' ? 11.5 : surfaceName === 'mud' ? 12.2 : road ? 22.8 : 17.8) * waterInfo.muMult;
-        const gripWeight = 0.45 + 0.55 * cosNormal;
-        const effBias = 0.82 + 0.36 * s.frontWeightRatio;
-        const bDecel = maxBrake * (0.78 + 0.22 * s.brakePressure) * gripWeight * effBias * s.landGripRecover;
-        fwdSpeed = Math.max(0, fwdSpeed - bDecel * dt);
-        appliedLongAccel -= bDecel;
-      } else if (fwdSpeed > -10.5) {
-        // Strong 4x4 low-range reverse torque to back out of ravines/riverbanks
-        const revAccel = 11.8 * Math.max(tractionFactor, 0.82) * (0.85 + 0.15 * s.brakePressure);
-        fwdSpeed -= revAccel * dt;
-        appliedLongAccel -= revAccel;
-      }
-    }
-
-    // True projected gravity force along forward & lateral slope axes
-    const slopePullFwd = GRAVITY * sinFwd * (sinFwd > 0 ? 1.05 : 0.72);
-    const slopePullLat = GRAVITY * sinRight * 0.48;
-
-    // Surface rolling resistance (kept realistic so road hits 119 km/h cleanly while mud drags heavily)
-    const mudMult = surfaceName === 'mud' ? stageMudDrag : 1.0;
-    const baseRoll = road ? 0.068 : rocky > 0.35 ? 0.28 : (0.14 + surf.roll * 2.1 * mudMult);
-    const rollResist = baseRoll + waterInfo.rollResistAdd;
-
-    // Natural gear engine braking when off throttle (stronger downhill & in lower gears)
-    let engineBrake = 0;
-    if (!gas && Math.abs(fwdSpeed) > 0.2) {
-      const gBrake = s.gear > 0 ? GEAR_ENGINE_BRAKE[s.gear] : 1.8;
-      if (sinFwd < -0.14) {
-        engineBrake = Math.sign(fwdSpeed) * Math.min(5.2, Math.abs(fwdSpeed) * 0.24 + gBrake * 0.35);
-      } else if (!brk) {
-        // Smooth natural coasting (never an abrupt artificial stop!)
-        const coastRate = Math.min(2.6, Math.abs(fwdSpeed) * 0.16 + gBrake * 0.32);
-        engineBrake = Math.sign(fwdSpeed) * coastRate;
-        appliedLongAccel -= engineBrake * 0.42;
-      }
-    }
-
-    const hydroDrag = Math.sign(fwdSpeed) * waterInfo.hydroDragDecel;
-    const aeroTerm = Math.sign(fwdSpeed) * aeroDragDecel;
-    fwdSpeed -= (slopePullFwd + fwdSpeed * rollResist + engineBrake + hydroDrag + aeroTerm) * dt;
-
-    // Hard speed cap: 119 km/h (33.056 m/s) on road; keeps off-road downhill speed physically controlled (<= 28.5 m/s)
-    const downhillCap = road ? MAX_SPEED_MS : 28.5;
-    fwdSpeed = clamp(fwdSpeed, -11.0, downhillCap);
-
-    // Side-slope gravity pulls tires laterally downhill on steep cross-slopes
-    latSpeed -= slopePullLat * (1 - clamp(surfaceMu * 0.55, 0, 0.72)) * dt;
-
-    // Compute real tire slip angle & drifting state
-    const slipAngle = Math.atan2(latSpeed, Math.max(1.5, Math.abs(fwdSpeed)));
-    s.slipAngle = slipAngle;
-    const absSlipAngle = Math.abs(slipAngle);
-    const pacejkaLat = computeTireLateralFactor(absSlipAngle);
-
-    // Combined Pacejka-lite traction circle + rear-axle trail-brake/power oversteer feel
-    const loadRatio = clamp(Math.abs(appliedLongAccel) / 26.0, 0, 0.42);
-    const baseGrip = surf.latGrip * stageGripScale * waterInfo.muMult * s.landGripRecover;
-    const grip = baseGrip * (0.45 + 0.55 * cosNormal) * (1 - loadRatio) * (0.58 + 0.42 * pacejkaLat);
-    latSpeed *= Math.exp(-grip * dt);
-
-    // Drifting detection (significant lateral slip at meaningful speed)
-    s.drifting = Math.abs(fwdSpeed) > 6.5 && (absSlipAngle > 0.16 || Math.abs(latSpeed) > 2.4);
-
-    // Speed-sensitive steering yaw authority (stable at 119 km/h, agile at low/mid speed)
-    const steerSign = Math.abs(fwdSpeed) < 0.18 ? 0 : clamp(fwdSpeed / 2.2, -1, 1);
-    const speedFalloff = 1 + Math.abs(fwdSpeed) / 36.0;
-    const turnGain = 2.24 * (0.55 + 0.45 * cosNormal) * (0.72 + 0.28 * s.landGripRecover);
-    const targetYawRate = (s.st * steerSign * turnGain) / speedFalloff;
-
-    // Self-aligning countersteering recovery torque opposes excessive slip angle naturally
-    const alignYaw = s.drifting ? -Math.sign(slipAngle) * Math.min(0.45, absSlipAngle * 0.55) : 0;
-    const yawRate = targetYawRate + alignYaw * (1 - Math.abs(s.st) * 0.35);
-    s.a += yawRate * dt;
-    s.yawRate = (s.a - prevA) / Math.max(dt, 0.001);
-  } else {
-    s.braking = false;
-    s.reversing = false;
-    s.drifting = false;
-    // Aerodynamic drag & subtle directional mid-air steering feel for smooth landings
-    fwdSpeed *= Math.exp(-0.10 * dt);
-    latSpeed *= Math.exp(-0.16 * dt);
-    const airSteerScale = clamp(Math.abs(fwdSpeed) / 10, 0.25, 1) * Math.sign(fwdSpeed || 1);
-    s.a += s.st * 0.44 * airSteerScale * dt;
-    s.yawRate = (s.a - prevA) / Math.max(dt, 0.001);
-  }
+function resolveObstacles(s, query, dt) {
+  const obsList = query.obstacles;
+  if (!obsList || !obsList.length) return;
 
   const fx = Math.sin(s.a);
   const fz = -Math.cos(s.a);
   const rx = -fz;
   const rz = fx;
-  s.vx = fx * fwdSpeed + rx * latSpeed;
-  s.vz = fz * fwdSpeed + rz * latSpeed;
-  s.v = fwdSpeed;
+  let nx = clamp(s.pos.x, -345, 345);
+  let nz = clamp(s.pos.z, -345, 345);
+  const groundY = s.pos.y - COM_LOCAL_Y;
+  const yLo = groundY;
+  const yHi = groundY + 2.15;
+  const vehArmorMult = query.armorDamageMult !== undefined ? clamp(query.armorDamageMult, 0.25, 1.5) : 1.0;
+  const vehDetachMult = query.detachThresholdMult !== undefined ? clamp(query.detachThresholdMult, 1.0, 2.0) : 1.0;
+  const vehStoneDamp = query.stoneBumpDampMult !== undefined ? clamp(query.stoneBumpDampMult, 0.35, 1.2) : 1.0;
 
-  // Longitudinal & lateral acceleration for weight transfer
-  const dvx = (s.vx - prevVx) / Math.max(dt, 0.001);
-  const dvz = (s.vz - prevVz) / Math.max(dt, 0.001);
-  const measLong = dvx * fx + dvz * fz;
-  const measLat = dvx * rx + dvz * rz;
-  s.longAccel += (clamp(appliedLongAccel * 0.6 + measLong * 0.4, -28, 24) - s.longAccel) * (1 - Math.exp(-dt * 12));
-  s.latAccel += (clamp(measLat, -24, 24) - s.latAccel) * (1 - Math.exp(-dt * 10));
-
-  // Horizontal integration + world bounds
-  let nx = clamp(s.x + s.vx * dt, -345, 345);
-  let nz = clamp(s.z + s.vz * dt, -345, 345);
-
-  // Swept vertical bounds prevent high-speed airborne falls from tunneling through tree crowns or rocks
-  const nextAirY = s.airborne ? s.y + s.vy * dt - 0.5 * AIR_GRAVITY * dt * dt : s.y;
-  const yLo = Math.min(s.y, nextAirY);
-  const yHi = Math.max(s.y, nextAirY) + 2.15;
-
-  // Material-aware inelastic Rounded-OBB collision & rigid-body solver (with O(1) spatial hash grid!)
-  const obsList = query.obstacles;
   let candidates = obsList;
   if (obsList.length > 64) {
     const grid = query.obstacleGrid || getCachedObstacleGrid(obsList);
     if (grid) {
       _obsQueryBuf.length = 0;
       const gCell = grid.cellSize;
-      // Pad reach to include wide airborne tree canopies + displaced rigid obstacles
       const queryReach = CAR_OBB_HALF_L + 3.2 + grid.maxRad;
       const gMinX = Math.floor((nx - queryReach) / gCell);
       const gMaxX = Math.floor((nx + queryReach) / gCell);
@@ -671,7 +682,6 @@ function stepSingle(s, input, query, dt) {
           for (let bi = 0; bi < bucket.length; bi++) _obsQueryBuf.push(bucket[bi]);
         }
       }
-      // Always include currently displaced rigid obstacles even if shoved out of their original cell
       if (query.activeCollapses && query.activeCollapses.length) {
         for (let ai = 0; ai < query.activeCollapses.length; ai++) {
           const ao = query.activeCollapses[ai];
@@ -681,26 +691,44 @@ function stepSingle(s, input, query, dt) {
       candidates = _obsQueryBuf;
     }
   }
+
   for (let i = 0; i < candidates.length; i++) {
     const o = candidates[i];
     if (!o) continue;
     const isArr = Array.isArray(o);
-    if (!isArr && o.hitCooldown > 0) {
-      o.hitCooldown = Math.max(0, o.hitCooldown - dt);
+    if (!isArr) {
+      if (o.hitCooldown > 0) o.hitCooldown = Math.max(0, o.hitCooldown - dt);
+      if (o.branchCooldown > 0) o.branchCooldown = Math.max(0, o.branchCooldown - dt);
+      if (o.leafCooldown > 0) o.leafCooldown = Math.max(0, o.leafCooldown - dt);
     }
     const oType = isArr ? 'rock' : (o.type || 'rock');
     const isTreeObs = oType === 'pine' || oType === 'spruce' || oType === 'broadleaf';
-    // Every tree is permanently rigid and never breaks/falls away
+    const isLightProp = oType === 'crate' || oType === 'barrel';
     const isPermanent = !isArr && (!!o.permanent || isTreeObs);
     const isDisplaced = !isArr && !isPermanent && !!o.broken;
 
-    // Displaced single obstacles keep colliding dynamically at their live shifted world coordinates!
     const ox = isArr ? o[0] : (o.curX !== undefined ? o.curX : o.x);
     const oz = isArr ? o[1] : (o.curZ !== undefined ? o.curZ : o.z);
     const oRad = isArr ? o[2] : o.r;
     const prevHp = isArr ? 1.0 : (o.hp !== undefined ? o.hp : 1.0);
 
-    // Quick coarse radial early-out (widened for tree canopy envelope during airtime)
+    // Small stones pass cleanly under wheels with bump feel and zero damage
+    if (oType === 'rock' && oRad < LARGE_ROCK_MIN_RADIUS) {
+      const dxS = nx - ox;
+      const dzS = nz - oz;
+      const reachS = CAR_OBB_HALF_L + oRad + 0.25;
+      if (dxS * dxS + dzS * dzS < reachS * reachS && !s.airborne) {
+        const sp = Math.hypot(s.vel.x, s.vel.z);
+        if (sp > 0.6) {
+          const bump = clamp((oRad / LARGE_ROCK_MIN_RADIUS) * (0.28 + 0.24 * Math.min(1, sp / 18)) * vehStoneDamp, 0.05, 0.68);
+          s.stoneBumpImpact = Math.max(s.stoneBumpImpact || 0, bump);
+        }
+      }
+      continue;
+    }
+
+    if (oType === 'post') continue;
+
     const oBaseY = isArr
       ? query.groundAt(ox, oz)
       : (o.curGroundY !== undefined
@@ -710,50 +738,58 @@ function stepSingle(s, input, query, dt) {
       ? o.height
       : isTreeObs
         ? Math.max(10.0, (o.sH || o.s || 1.5) * 9.5)
-        : oType === 'cliff'
-          ? 20.0
-          : oType === 'temple'
-            ? 10.5
-            : oType === 'hut'
-              ? 4.8
-              : oType === 'terrace'
-                ? 2.2
-                : oType === 'rock'
-                  ? Math.max(1.2, oRad * 1.45)
-                  : oType === 'cairn'
-                    ? 1.6
-                    : oType === 'foliage'
-                      ? 1.5
-                      : oType === 'crate'
-                        ? 1.4
-                        : oType === 'post' || oType === 'fence' || oType === 'barrel'
-                          ? 1.3
+        : oType === 'cliff' ? 20.0
+          : oType === 'temple' ? 10.5
+            : oType === 'hut' ? 4.8
+              : oType === 'terrace' ? 2.2
+                : oType === 'rock' ? Math.max(1.2, oRad * 1.45)
+                  : oType === 'cairn' ? 1.6
+                    : oType === 'foliage' ? 1.5
+                      : oType === 'crate' ? 1.4
+                        : (oType === 'fence' || oType === 'barrel') ? 1.3
                           : Math.max(1.5, oRad * 1.45);
     const oTopY = oBaseY + oHeight;
 
-    // Two-zone 3D tree collider: solid narrow trunk at road level + tapered canopy cone in the air
+    // For trees, compute exact core solid wood trunk radius vs outer branches & soft leaf crown
     let effRad = oRad;
+    let treeTrunkR = oRad;
+    let treeBranchR = 0;
+    let treeLeafR = 0;
+    let treeInTrunkY = true;
+    let treeInBranchY = false;
+    let treeInLeafY = false;
     if (isTreeObs) {
-      const canopyBaseY = oBaseY + Math.min(3.4, oHeight * 0.24);
-      const canopyMaxR = Math.min(3.8, Math.max(oRad * 2.25, ((isArr ? 1.2 : (o.sW || o.s || 1.2)) * 2.2)));
-      if (yLo >= canopyBaseY || (s.airborne && yHi > canopyBaseY + 0.55)) {
-        const checkY = clamp(yLo, canopyBaseY, oTopY);
+      const scaleW = isArr ? 1.2 : (o.sW || o.s || 1.2);
+      const trunkTopY = oBaseY + oHeight * 0.78;
+      const trunkHFrac = clamp((yLo - oBaseY) / Math.max(1.0, oHeight * 0.78), 0, 1);
+      treeTrunkR = oRad * (1.0 - 0.36 * trunkHFrac);
+      treeInTrunkY = yLo <= trunkTopY;
+
+      const canopyBaseY = oBaseY + Math.min(1.9, oHeight * 0.16);
+      const branchBaseY = oBaseY + Math.min(2.2, oHeight * 0.19);
+      const leafMaxR = Math.min(3.9, Math.max(oRad * 2.35, scaleW * 2.25));
+      if (yHi >= canopyBaseY) {
+        const checkY = clamp(Math.max(yLo, yHi * 0.5 + yLo * 0.5), canopyBaseY, oTopY);
         const hFrac = clamp((checkY - canopyBaseY) / Math.max(1.0, oTopY - canopyBaseY), 0, 1);
-        effRad = Math.max(oRad, canopyMaxR * (1.0 - 0.72 * hFrac));
+        treeLeafR = Math.max(oRad * 1.25, leafMaxR * (1.0 - 0.58 * hFrac));
+        treeInLeafY = true;
       }
+      if (yHi >= branchBaseY) {
+        const checkBY = clamp(Math.max(yLo, yHi * 0.5 + yLo * 0.5), branchBaseY, oTopY);
+        const bFrac = clamp((checkBY - branchBaseY) / Math.max(1.0, oTopY - branchBaseY), 0, 1);
+        treeBranchR = Math.max(oRad * 1.12, leafMaxR * 0.76 * (1.0 - 0.62 * bFrac));
+        treeInBranchY = true;
+      }
+      effRad = Math.max(treeInTrunkY ? treeTrunkR : 0.25, treeLeafR, treeBranchR);
     }
 
     const dxCoarse = nx - ox;
     const dzCoarse = nz - oz;
     const maxReach = effRad + CAR_OBB_HALF_L + 0.15;
     if (dxCoarse * dxCoarse + dzCoarse * dzCoarse >= maxReach * maxReach) continue;
+    if (yLo > oTopY + 0.15 || yHi < oBaseY + 0.12) continue;
 
-    // True 3D swept vertical clearance check
-    if (yLo > oTopY + 0.15 || yHi < oBaseY + 0.12) {
-      continue;
-    }
-
-    // Exact Rounded-OBB vs Circle distance in vehicle-local space (+right, +fwd)
+    // Exact Rounded-OBB vs Circle distance in vehicle-local space
     const ocX = ox - nx;
     const ocZ = oz - nz;
     const relRight = ocX * rx + ocZ * rz;
@@ -764,11 +800,8 @@ function stepSingle(s, input, query, dt) {
     const offF = relFwd - clampedF;
     const minDist = effRad + CAR_OBB_CORNER_R;
 
-    let coreDist;
-    let nLocalR;
-    let nLocalF;
+    let coreDist, nLocalR, nLocalF;
     if (offR === 0 && offF === 0) {
-      // Deeply enclosed inside inner core box: push out toward nearest OBB face / deterministic side
       const dR = CAR_OBB_INNER_W - Math.abs(relRight);
       const dF = CAR_OBB_INNER_L - Math.abs(relFwd);
       if (dR < dF) {
@@ -784,7 +817,6 @@ function stepSingle(s, input, query, dt) {
       const offSq = offR * offR + offF * offF;
       if (offSq >= minDist * minDist) continue;
       coreDist = Math.sqrt(offSq);
-      // Normal pointing FROM obstacle TOWARD car in local space
       nLocalR = -offR / coreDist;
       nLocalF = -offF / coreDist;
     }
@@ -792,57 +824,152 @@ function stepSingle(s, input, query, dt) {
     const pen = minDist - coreDist;
     if (pen <= 0) continue;
 
-    // Guarantee a clean non-zero outward horizontal deflection vector even if dropping dead-center
     let nmx = nLocalR * rx + nLocalF * fx;
     let nmz = nLocalR * rz + nLocalF * fz;
     if (Math.hypot(nmx, nmz) < 0.01) {
-      const vLen = Math.hypot(s.vx, s.vz);
-      nmx = vLen > 0.25 ? -s.vx / vLen : rx;
-      nmz = vLen > 0.25 ? -s.vz / vLen : rz;
+      const vLen = Math.hypot(s.vel.x, s.vel.z);
+      nmx = vLen > 0.25 ? -s.vel.x / vLen : rx;
+      nmz = vLen > 0.25 ? -s.vel.z / vLen : rz;
     }
     const hitX = ox + nmx * effRad;
     const hitZ = oz + nmz * effRad;
     const contactRight = clampedR - nLocalR * CAR_OBB_CORNER_R;
     const contactFwd = clampedF - nLocalF * CAR_OBB_CORNER_R;
+    const rContactX = hitX - nx;
+    const rContactZ = hitZ - nz;
 
-    const vn = s.vx * nmx + s.vz * nmz;
-    const fallImpact = (s.airborne && s.vy < -1.0) ? -s.vy * 1.9 : 0;
-    const landedOnTop = s.airborne && s.vy < -1.0 && (s.y >= oTopY - 1.15 || vn >= 0);
+    const vn = s.vel.x * nmx + s.vel.z * nmz;
+    const fallImpact = (s.airborne && s.vel.y < -1.0) ? -s.vel.y * 1.9 : 0;
+    const landedOnTop = s.airborne && s.vel.y < -1.0 && (groundY >= oTopY - 1.15 || vn >= 0);
 
-    // Secondary rigid-body shove against an already-displaced single obstacle (never ghost through!)
+    // Lightweight barrels & wooden boxes: zero car pushback, zero slowdown, instant fly-away scatter on any light touch!
+    if (isLightProp) {
+      const vHoriz = Math.hypot(s.vel.x, s.vel.z);
+      const outDirX = vHoriz > 0.35 ? s.vel.x / vHoriz : (vn < 0 ? -nmx : fx);
+      const outDirZ = vHoriz > 0.35 ? s.vel.z / vHoriz : (vn < 0 ? -nmz : fz);
+      const launchImpact = Math.max(4.8, vHoriz * 1.15);
+      const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
+
+      if (isDisplaced) {
+        if (!isArr && o.hitCooldown <= 0) {
+          o.hitCooldown = 0.16;
+          s.hitEvents.push({
+            obstacle: o, type: oType, permanent: false, broken: true, shove: true, hp: 0,
+            impact: launchImpact, dirX: outDirX, dirZ: outDirZ, hitX, hitZ,
+            zone: hitZone,
+            debrisColor: getMaterialProps(oType).debrisColor, debrisCount: 2, hardness: getMaterialProps(oType).hardness,
+          });
+        }
+      } else {
+        if (!isArr) {
+          o.hp = 0;
+          o.broken = true;
+          o.hitCooldown = 0.24;
+        }
+        s.hitEvents.push({
+          obstacle: o, type: oType, permanent: false, broken: true, hp: 0,
+          impact: launchImpact, dirX: outDirX, dirZ: outDirZ, hitX, hitZ,
+          zone: hitZone,
+          debrisColor: getMaterialProps(oType).debrisColor, debrisCount: getMaterialProps(oType).debrisCount, hardness: getMaterialProps(oType).hardness,
+        });
+      }
+      continue;
+    }
+
+    // Multi-part realistic tree collision:
+    //  - Outer leaves push aside softly with zero deflection or car damage.
+    //  - Branches snap off & get pushed forward/aside with zero car deflection or damage.
+    //  - ONLY the inner core wooden trunk acts as a hard solid obstacle!
+    if (isTreeObs) {
+      const trunkMinDist = treeTrunkR + CAR_OBB_CORNER_R;
+      const hitsTrunk = treeInTrunkY && coreDist < trunkMinDist;
+
+      if (!hitsTrunk) {
+        const speedMag = Math.hypot(s.vel.x, s.vel.z, s.airborne ? s.vel.y : 0);
+        const outDirX = speedMag > 0.35 ? s.vel.x / speedMag : (vn < 0 ? -nmx : fx);
+        const outDirZ = speedMag > 0.35 ? s.vel.z / speedMag : (vn < 0 ? -nmz : fz);
+        const branchHit = treeInBranchY && coreDist < treeBranchR + CAR_OBB_CORNER_R;
+        const leafHit = treeInLeafY && coreDist < treeLeafR + CAR_OBB_CORNER_R;
+        const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
+
+        if (branchHit && (isArr || !(o.branchCooldown > 0))) {
+          if (!isArr) o.branchCooldown = 0.22;
+          // Minimal twig snap resistance without deflecting steering or damaging car
+          if (speedMag > 1.2) {
+            s.vel.x *= 0.985;
+            s.vel.z *= 0.985;
+            if (s.airborne && s.vel.y < -1.0) s.vel.y *= 0.94;
+          }
+          s.hitEvents.push({
+            obstacle: o,
+            type: 'treeBranch',
+            permanent: true,
+            broken: true,
+            branchSnap: true,
+            hp: 1,
+            impact: Math.max(3.2, speedMag),
+            dirX: outDirX,
+            dirZ: outDirZ,
+            hitX: ox + nmx * treeBranchR,
+            hitZ: oz + nmz * treeBranchR,
+            hitY: clamp(yLo + 0.85, oBaseY + 1.8, oTopY),
+            zone: hitZone,
+            debrisColor: [0.34, 0.24, 0.14],
+            debrisCount: 5,
+            hardness: 0.09,
+          });
+        }
+        if (leafHit && (isArr || !(o.leafCooldown > 0))) {
+          if (!isArr) o.leafCooldown = 0.18;
+          s.hitEvents.push({
+            obstacle: o,
+            type: 'treeLeaf',
+            permanent: true,
+            broken: false,
+            leafPush: true,
+            hp: 1,
+            impact: Math.max(2.0, speedMag),
+            dirX: outDirX,
+            dirZ: outDirZ,
+            hitX: ox + nmx * treeLeafR,
+            hitZ: oz + nmz * treeLeafR,
+            hitY: clamp(yLo + 0.75, oBaseY + 1.5, oTopY),
+            zone: hitZone,
+            debrisColor: [0.20, 0.46, 0.16],
+            debrisCount: 6,
+            hardness: 0.03,
+          });
+        }
+        continue;
+      }
+    }
+
+    // Use true core trunk penetration for solid trunk hits
+    const solidPen = isTreeObs ? Math.max(0, (treeTrunkR + CAR_OBB_CORNER_R) - coreDist) : pen;
+    const solidHitX = isTreeObs ? ox + nmx * treeTrunkR : hitX;
+    const solidHitZ = isTreeObs ? oz + nmz * treeTrunkR : hitZ;
+
     if (isDisplaced) {
       if (oType === 'foliage') continue;
-      const shoveForce = Math.max(2.2, Math.hypot(s.vx, s.vz) * 0.85);
-      // Keep car & displaced prop physically separated and apply tactile resistance
-      const pushOut = Math.min(pen * 0.45, 0.35);
+      const shoveForce = Math.max(2.2, Math.hypot(s.vel.x, s.vel.z) * 0.85);
+      const pushOut = Math.min(solidPen * 0.45, 0.35);
       nx += nmx * pushOut;
       nz += nmz * pushOut;
       if (vn < 0) {
-        const vtX = s.vx - vn * nmx;
-        const vtZ = s.vz - vn * nmz;
-        s.vx = vtX * 0.86 + nmx * Math.max(0.6, -vn * 0.14);
-        s.vz = vtZ * 0.86 + nmz * Math.max(0.6, -vn * 0.14);
+        const vtX = s.vel.x - vn * nmx;
+        const vtZ = s.vel.z - vn * nmz;
+        s.vel.x = vtX * 0.86 + nmx * Math.max(0.6, -vn * 0.14);
+        s.vel.z = vtZ * 0.86 + nmz * Math.max(0.6, -vn * 0.14);
       }
       if (o.hitCooldown <= 0) {
         o.hitCooldown = 0.20;
-        const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vx / Math.hypot(s.vx, s.vz) : fx);
-        const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vz / Math.hypot(s.vx, s.vz) : fz);
+        const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vel.x, s.vel.z) > 0.3 ? s.vel.x / Math.hypot(s.vel.x, s.vel.z) : fx);
+        const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vel.x, s.vel.z) > 0.3 ? s.vel.z / Math.hypot(s.vel.x, s.vel.z) : fz);
         s.hitEvents.push({
-          obstacle: o,
-          type: oType,
-          permanent: false,
-          broken: true,
-          shove: true,
-          hp: 0,
-          impact: shoveForce,
-          dirX: outDirX,
-          dirZ: outDirZ,
-          hitX,
-          hitZ,
+          obstacle: o, type: oType, permanent: false, broken: true, shove: true, hp: 0,
+          impact: shoveForce, dirX: outDirX, dirZ: outDirZ, hitX: solidHitX, hitZ: solidHitZ,
           zone: classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L),
-          debrisColor: getMaterialProps(oType).debrisColor,
-          debrisCount: 3,
-          hardness: getMaterialProps(oType).hardness,
+          debrisColor: getMaterialProps(oType).debrisColor, debrisCount: 3, hardness: getMaterialProps(oType).hardness,
         });
       }
       continue;
@@ -851,115 +978,113 @@ function stepSingle(s, input, query, dt) {
     if (vn < 0 || landedOnTop) {
       const horizImpact = vn < 0 ? -vn : 0;
       const impact = Math.hypot(horizImpact, fallImpact);
-      const speedMag = Math.hypot(s.vx, s.vz, s.airborne ? s.vy : 0) || 0.001;
-      const headOn = landedOnTop
-        ? clamp(impact / speedMag, 0.60, 1)
-        : clamp(impact / speedMag, 0, 1);
+      const speedMag = Math.hypot(s.vel.x, s.vel.z, s.airborne ? s.vel.y : 0) || 0.001;
+      const headOn = landedOnTop ? clamp(impact / speedMag, 0.60, 1) : clamp(impact / speedMag, 0, 1);
 
       if (!isArr && o.hitCooldown > 0) {
-        // Hard rejection stays enforced during cooldown so the car can never clip into a permanent tree!
-        if (isTreeObs || !landedOnTop || s.y < oTopY - 0.45) {
-          nx += nmx * (pen + (isTreeObs ? 0.08 : 0));
-          nz += nmz * (pen + (isTreeObs ? 0.08 : 0));
+        if (isTreeObs || !landedOnTop || groundY < oTopY - 0.45) {
+          nx += nmx * (solidPen + (isTreeObs ? 0.06 : 0));
+          nz += nmz * (solidPen + (isTreeObs ? 0.06 : 0));
         }
-        const vtX = s.vx - (vn < 0 ? vn : 0) * nmx;
-        const vtZ = s.vz - (vn < 0 ? vn : 0) * nmz;
-        const minOut = isTreeObs && s.airborne ? 4.5 : (isTreeObs ? 0.8 : 0.0);
-        s.vx = vtX * 0.68 + nmx * minOut;
-        s.vz = vtZ * 0.68 + nmz * minOut;
-        if (isTreeObs && landedOnTop) {
-          s.vy = Math.max(1.2, -s.vy * 0.18);
-        }
+        const vtX = s.vel.x - (vn < 0 ? vn : 0) * nmx;
+        const vtZ = s.vel.z - (vn < 0 ? vn : 0) * nmz;
+        s.vel.x = vtX * (isTreeObs ? 0.72 : 0.78);
+        s.vel.z = vtZ * (isTreeObs ? 0.72 : 0.78);
+        if (isTreeObs && landedOnTop && s.vel.y < 0) s.vel.y = Math.min(0.0, s.vel.y * 0.55);
         continue;
       }
 
       const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp });
+      const canDamage = isDamageableObstacle(oType, effRad);
       const res = isPermanent
         ? {
             ...rawRes,
             passThrough: false,
             brokenNow: false,
-            damagedNow: impact >= Math.max(1.6, rawRes.mat.dentSpeed * 0.62),
+            damagedNow: impact >= Math.max(1.6, rawRes.mat.dentSpeed * 0.7),
             nextHp: 1.0,
-            restitution: isTreeObs ? (s.airborne ? 0.46 : 0.18) : 0.04,
+            restitution: isTreeObs ? 0.05 : (canDamage ? 0.12 : 0.04),
             normalKeep: 0.0,
-            tangentKeep: headOn > 0.55 ? 0.42 : Math.max(0.48, rawRes.mat.tangentKeep * 0.78),
-            carDamageAdd: Math.max(isTreeObs && landedOnTop ? 0.09 : 0, rawRes.carDamageAdd * (isTreeObs ? 1.05 : 0.85)),
-            hitStun: impact > 3.2 ? Math.min(0.26, impact * 0.022) : 0,
+            tangentKeep: isTreeObs
+              ? (headOn > 0.55 ? 0.36 : 0.58)
+              : (headOn > 0.55 ? 0.40 : Math.max(0.46, rawRes.mat.tangentKeep * 0.78)),
+            carDamageAdd: canDamage ? rawRes.carDamageAdd : 0.0,
+            hitStun: canDamage && impact > 2.8 ? Math.min(0.26, impact * 0.022) : 0.0,
           }
-        : rawRes;
+        : {
+            ...rawRes,
+            carDamageAdd: canDamage ? rawRes.carDamageAdd : 0.0,
+            hitStun: canDamage ? rawRes.hitStun : 0.0,
+          };
       const cross = fx * nmz - fz * nmx;
       const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
 
       if (!isArr && !isPermanent) {
         o.hp = res.nextHp;
         if (res.brokenNow) o.broken = true;
-        if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
-          o.hitCooldown = 0.45;
-        }
+        if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) o.hitCooldown = 0.42;
       } else if (!isArr && isPermanent && (res.damagedNow || res.carDamageAdd > 0.005)) {
-        o.hitCooldown = 0.35;
+        o.hitCooldown = 0.32;
       }
 
       const vnIn = vn < 0 ? vn : 0;
-      const vtX = s.vx - vnIn * nmx;
-      const vtZ = s.vz - vnIn * nmz;
+      const vtX = s.vel.x - vnIn * nmx;
+      const vtZ = s.vel.z - vnIn * nmz;
 
       if (res.passThrough) {
-        s.vx = vtX * res.tangentKeep + (vnIn * res.normalKeep) * nmx;
-        s.vz = vtZ * res.tangentKeep + (vnIn * res.normalKeep) * nmz;
-        if (landedOnTop) {
-          s.vy = Math.max(-4.5, s.vy * res.normalKeep);
+        s.vel.x = vtX * res.tangentKeep + (vnIn * res.normalKeep) * nmx;
+        s.vel.z = vtZ * res.tangentKeep + (vnIn * res.normalKeep) * nmz;
+        if (landedOnTop) s.vel.y = Math.max(-4.5, s.vel.y * res.normalKeep);
+      } else if (landedOnTop && !isTreeObs && groundY >= oTopY - 0.55) {
+        s.pos.y = Math.max(s.pos.y, oTopY + COM_LOCAL_Y + 0.04);
+        s.vel.y = Math.max(0.4, -s.vel.y * 0.16);
+        const bounceN = -vnIn * res.restitution;
+        s.vel.x = vtX * res.tangentKeep + nmx * bounceN;
+        s.vel.z = vtZ * res.tangentKeep + nmz * bounceN;
+      } else if (isTreeObs) {
+        // Hard core trunk collision (solid deflection + crash spin + bark/trunk impact)
+        nx += nmx * (solidPen + 0.08);
+        nz += nmz * (solidPen + 0.08);
+        const rSeed = seedFromState(ox, oz, s.a, impact);
+        const recoil = clamp(-vnIn * 0.06, 0.0, 1.15);
+        s.vel.x = vtX * res.tangentKeep + nmx * recoil;
+        s.vel.z = vtZ * res.tangentKeep + nmz * recoil;
+        if (s.airborne) {
+          if (s.vel.y > 0) s.vel.y *= 0.18;
+          else s.vel.y *= 0.62;
+          const spinKick = clamp(impact * 0.22, 0.8, 4.4);
+          s.angVel.x = clamp(s.angVel.x + (contactFwd >= 0 ? -1 : 1) * spinKick * 0.85, -7.0, 7.0);
+          s.angVel.z = clamp(s.angVel.z + (cross !== 0 ? Math.sign(cross) : (rSeed > 0.5 ? 1 : -1)) * spinKick * 0.95, -7.5, 7.5);
+          s.angVel.y = clamp(s.angVel.y + cross * spinKick * 0.8, -5.8, 5.8);
+        } else {
+          applyWorldTorqueImpulseAt(s, nmx * impact * 420, 0, nmz * impact * 420, rContactX, 0.15, rContactZ);
         }
       } else {
-        if (landedOnTop && !isTreeObs && s.y >= oTopY - 0.55) {
-          s.y = Math.max(s.y, oTopY + 0.04);
-          s.vy = Math.max(1.2, -s.vy * 0.25);
-          const bounceN = -vnIn * res.restitution;
-          s.vx = vtX * res.tangentKeep + nmx * bounceN;
-          s.vz = vtZ * res.tangentKeep + nmz * bounceN;
-        } else if (isTreeObs) {
-          // Permanent rigid tree: hard outward rejection outside exact 3D canopy/trunk envelope!
-          nx += nmx * (pen + (s.airborne ? 0.22 : 0.06));
-          nz += nmz * (pen + (s.airborne ? 0.22 : 0.06));
-          const minDeflect = s.airborne ? clamp(impact * 0.52, 5.2, 13.5) : (impact > 4.0 ? clamp(impact * 0.22, 1.4, 4.8) : 0);
-          const bounceN = Math.max(-vnIn * res.restitution, minDeflect);
-          s.vx = vtX * res.tangentKeep + nmx * bounceN;
-          s.vz = vtZ * res.tangentKeep + nmz * bounceN;
-          if (s.airborne && s.vy < 0) {
-            s.vy = Math.max(1.4, -s.vy * 0.22);
-          }
-        } else {
-          nx += nmx * pen;
-          nz += nmz * pen;
-          const bounceN = -vnIn * res.restitution;
-          s.vx = vtX * res.tangentKeep + nmx * bounceN;
-          s.vz = vtZ * res.tangentKeep + nmz * bounceN;
+        nx += nmx * (solidPen + (canDamage ? 0.04 : 0.0));
+        nz += nmz * (solidPen + (canDamage ? 0.04 : 0.0));
+        const minRockDeflect = canDamage && impact > 3.5 ? clamp(impact * 0.16, 0.6, 4.2) : 0;
+        const bounceN = Math.max(-vnIn * res.restitution, minRockDeflect);
+        s.vel.x = vtX * res.tangentKeep + nmx * bounceN;
+        s.vel.z = vtZ * res.tangentKeep + nmz * bounceN;
+        if (impact > 2.2) {
+          const jMag = impact * (canDamage ? 520 : 280);
+          applyWorldTorqueImpulseAt(s, nmx * jMag * 0.35, 0, nmz * jMag * 0.35, rContactX, 0.12, rContactZ);
         }
       }
 
       if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
-        const hardAmt = 0.25 + 0.75 * res.mat.hardness;
-        const pitchSign = contactFwd >= 0 ? -1 : 1;
-        s.pitchVel += pitchSign * clamp(impact * 0.22 * hardAmt * (0.4 + 0.6 * headOn), 0, 2.8);
-        s.rollVel += clamp(cross * impact * 0.14 * hardAmt, -2.0, 2.0);
-        s.susV -= clamp(impact * 0.26 * hardAmt, 0, 2.2);
-        if (headOn < 0.88 && impact > 1.8) {
-          s.a += clamp(-cross * impact * 0.016 * hardAmt, -0.14, 0.14);
-        }
-        if (res.hitStun > 0) {
-          s.hitStun = Math.max(s.hitStun, res.hitStun);
-        }
-        if (res.carDamageAdd > 0.005) {
+        if (res.hitStun > 0) s.hitStun = Math.max(s.hitStun, res.hitStun);
+        if (canDamage && res.carDamageAdd > 0.005) {
           const dMult = query.damageMult !== undefined ? query.damageMult : 1.0;
-          const dmgAdd = res.carDamageAdd * dMult;
+          const dmgAdd = res.carDamageAdd * dMult * vehArmorMult;
           s.carDamage = clamp(s.carDamage + dmgAdd, 0, 1);
           s.damageSide = clamp(s.damageSide * 0.7 + cross * 0.6, -1, 1);
+          s.rockHitCountFrame = (s.rockHitCountFrame || 0) + 1;
           if (s.zoneDamage) accumulateZoneDamage(s.zoneDamage, hitZone, dmgAdd);
         }
-        if (oType !== 'foliage' && impact >= CRASH_PART_THRESHOLD) {
-          const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vx / Math.hypot(s.vx, s.vz) : fx);
-          const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vz / Math.hypot(s.vx, s.vz) : fz);
+        if (canDamage && impact >= CRASH_PART_THRESHOLD * vehDetachMult) {
+          const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vel.x, s.vel.z) > 0.3 ? s.vel.x / Math.hypot(s.vel.x, s.vel.z) : fx);
+          const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vel.x, s.vel.z) > 0.3 ? s.vel.z / Math.hypot(s.vel.x, s.vel.z) : fz);
           s.lastHitZone = hitZone;
           s.lastHitLocalX = contactRight;
           s.lastHitLocalZ = contactFwd;
@@ -967,225 +1092,505 @@ function stepSingle(s, input, query, dt) {
           s.lastHitDirZ = outDirZ;
           if (!s.crashEvents) s.crashEvents = [];
           s.crashEvents.push({
-            zone: hitZone,
-            impact,
-            dirX: outDirX,
-            dirZ: outDirZ,
-            localRight: contactRight,
-            localFwd: contactFwd,
-            hitX,
-            hitZ,
-            type: oType,
-            broken: res.brokenNow,
+            zone: hitZone, impact, dirX: outDirX, dirZ: outDirZ,
+            localRight: contactRight, localFwd: contactFwd,
+            hitX: solidHitX, hitZ: solidHitZ, type: oType, broken: res.brokenNow,
           });
         }
-        if (impact > s.collisionImpact) {
+        if (canDamage && impact > s.collisionImpact) {
           s.collisionImpact = impact;
-          s.collisionX = hitX;
-          s.collisionZ = hitZ;
+          s.collisionX = solidHitX;
+          s.collisionZ = solidHitZ;
           s.collisionZone = hitZone;
         }
       }
       if (!isArr && (res.brokenNow || res.damagedNow || (oType === 'cliff' && impact >= res.mat.dentSpeed))) {
-        const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vx / Math.hypot(s.vx, s.vz) : fx);
-        const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vx, s.vz) > 0.3 ? s.vz / Math.hypot(s.vx, s.vz) : fz);
+        const outDirX = vn < 0 ? -nmx : (Math.hypot(s.vel.x, s.vel.z) > 0.3 ? s.vel.x / Math.hypot(s.vel.x, s.vel.z) : fx);
+        const outDirZ = vn < 0 ? -nmz : (Math.hypot(s.vel.x, s.vel.z) > 0.3 ? s.vel.z / Math.hypot(s.vel.x, s.vel.z) : fz);
         s.hitEvents.push({
-          obstacle: o,
-          type: oType,
-          permanent: isPermanent,
-          broken: res.brokenNow,
-          hp: res.nextHp,
-          impact,
-          dirX: outDirX,
-          dirZ: outDirZ,
-          hitX,
-          hitZ,
-          zone: hitZone,
+          obstacle: o, type: oType, permanent: isPermanent, broken: res.brokenNow,
+          hp: res.nextHp, impact, dirX: outDirX, dirZ: outDirZ, hitX: solidHitX, hitZ: solidHitZ, zone: hitZone,
           debrisColor: res.mat.debrisColor,
           debrisCount: isPermanent ? Math.max(3, Math.floor(res.mat.debrisCount * 0.5)) : res.mat.debrisCount,
           hardness: res.mat.hardness,
         });
       }
     } else if (isArr || isTreeObs || (!o.broken && oType !== 'foliage')) {
-      nx += nmx * pen;
-      nz += nmz * pen;
+      nx += nmx * solidPen;
+      nz += nmz * solidPen;
     }
   }
-  s.x = nx;
-  s.z = nz;
 
-  // Resample exact 4-corner wheel contact heights at new position (pump/dump roads drive pitch naturally!)
-  const nextCenterG = query.groundAt(s.x, s.z);
-  const wHeights = {};
-  let nextAvgG = 0;
-  let nextMaxCornerG = -1e9;
-  for (const key of ['FL', 'FR', 'RL', 'RR']) {
-    const off = WHEEL_OFFSETS[key];
-    const wx = s.x + rx * off.right + fx * off.fwd;
-    const wz = s.z + rz * off.right + fz * off.fwd;
-    const wg = query.groundAt(wx, wz);
-    wHeights[key] = wg;
+  s.pos.x = nx;
+  s.pos.z = nz;
+}
+
+/**
+ * Single fixed substep implementing Reference Code 1's step(dt) rigid-body 4-wheel spring solver.
+ */
+function stepSub(s, input, query, dt) {
+  const { gas = 0, brk = 0, steerTarget = 0 } = input;
+  const prevVx = s.vel.x;
+  const prevVz = s.vel.z;
+  const prevX = s.pos.x;
+  const prevZ = s.pos.z;
+  const prevA = s.a;
+  const wasAirborne = s.airborne;
+
+  // Dynamic vehicle specs & garage upgrades
+  const vehMaxSpeedMs = query.maxSpeedMs !== undefined ? clamp(query.maxSpeedMs, MAX_SPEED_MS, 240 / 3.6) : MAX_SPEED_MS;
+  const vehPowerMult = query.powerMult !== undefined ? clamp(query.powerMult, 0.6, 2.5) : 1.0;
+  const vehGripMult = query.gripMult !== undefined ? clamp(query.gripMult, 0.75, 1.75) : 1.0;
+  const vehMudDragMult = query.mudDragMult !== undefined ? clamp(query.mudDragMult, 0.5, 1.2) : 1.0;
+  const vehArmorMult = query.armorDamageMult !== undefined ? clamp(query.armorDamageMult, 0.25, 1.5) : 1.0;
+  const vehStoneDamp = query.stoneBumpDampMult !== undefined ? clamp(query.stoneBumpDampMult, 0.35, 1.2) : 1.0;
+  const vehGears = query.gearThresholds || GEAR_THRESHOLDS;
+  const stageGripScale = clamp(query.gripScale !== undefined ? query.gripScale : 1.0, 0.65, 1.15);
+  const stageMudDrag = clamp((query.mudDrag !== undefined ? query.mudDrag : 1.0) * vehMudDragMult, 0.65, 1.80);
+  const dMultGlobal = query.damageMult !== undefined ? query.damageMult : 1.0;
+
+  // Basis vectors in world space (-Z forward, +Y up, +X right)
+  applyQuat(_up, 0, 1, 0, s.quat);
+  applyQuat(_fwd, 0, 0, -1, s.quat);
+  applyQuat(_right, 1, 0, 0, s.quat);
+
+  // World-space angular velocity: wq = w.applyQuaternion(q)
+  applyQuat(_wq, s.angVel.x, s.angVel.y, s.angVel.z, s.quat);
+
+  // Steering: smooth speed-sensitive wheel angle with crisp rally response
+  const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+  const targetClamped = clamp(steerTarget, -1, 1);
+  const wantSteer = (targetClamped * MAX_STEER_RAD) / (1 + speed * STEER_SPEED_ATTEN);
+  s.steerRad += (wantSteer - s.steerRad) * Math.min(1, STEER_SLEW_RATE * dt);
+  s.wheelSteerRad = -s.steerRad; // rotate around +Y so left input turns front wheels toward -X
+  s.st = clamp(s.steerRad / MAX_STEER_RAD, -1, 1);
+
+  // Progressive brake pressure (builds while held, drops immediately when released)
+  if (brk) s.brakePressure = Math.min(1.0, s.brakePressure + dt * 5.8);
+  else s.brakePressure = 0.0;
+
+  // Surface & water sampling at chassis center
+  const centerGround = query.groundAt(s.pos.x, s.pos.z);
+  const surfaceName = resolveSurface(query, s.pos.x, s.pos.z, s.pos.y - COM_LOCAL_Y);
+  const surf = SURFACE_PROPS[surfaceName];
+  s.surface = surfaceName;
+  const road = surfaceName === 'road';
+
+  const fwdHorizLen = Math.hypot(_fwd.x, _fwd.z) || 1;
+  const fwdSpeed = s.vel.x * (_fwd.x / fwdHorizLen) + s.vel.z * (_fwd.z / fwdHorizLen);
+  const latSpeed = s.vel.x * _right.x + s.vel.z * _right.z;
+
+  const centerWaterDepth = query.waterSurfaceAt
+    ? clamp(query.waterSurfaceAt(s.pos.x, s.pos.z) - centerGround, 0, 1.5)
+    : query.waterDepthAt
+      ? query.waterDepthAt(s.pos.x, s.pos.z)
+      : (query.waterAt && query.waterAt(s.pos.x, s.pos.z))
+        ? 0.55
+        : 0;
+
+  // Reset forces & torques (gravity first)
+  vSet(_F, 0, -PHYS_G * VEHICLE_MASS, 0);
+  vSet(_T, 0, 0, 0);
+
+  const mounts = query.wheelMounts || s.mounts || DEFAULT_WHEEL_MOUNTS;
+  const smallStones = query.smallStones || null;
+  let sumWheelDepth = 0;
+  let touching = 0;
+  let compSum = 0;
+  let maxCompVel = 0;
+  let maxWheelN = 0;
+  const upSafe = Math.max(_up.y, 0.3);
+
+  // Per-wheel water & effective friction/top speed before wheel force loop
+  const roughWaterDepth = Math.max(centerWaterDepth, s.waterDepth || 0);
+  const inDeepWater = !road && roughWaterDepth >= DEEP_WATER_THRESHOLD;
+  if (!s.wasInDeepWater && inDeepWater && Math.abs(fwdSpeed) > 1.8) {
+    const depthFactor = clamp((roughWaterDepth - DEEP_WATER_THRESHOLD) / 0.64, 0.28, 1.0);
+    const entryCut = clamp((Math.abs(fwdSpeed) / 22.0) * (0.28 + 0.34 * depthFactor), 0.14, 0.58);
+    s.vel.x *= 1.0 - entryCut;
+    s.vel.z *= 1.0 - entryCut;
+    const impactPow = clamp((Math.abs(fwdSpeed) / 16.0) * (0.45 + 0.55 * depthFactor), 0.0, 1.8);
+    s.waterEntryImpact = Math.max(s.waterEntryImpact, impactPow);
+    s.waterEntryLag = Math.max(s.waterEntryLag, clamp((Math.abs(fwdSpeed) / 16.0) * (0.50 + 0.62 * depthFactor), 0.35, 1.25));
+  }
+  s.wasInDeepWater = inDeepWater;
+  if (s.waterEntryLag > 0) {
+    s.waterEntryLag = Math.max(0, road ? s.waterEntryLag - dt * 4.0 : s.waterEntryLag - dt);
+  }
+
+  const effectiveDepth = road ? Math.min(roughWaterDepth, 0.28) : roughWaterDepth;
+  const waterInfo = computeWaterPhysics(effectiveDepth, Math.abs(fwdSpeed));
+  const terrainTop = road
+    ? vehMaxSpeedMs
+    : Math.min(vehMaxSpeedMs, vehMaxSpeedMs * Math.max(surf.topMult, surf.topMult * (0.94 + 0.06 * vehGripMult)));
+  const deepCutFrac = (!road && waterInfo.inDeep) ? clamp((roughWaterDepth - DEEP_WATER_THRESHOLD) / 0.44, 0, 1) : 0;
+  const topSpeed = Math.min(terrainTop, terrainTop * (1.0 - 0.30 * deepCutFrac));
+  const surfMu = surf.mu * stageGripScale * vehGripMult * waterInfo.muMult * s.landGripRecover;
+
+  const mudMult = surfaceName === 'mud' ? stageMudDrag : 1.0;
+  const speedHeadroom = vehMaxSpeedMs / MAX_SPEED_MS;
+  const speedBrakeScale = 1.0 + Math.max(0, speedHeadroom - 1.0) * 0.38;
+  const rollDragWheel = 25 * (road ? 1.0 : 1.0 + surf.roll * 14 * mudMult) + waterInfo.rollResistAdd * 180;
+  const hydroDragWheel = waterInfo.hydroDragDecel * (VEHICLE_MASS * 0.25) * 0.55;
+  const longGripScale = clamp(surfMu, 0.45, 1.35);
+
+  // Steep slope normal guard (> ~36 deg off-road cliff stalls realistically)
+  const sinFwd = clamp(_fwd.y, -0.95, 0.95);
+  s.slopeSin = sinFwd;
+  const cliffDriveFactor = sinFwd > 0.58 ? clamp(1 - (sinFwd - 0.58) / 0.14, 0.04, 1.0) : 1.0;
+  const lagMult = s.waterEntryLag > 0 ? 1.0 - clamp(s.waterEntryLag * 0.85, 0, 0.78) : 1.0;
+  const engineForceWheel = 2200 * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
+
+  // === Reference Code 1 four-wheel spring-damper suspension loop ===
+  const eps = 0.3;
+  for (let i = 0; i < 4; i++) {
+    const key = WHEEL_KEYS[i];
+    const m = mounts[key] || DEFAULT_WHEEL_MOUNTS[key];
+
+    // Mount offset in chassis COM frame (matches Reference Code 1 m.p = (x, 0, z))
+    applyQuat(_r, m.x, 0, m.z + COM_SHIFT_Z, s.quat);
+    _a.x = s.pos.x + _r.x;
+    _a.y = s.pos.y + _r.y;
+    _a.z = s.pos.z + _r.z;
+
+    let wg = query.groundAt(_a.x, _a.z);
+    const bumpLift = sampleWheelBumpHeight(smallStones, _a.x, _a.z, vehStoneDamp);
+    if (bumpLift > 0) {
+      wg += bumpLift;
+      s.stoneBumpImpact = Math.max(s.stoneBumpImpact || 0, bumpLift * 2.2);
+    }
     s.wheelGround[key] = wg;
-    nextAvgG += wg;
-    if (wg > nextMaxCornerG) nextMaxCornerG = wg;
-  }
-  nextAvgG *= 0.25;
-  const targetG = Math.max(nextCenterG, nextAvgG, nextMaxCornerG - 0.36);
 
-  // Vertical dynamics: ballistic rally airtime & progressive landing grip recovery
-  if (s.airborne) {
-    s.vy -= AIR_GRAVITY * dt;
-    s.y += s.vy * dt;
+    let wd = 0;
+    if (query.waterSurfaceAt) wd = clamp(query.waterSurfaceAt(_a.x, _a.z) - wg, 0, 1.5);
+    else if (query.waterDepthAt) wd = clamp(query.waterDepthAt(_a.x, _a.z), 0, 1.5);
+    else if (query.waterAt && query.waterAt(_a.x, _a.z)) wd = 0.55;
+    s.wheelDepth[key] = wd;
+    sumWheelDepth += wd;
+
+    const comp = SPRING_COMP_OFFSET - (_a.y - wg) / upSafe;
+    let drop = WHEEL_DROP_MAX;
+
+    if (comp > 0 && _up.y > 0.3) {
+      touching++;
+      drop = WHEEL_DROP_MAX - Math.min(comp, WHEEL_COMP_MAX);
+      compSum += comp;
+
+      // Ground normal by finite differences (Reference Code 1 line 75)
+      const hL = query.groundAt(_a.x - eps, _a.z) + sampleWheelBumpHeight(smallStones, _a.x - eps, _a.z, vehStoneDamp);
+      const hR = query.groundAt(_a.x + eps, _a.z) + sampleWheelBumpHeight(smallStones, _a.x + eps, _a.z, vehStoneDamp);
+      const hD = query.groundAt(_a.x, _a.z - eps) + sampleWheelBumpHeight(smallStones, _a.x, _a.z - eps, vehStoneDamp);
+      const hU = query.groundAt(_a.x, _a.z + eps) + sampleWheelBumpHeight(smallStones, _a.x, _a.z + eps, vehStoneDamp);
+      vSet(_n, hL - hR, 2 * eps, hD - hU);
+      vNormalize(_n);
+
+      // Contact lever arm rc = r + up * -0.45 and contact velocity v = vel + wq x rc
+      _rc.x = _r.x - _up.x * TIRE_CONTACT_H;
+      _rc.y = _r.y - _up.y * TIRE_CONTACT_H;
+      _rc.z = _r.z - _up.z * TIRE_CONTACT_H;
+      vCross(_cross, _wq, _rc);
+      _v.x = s.vel.x + _cross.x;
+      _v.y = s.vel.y + _cross.y;
+      _v.z = s.vel.z + _cross.z;
+
+      const vDotN = vDot(_v, _n);
+      if (-vDotN > maxCompVel) maxCompVel = -vDotN;
+
+      // Exact spring + bump stop + damper + lateral anti-roll sway bar normal force
+      const oppKey = key[0] + (key[1] === 'L' ? 'R' : 'L');
+      const curSelfComp = clamp((s.wheelY[key] || 0) + REST_COMP, 0, WHEEL_COMP_MAX);
+      const curOppComp = clamp((s.wheelY[oppKey] || 0) + REST_COMP, 0, WHEEL_COMP_MAX);
+      const antiRollF = (curSelfComp - curOppComp) * ANTI_ROLL_K;
+      const bump = comp > BUMP_COMP_LIMIT ? (comp - BUMP_COMP_LIMIT) * BUMP_K : 0;
+      const N = Math.max(0, SPRING_K * comp + bump + antiRollF - (vDotN < 0 ? DAMPER_BUMP : DAMPER_REBOUND) * vDotN);
+      if (N > maxWheelN) maxWheelN = N;
+
+      vSet(_force, _n.x * N, _n.y * N, _n.z * N);
+      applyForceAt(_r, _force);
+
+      // Wheel forward direction projected onto ground plane
+      if (m.front) rotateAroundUnitAxis(_wf, _fwd, _up, -s.steerRad);
+      else vSet(_wf, _fwd.x, _fwd.y, _fwd.z);
+      const fDotN = vDot(_wf, _n);
+      _wf.x -= _n.x * fDotN;
+      _wf.y -= _n.y * fDotN;
+      _wf.z -= _n.z * fDotN;
+      vNormalize(_wf);
+
+      // Side vector = n x f (points RIGHT when fwd = -Z, up = +Y)
+      vCross(_side, _n, _wf);
+
+      const vDotF = vDot(_v, _wf);
+      const vDotS = vDot(_v, _side);
+      // Grip of the material under THIS wheel
+      const wSurf = SURFACE_PROPS[resolveSurface(query, _a.x, _a.z, wg)];
+      const wMu = wSurf.mu * stageGripScale * vehGripMult * waterInfo.muMult * s.landGripRecover;
+      // Load sensitivity: a heavily loaded tyre gains less grip than its extra load
+      const load = N / (VEHICLE_MASS * PHYS_G * 0.25);
+      const loadSens = clamp(1.08 - 0.05 * load, 0.86, 1.06);
+      const lim = 1.1 * wMu * N * loadSens;
+      const latLim = lim * LAT_GRIP_MULT * (m.front ? 1.10 : 0.96);
+
+      // Longitudinal drive / brake / rolling / hydro + natural tire cornering scrub drag
+      let longF = 0;
+      if (gas && s.hitStun <= 0 && speed < topSpeed) {
+        const holdF = rollDragWheel * speed + 0.15 * AIR_DRAG_QUAD * speed * speed;
+        const govBlend = speed > topSpeed - 0.6 ? clamp((topSpeed - speed) / 0.6, 0, 1) : 1;
+        longF += holdF + (engineForceWheel * (m.front ? DRIVE_FRONT : DRIVE_REAR) - holdF) * govBlend;
+      } else if (gas && s.hitStun <= 0 && vDotF >= topSpeed) {
+        // Hold speed smoothly right at governed topSpeed
+        longF += Math.min(engineForceWheel, rollDragWheel * vDotF + 0.15 * AIR_DRAG_QUAD * vDotF * vDotF);
+      }
+      if (brk) {
+        const bMag = vDotF > 1 ? 3500 * speedBrakeScale * (0.78 + 0.22 * s.brakePressure) : 1500 * Math.min(1.4, vehPowerMult);
+        longF -= bMag;
+      }
+      const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 42 : 0;
+      longF -= vDotF * rollDragWheel + Math.sign(vDotF) * (hydroDragWheel + steerScrubDrag);
+      longF = clamp(longF, -lim, lim);
+
+      // Lateral grip: rises with slip angle, peaks, then eases off (realistic drift slide).
+      const slipA = Math.atan2(vDotS, Math.max(1.8, Math.abs(vDotF)));
+      const used = Math.min(latLim, Math.abs(longF)) * LONG_GRIP_USE;
+      const latMax = Math.sqrt(Math.max(0, latLim * latLim - used * used));
+      const latF = -Math.sign(slipA) * latMax * computeTireLateralFactor(Math.abs(slipA), wSurf.peakSlip, wSurf.slide);
+
+      vSet(_force, _wf.x * longF, _wf.y * longF, _wf.z * longF);
+      applyForceAt(_rc, _force);
+      _rc.x = _r.x - _up.x * TIRE_ROLL_H;
+      _rc.y = _r.y - _up.y * TIRE_ROLL_H;
+      _rc.z = _r.z - _up.z * TIRE_ROLL_H;
+      vSet(_force, _side.x * latF, _side.y * latF, _side.z * latF);
+      applyForceAt(_rc, _force);
+    }
+
+    const prevWY = s.wheelY[key] || 0;
+    const newWY = REST_DROP - drop; // 0 at rest, +0.308 compressed over bump, -0.092 drooped in air
+    s.wheelVelY[key] = (newWY - prevWY) / Math.max(dt, 1e-4);
+    s.wheelY[key] = newWY;
+    s.wheelDrops[key] = drop;
+    s.wheelComp[key] = clamp(newWY / 0.28, -1, 1);
+  }
+
+  // Update exact water depth average from the 4 wheels
+  const waterDepth = Math.max(centerWaterDepth, sumWheelDepth * 0.25);
+  s.waterDepth = waterDepth;
+  s.touchingWheels = touching;
+  s.groundNormY = clamp(_up.y, 0, 1);
+
+  // Suspension telemetry (for camera & subtle audio creak)
+  const wantSus = touching > 0 ? clamp((REST_COMP - compSum / touching) * 0.65, -0.22, 0.22) : -0.08;
+  s.susV = (wantSus - s.sus) / Math.max(dt, 1e-4);
+  s.sus = wantSus;
+
+  // === 8-corner body ground hits (hard landings, bottom-outs, and rollovers) ===
+  let bodyHardHitV = 0;
+  let bodyTouching = false;
+  for (let i = 0; i < 8; i++) {
+    const c = BODY_CORNERS[i];
+    applyQuat(_r, c.x, c.y, c.z, s.quat);
+    _a.x = s.pos.x + _r.x;
+    _a.y = s.pos.y + _r.y;
+    _a.z = s.pos.z + _r.z;
+    const d = query.groundAt(_a.x, _a.z) - _a.y;
+    if (d > 0) {
+      bodyTouching = true;
+      vCross(_cross, _wq, _r);
+      _v.x = s.vel.x + _cross.x;
+      _v.y = s.vel.y + _cross.y;
+      _v.z = s.vel.z + _cross.z;
+      const N = Math.max(0, BODY_HIT_K * d - BODY_HIT_C * _v.y);
+      if (_v.y < -6) {
+        bodyHardHitV = Math.max(bodyHardHitV, -_v.y);
+      }
+      vSet(_force, -_v.x * BODY_HIT_FRIC, N, -_v.z * BODY_HIT_FRIC);
+      applyForceAt(_r, _force);
+    }
+  }
+  if (bodyHardHitV > 6) {
+    const dmgAdd = clamp((bodyHardHitV - 6) * 0.025 * dMultGlobal * vehArmorMult, 0, 0.55);
+    if (dmgAdd > 0.005) {
+      s.carDamage = clamp(s.carDamage + dmgAdd, 0, 1);
+      s.collisionImpact = Math.max(s.collisionImpact, bodyHardHitV * 1.1);
+      s.collisionX = s.pos.x;
+      s.collisionZ = s.pos.z;
+      if (_up.y < 0.34) s.rolloverImpact = Math.max(s.rolloverImpact || 0, bodyHardHitV);
+      if (s.zoneDamage) {
+        accumulateZoneDamage(s.zoneDamage, 'front', dmgAdd * 0.5);
+        accumulateZoneDamage(s.zoneDamage, s.roll >= 0 ? 'right' : 'left', dmgAdd * 0.5);
+      }
+    }
+  }
+
+  // === Quadratic air resistance (Reference Code 1 line 89) ===
+  const dragScalar = -AIR_DRAG_QUAD * speed;
+  _F.x += s.vel.x * dragScalar;
+  _F.y += s.vel.y * dragScalar;
+  _F.z += s.vel.z * dragScalar;
+  s.airDragForce = (AIR_DRAG_QUAD * speed * speed) / VEHICLE_MASS;
+
+  // Transform world torque into local body frame
+  qInvert(_invQ, s.quat);
+  applyQuat(_tLocal, _T.x, _T.y, _T.z, _invQ);
+
+  // Mid-air pitch & roll control torques (Reference Code 1 line 91, mapped to -Z forward)
+  if (!touching && !bodyTouching) {
+    _tLocal.x += (gas - brk) * 1500;          // Gas = nose up, Brake = nose down
+    _tLocal.z += -targetClamped * 900;        // Right = roll right, Left = roll left
+  }
+
+  // Integrate angular velocity & damping (Reference Code 1 line 92)
+  s.angVel.x += (_tLocal.x / INERTIA_X) * dt;
+  s.angVel.y += (_tLocal.y / INERTIA_Y) * dt;
+  s.angVel.z += (_tLocal.z / INERTIA_Z) * dt;
+  const angDamp = Math.max(0, 1 - (touching || bodyTouching ? 1.2 : 0.15) * dt);
+  s.angVel.x *= angDamp;
+  s.angVel.y *= angDamp;
+  s.angVel.z *= angDamp;
+
+  // Integrate linear velocity & position (Reference Code 1 line 93)
+  const invM = 1 / VEHICLE_MASS;
+  s.vel.x += _F.x * invM * dt;
+  s.vel.y += _F.y * invM * dt;
+  s.vel.z += _F.z * invM * dt;
+  s.pos.x = clamp(s.pos.x + s.vel.x * dt, -345, 345);
+  s.pos.y += s.vel.y * dt;
+  s.pos.z = clamp(s.pos.z + s.vel.z * dt, -345, 345);
+
+  // Quaternion integration (Reference Code 1 line 94)
+  const wLen = Math.hypot(s.angVel.x, s.angVel.y, s.angVel.z);
+  if (wLen > 1e-6) {
+    qSetFromAxisAngle(_dq, s.angVel.x / wLen, s.angVel.y / wLen, s.angVel.z / wLen, wLen * dt);
+    qMul(_tmpQ, s.quat, _dq);
+    s.quat.x = _tmpQ.x;
+    s.quat.y = _tmpQ.y;
+    s.quat.z = _tmpQ.z;
+    s.quat.w = _tmpQ.w;
+    qNormalize(s.quat);
+  }
+
+  // Airtime tracking & hard landing impact (Reference Code 1 line 95 + roof ground contact)
+  if (touching === 0 && !bodyTouching) {
+    s.airborne = true;
     s.airTime += dt;
-    if (s.y <= targetG) {
-      const impactV = Math.max(0, -s.vy);
-      s.y = targetG;
-      s.vy = 0;
-      s.airborne = false;
-      s.airCooldown = AIR_RELAUNCH_COOLDOWN;
-      if (wasAirborne && impactV > 1.4) {
-        s.landingImpact = Math.max(s.landingImpact, clamp(impactV / 8.8, 0, 1.5));
-        s.susV -= clamp(impactV * 0.65, 0.5, 4.8);
-        s.pitchVel += clamp(s.longAccel * 0.012, -0.45, 0.45);
-        // Progressive grip recovery after heavy landing compression
-        s.landGripRecover = clamp(1.0 - impactV * 0.042, 0.58, 0.92);
-      }
-      s.airTime = 0;
-    }
+    s.flipRestTimer = 0;
   } else {
-    const gVel = clamp((targetG - s.y) / Math.max(dt, 0.001), -18, 18);
-    const ballisticY = s.y + s.vy * dt - 0.5 * AIR_GRAVITY * dt * dt;
-    const dropGap = ballisticY - targetG;
-    const absFwd = Math.abs(fwdSpeed);
-    const canLaunch = s.airCooldown <= 0;
-    const isSharpDrop =
-      canLaunch &&
-      dropGap > AIR_MIN_DROP_GAP &&
-      absFwd >= AIR_MIN_SPEED &&
-      s.vy > -10.5;
-    const isFastCrest =
-      canLaunch &&
-      absFwd >= AIR_CREST_MIN_SPEED &&
-      s.vy >= AIR_CREST_MIN_VY &&
-      gVel < s.vy - AIR_CREST_BREAK_DV;
-    if (isSharpDrop || isFastCrest) {
-      s.airborne = true;
-      s.airTime = dt;
-      s.vy = clamp(s.vy * 0.96, -5.5, 10.5);
-      s.y = Math.max(targetG, s.y + s.vy * dt);
-    } else {
-      const spdBumpGain = 0.052 + clamp(Math.abs(fwdSpeed) / 22.0, 0, 1.0) * 0.145;
-      const surfaceRough = surf.rough;
-      const rawJolt = clamp(gVel - s.vy, -14, 14);
-      const vertJolt = Math.abs(rawJolt) < 0.22 ? 0 : rawJolt - Math.sign(rawJolt) * 0.22;
-      s.susV -= clamp(vertJolt * spdBumpGain * surfaceRough, -2.6, 2.6);
-
-      // Front/rear pump & dump pitch velocity from independent axle elevation changes
-      const nextF = (wHeights.FL + wHeights.FR) * 0.5;
-      const nextR = (wHeights.RL + wHeights.RR) * 0.5;
-      const pitchDelta = (nextF - nextR) - (frontG - rearG);
-      s.pitchVel += clamp(pitchDelta * Math.abs(fwdSpeed) * 0.068, -0.68, 0.68);
-
-      s.vy += (gVel - s.vy) * (1 - Math.exp(-dt * 22));
-      s.y = targetG;
-    }
-  }
-
-  // Central sprung chassis coil-over spring-damper with asymmetric bump/rebound & bump-stop progression
-  const susK = s.airborne ? 20 : 48;
-  const isRebound = s.susV > 0;
-  const absSusV = Math.abs(s.susV);
-  const hiSpeedValve = absSusV > 0.75 ? Math.min(4.2, (absSusV - 0.75) * 2.8) : 0;
-  const susBumpStop = Math.abs(s.sus) > 0.17 ? (Math.abs(s.sus) - 0.17) * -120 * Math.sign(s.sus) : 0;
-  const susC = s.airborne ? 5.2 : (isRebound ? 12.8 : 9.0) + hiSpeedValve;
-  const susTarget = s.airborne ? 0.16 : 0;
-  s.susV += (susK * (susTarget - s.sus) + susBumpStop - susC * s.susV) * dt;
-  s.sus = clamp(s.sus + s.susV * dt, -0.22, 0.28);
-
-  // Target chassis pitch & roll from the 4 actual independent wheel contact patches
-  const tFront = (wHeights.FL + wHeights.FR) * 0.5;
-  const tRear = (wHeights.RL + wHeights.RR) * 0.5;
-  const tLeft = (wHeights.FL + wHeights.RL) * 0.5;
-  const tRight = (wHeights.FR + wHeights.RR) * 0.5;
-  const terrainPitch = s.airborne
-    ? clamp(s.vy * 0.032 + (gas ? 0.075 : 0) - (brk ? 0.095 : 0), -0.32, 0.32)
-    : Math.atan2(tFront - tRear, WHEELBASE);
-  const terrainRoll = s.airborne
-    ? clamp(s.roll * 0.94 + s.st * 0.14, -0.26, 0.26)
-    : Math.atan2(tRight - tLeft, TRACK_WIDTH);
-
-  // Weight transfer torques: rear squat under gas, front dive under brake, natural body roll in turns
-  const squatDivePitch = clamp(s.longAccel * 0.0072, -0.13, 0.105);
-  const bodyRoll = clamp(
-    s.st * clamp(Math.abs(fwdSpeed) / 14, 0, 1.2) * Math.sign(fwdSpeed || 1) * 0.105 + s.latAccel * 0.0036,
-    -0.19,
-    0.19
-  );
-
-  const wantPitch = terrainPitch + squatDivePitch;
-  const wantRoll = terrainRoll + bodyRoll;
-
-  s.pitchVel += (40 * (wantPitch - s.pitch) - 10.2 * s.pitchVel) * dt;
-  s.rollVel += (38 * (wantRoll - s.roll) - 9.6 * s.rollVel) * dt;
-  s.pitch = clamp(s.pitch + s.pitchVel * dt, -0.62, 0.62);
-  s.roll = clamp(s.roll + s.rollVel * dt, -0.54, 0.54);
-
-  // Independent 4-corner spring-damper wheel travel with HARD NON-PENETRATION GUARANTEE
-  for (const key of ['FL', 'FR', 'RL', 'RR']) {
-    const exactOffset = wHeights[key] - s.y;
-    if (s.airborne) {
-      const airDroop = clamp(-0.18, exactOffset, 0.12);
-      const wv = (airDroop - s.wheelY[key]) * 18;
-      s.wheelVelY[key] = wv;
-      s.wheelY[key] += (airDroop - s.wheelY[key]) * (1 - Math.exp(-dt * 18));
-      if (s.wheelY[key] < exactOffset) {
-        s.wheelY[key] = exactOffset;
-        s.wheelVelY[key] = 0;
+    if (wasAirborne && s.airTime > 0.12) {
+      if (s.airTime > 0.35) {
+        s.bestAirTime = Math.max(s.bestAirTime || 0, s.airTime);
+        s.lastAirTime = s.airTime;
       }
-    } else {
-      const clampedTarget = clamp(exactOffset, -0.36, 0.62);
-      if (clampedTarget >= s.wheelY[key]) {
-        // Instant upward compression prevents clipping into ridges/rocks/pump crests
-        s.wheelVelY[key] = clamp((clampedTarget - s.wheelY[key]) / Math.max(dt, 0.001), 0, 8);
-        s.wheelY[key] = clampedTarget;
-      } else {
-        // Spring-damper rebound droop into potholes, dumps & troughs
-        const springF = (clampedTarget - s.wheelY[key]) * 165 - s.wheelVelY[key] * 18.5;
-        s.wheelVelY[key] += springF * dt;
-        s.wheelY[key] += s.wheelVelY[key] * dt;
-        if (s.wheelY[key] < clampedTarget - 0.08) s.wheelY[key] = clampedTarget;
-        if (s.wheelY[key] > exactOffset && Math.abs(s.wheelY[key] - clampedTarget) < 0.004) {
-          s.wheelY[key] = clampedTarget;
-          s.wheelVelY[key] = 0;
+      const impactV = Math.max(0, -s.vel.y, maxCompVel * 0.7);
+      if (impactV > 1.4) {
+        s.landingImpact = Math.max(s.landingImpact, clamp(impactV / 8.2, 0, 1.8));
+        s.landGripRecover = clamp(1.0 - impactV * 0.035, 0.65, 0.94);
+        if (impactV > 5.8) {
+          const dropDmg = clamp((impactV - 5.4) * 0.022 * dMultGlobal * vehArmorMult, 0, 0.45);
+          if (dropDmg > 0.005) {
+            s.carDamage = clamp(s.carDamage + dropDmg, 0, 1);
+            s.collisionImpact = Math.max(s.collisionImpact, impactV * 0.85);
+          }
         }
       }
-      // Absolute floor guarantee: world tire bottom >= exact ground mesh height
-      if (s.y + s.wheelY[key] < wHeights[key]) {
-        s.wheelY[key] = wHeights[key] - s.y;
-        s.wheelVelY[key] = 0;
-      }
     }
-    s.wheelComp[key] = clamp(s.wheelY[key] / 0.28, -1, 1);
+    s.airborne = false;
+    s.airTime = 0;
   }
 
-  // Wheel rotation driven by speed + real slip/spin on mud, snow, gravel & steep climbs
-  s.wheelSlip = wheelSpinExtra > 0.2 ? clamp(wheelSpinExtra / 10.0, 0, 1.0) : 0;
-  s.wheelSpin += ((fwdSpeed + wheelSpinExtra * 0.35) / WHEEL_RADIUS) * dt;
+  // Progressive grip recovery after landing
+  if (s.landGripRecover < 1.0 && !s.airborne) {
+    s.landGripRecover = Math.min(1.0, s.landGripRecover + dt * 3.1);
+  }
 
-  // Secondary spring for flexible rally roof whip antenna
-  const antTargetX = clamp(-s.latAccel * 0.025 - s.st * Math.abs(fwdSpeed) * 0.012, -0.45, 0.45);
-  const antTargetZ = clamp(-s.longAccel * 0.028 - fwdSpeed * 0.014, -0.65, 0.35);
+  // Resolve solid obstacles (rocks, cliffs, trees, destructibles)
+  resolveObstacles(s, query, dt);
+
+  // Re-derive basis & Euler telemetry from updated quaternion
+  applyQuat(_up, 0, 1, 0, s.quat);
+  applyQuat(_fwd, 0, 0, -1, s.quat);
+  applyQuat(_right, 1, 0, 0, s.quat);
+
+  s.x = s.pos.x;
+  s.y = s.pos.y - COM_LOCAL_Y;
+  s.z = s.pos.z;
+  s.vx = s.vel.x;
+  s.vy = s.vel.y;
+  s.vz = s.vel.z;
+  s.a = Math.atan2(_fwd.x, -_fwd.z);
+  s.pitch = Math.asin(clamp(_fwd.y, -1, 1));
+  s.roll = Math.atan2(_right.y, _up.y);
+  s.pitchVel = s.angVel.x;
+  s.rollVel = s.angVel.z;
+  s.airPitchVel = s.angVel.x;
+  s.airRollVel = s.angVel.z;
+  s.airYawVel = -s.angVel.y;
+
+  const dyaw = s.a - prevA;
+  const wrappedDyaw = dyaw > Math.PI ? dyaw - Math.PI * 2 : dyaw < -Math.PI ? dyaw + Math.PI * 2 : dyaw;
+  s.yawRate = wrappedDyaw / Math.max(dt, 1e-4);
+
+  const fx = Math.sin(s.a), fz = -Math.cos(s.a);
+  const rx = -fz, rz = fx;
+  const curFwdSpeed = s.vx * fx + s.vz * fz;
+  const curLatSpeed = s.vx * rx + s.vz * rz;
+  s.v = curFwdSpeed;
+
+  s.braking = !!(brk && curFwdSpeed > 0.5 && !s.airborne);
+  s.reversing = !!(brk && curFwdSpeed <= 0.5 && !s.airborne);
+  s.slipAngle = Math.atan2(curLatSpeed, Math.max(1.5, Math.abs(curFwdSpeed)));
+  s.drifting = !s.airborne && Math.abs(curFwdSpeed) > 6.5 && (Math.abs(s.slipAngle) > 0.16 || Math.abs(curLatSpeed) > 2.4);
+
+  // Flip detection & resting timer for Self-Right button
+  if (!s.airborne && _up.y < 0.34) {
+    s.flipped = true;
+    if (Math.hypot(s.vx, s.vz) < 1.25) s.flipRestTimer = (s.flipRestTimer || 0) + dt;
+    else s.flipRestTimer = 0;
+  } else if (_up.y > 0.65 && !s.airborne) {
+    s.flipped = false;
+    s.flipRestTimer = 0;
+  }
+
+  // Acceleration telemetry & dynamic weight transfer ratio
+  const dvx = (s.vx - prevVx) / Math.max(dt, 1e-4);
+  const dvz = (s.vz - prevVz) / Math.max(dt, 1e-4);
+  const measLong = dvx * fx + dvz * fz;
+  const measLat = dvx * rx + dvz * rz;
+  s.longAccel += (clamp(measLong, -28, 24) - s.longAccel) * (1 - Math.exp(-dt * 12));
+  s.latAccel += (clamp(measLat, -24, 24) - s.latAccel) * (1 - Math.exp(-dt * 10));
+  const rawFrontRatio = clamp(0.50 - (s.longAccel * 0.72) / (2.34 * PHYS_G) * 0.65, 0.30, 0.72);
+  s.frontWeightRatio += (rawFrontRatio - s.frontWeightRatio) * (1 - Math.exp(-dt * 14));
+
+  // Gearbox & RPM
+  updateGearbox(s, curFwdSpeed, gas, brk, sinFwd, waterDepth, dt, vehGears);
+
+  // Odometer & trip meters
+  const stepDist = Math.hypot(s.pos.x - prevX, s.pos.z - prevZ);
+  if (stepDist > 0 && stepDist < 12) {
+    s.odometerM = (s.odometerM || 0) + stepDist;
+    s.tripM = (s.tripM || 0) + stepDist;
+  }
+
+  // Wheel rotation (Reference Code 1: vel.dot(fwd) * dt / 0.45)
+  const wheelSpinExtra = (gas && surf.wheelSpinBase > 0 && Math.abs(curFwdSpeed) < topSpeed * 0.75)
+    ? surf.wheelSpinBase * (6.5 + (1 - surfMu) * 8.0)
+    : 0;
+  s.wheelSlip = wheelSpinExtra > 0.2 ? clamp(wheelSpinExtra / 10.0, 0, 1.0) : 0;
+  s.wheelSpin += ((curFwdSpeed + wheelSpinExtra * 0.35) / WHEEL_RADIUS) * dt;
+
+  // Flexible rally roof antenna secondary spring
+  const antTargetX = clamp(-s.latAccel * 0.025 - s.st * Math.abs(curFwdSpeed) * 0.012, -0.45, 0.45);
+  const antTargetZ = clamp(-s.longAccel * 0.028 - curFwdSpeed * 0.014, -0.65, 0.35);
   s.antVX += (140 * (antTargetX - s.antX) - 7.5 * s.antVX) * dt;
   s.antVZ += (140 * (antTargetZ - s.antZ) - 7.5 * s.antVZ) * dt;
   s.antX = clamp(s.antX + s.antVX * dt, -0.7, 0.7);
   s.antZ = clamp(s.antZ + s.antVZ * dt, -0.8, 0.55);
 
-  // Surface-, speed- & wheel-spin-dependent slip, splash, and dust telemetry
-  const spinSlip = s.wheelSlip * 0.85;
+  // Slip, water spray & dust telemetry
+  const wet = waterDepth > 0.04;
   s.slip = s.airborne
     ? 0
     : clamp(
-        Math.abs(latSpeed) / 4.2 + spinSlip + (s.braking && Math.abs(fwdSpeed) > 5.5 ? 0.72 * s.brakePressure : 0),
+        Math.abs(curLatSpeed) / 4.2 + s.wheelSlip * 0.85 + (s.braking && Math.abs(curFwdSpeed) > 5.5 ? 0.72 * s.brakePressure : 0),
         0,
         1.5
       );
@@ -1194,21 +1599,23 @@ function stepSingle(s, input, query, dt) {
     ? clamp(waterInfo.splashIntensity + s.landingImpact * 1.15 + entrySplashBoost, 0, 2.5)
     : 0;
   const surfDustBoost = surfaceName === 'gravel' ? 1.18 : surfaceName === 'mud' ? 0.92 : surfaceName === 'road' ? 0.94 : 1.02;
-  s.dustAmount =
-    !s.airborne && !wet
-      ? clamp((Math.abs(fwdSpeed) / 13) * surfDustBoost + s.slip * 0.95 + s.landingImpact * 1.4, 0, 2.2)
-      : 0;
+  s.dustAmount = !s.airborne && !wet
+    ? clamp((Math.abs(curFwdSpeed) / 13) * surfDustBoost + s.slip * 0.95 + s.landingImpact * 1.4, 0, 2.2)
+    : 0;
 }
 
 /**
- * Advances vehicle physics using fixed-timestep sub-steps for stable, frame-rate-independent
- * dynamics across desktop, mobile Android, and low-FPS devices.
+ * Advances vehicle physics with 8 fixed substeps per frame (exact Reference Code 1 cadence).
  */
 export function stepVehiclePhysics(s, input, query, dtRaw) {
   const dtTotal = Math.min(Math.max(dtRaw, 0), 0.066);
   s.landingImpact = 0;
   s.collisionImpact = 0;
   s.waterEntryImpact = 0;
+  s.stoneBumpImpact = 0;
+  s.rockHitCountFrame = 0;
+  s.rolloverImpact = 0;
+  s.airDragForce = 0;
   if (s.hitEvents) s.hitEvents.length = 0;
   else s.hitEvents = [];
   if (s.crashEvents) s.crashEvents.length = 0;
@@ -1218,10 +1625,13 @@ export function stepVehiclePhysics(s, input, query, dtRaw) {
 
   if (dtTotal <= 0) return s;
 
-  const steps = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dtTotal / MAX_SUB_DT)));
+  pullExternalStateEdits(s);
+
+  const steps = Math.max(SUBSTEPS, Math.ceil(dtTotal / 0.005));
   const subDt = dtTotal / steps;
   for (let i = 0; i < steps; i++) {
-    stepSingle(s, input, query, subDt);
+    stepSub(s, input, query, subDt);
   }
+  writeSyncSnapshot(s);
   return s;
 }

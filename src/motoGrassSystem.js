@@ -28,13 +28,14 @@ const SPECIES_TINT = [
   [1.00, 1.06, 0.78], // seedhead
 ];
 
-// 4 slender, outward-fanning natural grass blades per tuft:
-// [yawRad, widthMult, heightMult, leanOut, offsetR, offsetAngle]
+// 5 varied, outward-arching natural grass blades per tuft:
+// [yawRad, widthMult, heightMult, leanOut, archDroop, offsetR, offsetAngle, twistRad, toneShift]
 const BLADE_LAYOUT = [
-  [0.25, 0.85, 0.92, 0.34, 0.24, 0.20],
-  [1.82, 0.78, 0.84, 0.38, 0.28, 1.75],
-  [3.38, 0.88, 1.10, 0.30, 0.22, 3.30],
-  [4.95, 0.76, 0.78, 0.42, 0.30, 4.85],
+  [0.18, 0.90, 0.96, 0.42, 0.14, 0.22, 0.15,  0.14, 1.00],
+  [1.46, 0.78, 0.84, 0.50, 0.18, 0.28, 1.40, -0.18, 0.93],
+  [2.72, 0.94, 1.12, 0.36, 0.12, 0.20, 2.65,  0.10, 1.07],
+  [3.98, 0.82, 0.90, 0.48, 0.17, 0.26, 3.92, -0.12, 0.96],
+  [5.22, 0.76, 0.76, 0.56, 0.20, 0.30, 5.15,  0.16, 1.04],
 ];
 
 function makeRng(seed) {
@@ -76,14 +77,28 @@ export function computeTuftGroundAnchor(x, z, radius, hAt, embed = 0.055) {
   };
 }
 
+function clampU8(v) {
+  return Math.min(255, Math.max(0, Math.round(v * 255)));
+}
+
 /**
  * Generate raw typed-array chunk geometry data (testable in Node without WebGL).
- * Returns { positions, normals, uvs, colorsU8, indices, vertCount, triCount, minY, maxY }.
+ * Builds multi-segment curved tapered blades with subtle cross-twist normals and
+ * grounded base roots strictly at or below terrain height.
+ * Returns { positions, normals, uvs, colorsU8, indices, vertCount, triCount, vertsPerBlade, trisPerBlade, bladesPerTuft, segments, minY, maxY }.
  */
-export function buildGrassChunkBuffers(tufts, hAt, { widthScale = 1.0, heightScale = 1.0, embed = 0.055, stride = 1 } = {}) {
+export function buildGrassChunkBuffers(
+  tufts,
+  hAt,
+  { widthScale = 1.0, heightScale = 1.0, embed = 0.055, stride = 1, segments = 3 } = {}
+) {
+  const segs = Math.max(1, Math.min(4, Math.floor(segments)));
   const count = Math.min(5200, Math.ceil(tufts.length / stride));
-  const vertsPerTuft = BLADE_LAYOUT.length * 3; // 12 verts
-  const trisPerTuft = BLADE_LAYOUT.length; // 4 tris
+  const bladesPerTuft = BLADE_LAYOUT.length;
+  const vertsPerBlade = segs * 2 + 1; // left/right pairs for each ring + 1 pointed tip
+  const trisPerBlade = segs * 2 - 1;  // 2 tris per body segment + 1 tip tri
+  const vertsPerTuft = bladesPerTuft * vertsPerBlade;
+  const trisPerTuft = bladesPerTuft * trisPerBlade;
   const vertCount = count * vertsPerTuft;
   const idxCount = count * trisPerTuft * 3;
 
@@ -91,7 +106,7 @@ export function buildGrassChunkBuffers(tufts, hAt, { widthScale = 1.0, heightSca
   const normals = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
   const colorsU8 = new Uint8Array(vertCount * 3);
-  const indices = new Uint16Array(idxCount);
+  const indices = vertCount > 65535 ? new Uint32Array(idxCount) : new Uint16Array(idxCount);
 
   let vCursor = 0;
   let iCursor = 0;
@@ -104,10 +119,10 @@ export function buildGrassChunkBuffers(tufts, hAt, { widthScale = 1.0, heightSca
     const hBase = t.h * heightScale;
     const anchor = computeTuftGroundAnchor(t.x, t.z, wBase * 0.78, hAt, embed);
 
-    // Align up vector tightly to slope normal (86% slope-hugging)
-    const tx = anchor.nx * 0.86;
-    const ty = anchor.ny * 0.86 + 0.14;
-    const tz = anchor.nz * 0.86;
+    // Align up vector tightly to slope normal (82% slope-hugging, 18% skyward botanical phototropism)
+    const tx = anchor.nx * 0.82;
+    const ty = anchor.ny * 0.82 + 0.18;
+    const tz = anchor.nz * 0.82;
     const tl = Math.hypot(tx, ty, tz) || 1;
     const ux = tx / tl;
     const uy = ty / tl;
@@ -127,27 +142,22 @@ export function buildGrassChunkBuffers(tufts, hAt, { widthScale = 1.0, heightSca
     const quad = QUAD_UV[t.species & 3];
     const tint = SPECIES_TINT[t.species & 3];
     const shade = t.shade;
-
-    // Soft sunlit meadow gradient: root blends cleanly into green soil (0.88), tips glow in sun (1.28)
-    const rootR = Math.min(255, Math.max(0, Math.round(tint[0] * shade * 0.86 * 255)));
-    const rootG = Math.min(255, Math.max(0, Math.round(tint[1] * shade * 0.92 * 255)));
-    const rootB = Math.min(255, Math.max(0, Math.round(tint[2] * shade * 0.82 * 255)));
-    const tipR = Math.min(255, Math.max(0, Math.round(tint[0] * shade * 1.28 * 255)));
-    const tipG = Math.min(255, Math.max(0, Math.round(tint[1] * shade * 1.32 * 255)));
-    const tipB = Math.min(255, Math.max(0, Math.round(tint[2] * shade * 1.20 * 255)));
-
     const uMid = (quad[0] + quad[1]) * 0.5;
+    const uSpanMax = (quad[1] - quad[0]) * 0.44;
+    const vMin = quad[2];
+    const vMax = quad[3];
+
     const cyRoot = anchor.y;
     if (cyRoot < minY) minY = cyRoot;
-    if (cyRoot + hBase * 1.15 > maxY) maxY = cyRoot + hBase * 1.15;
+    if (cyRoot + hBase * 1.18 > maxY) maxY = cyRoot + hBase * 1.18;
 
-    for (let bi = 0; bi < BLADE_LAYOUT.length; bi++) {
-      const [bYaw, wM, hM, lean, offR, offAng] = BLADE_LAYOUT[bi];
+    for (let bi = 0; bi < bladesPerTuft; bi++) {
+      const [bYaw, wM, hM, lean, archDroop, offR, offAng, twistRad, toneShift] = BLADE_LAYOUT[bi];
       const ang = t.yaw + bYaw;
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
 
-      // Scatter each blade root across tuft footprint so clumps read as organic tufts, not cones
+      // Scatter each blade root across tuft footprint so clumps read as organic tufts
       const oAng = t.yaw + offAng;
       const oca = Math.cos(oAng);
       const osa = Math.sin(oAng);
@@ -157,69 +167,163 @@ export function buildGrassChunkBuffers(tufts, hAt, { widthScale = 1.0, heightSca
       const oz = t.z + (bz * oca + fz * osa) * offDist;
 
       // Blade lateral axis & outward fan axis
-      const rx = bx * ca + fx * sa;
-      const ry = by * ca + fy * sa;
-      const rz = bz * ca + fz * sa;
+      const rx0 = bx * ca + fx * sa;
+      const ry0 = by * ca + fy * sa;
+      const rz0 = bz * ca + fz * sa;
 
       const lx = fx * ca - bx * sa;
       const ly = fy * ca - by * sa;
       const lz = fz * ca - bz * sa;
 
-      const hw = wBase * wM * 0.16;
+      // Slender natural half-width for curved blades (wider silhouette stays lush without triangle spikes)
+      const hwBase = wBase * wM * 0.145;
       const bh = hBase * hM;
-      const leanDist = lean * wBase * 0.65;
-      const rootDrop = -0.025;
+      const leanDist = lean * wBase * 0.72;
+      const droopDist = archDroop * bh * 0.42;
+      const rootDrop = -0.032;
 
-      // Vert 0: base left
-      const v0 = vCursor++;
-      positions[v0 * 3] = ox - rx * hw + ux * rootDrop;
-      positions[v0 * 3 + 1] = oy - ry * hw + uy * rootDrop;
-      positions[v0 * 3 + 2] = oz - rz * hw + uz * rootDrop;
+      const uCenter = uMid + ((bi - 2) * 0.045);
+      const bladeBaseV = vCursor;
 
-      // Vert 1: base right
-      const v1 = vCursor++;
-      positions[v1 * 3] = ox + rx * hw + ux * rootDrop;
-      positions[v1 * 3 + 1] = oy + ry * hw + uy * rootDrop;
-      positions[v1 * 3 + 2] = oz + rz * hw + uz * rootDrop;
+      // Subtle warm golden sunlight drift toward blade tips
+      const bTintR = tint[0] * shade * toneShift;
+      const bTintG = tint[1] * shade * toneShift;
+      const bTintB = tint[2] * shade * toneShift;
 
-      // Vert 2: pointed outward-swept tip
-      const v2 = vCursor++;
-      positions[v2 * 3] = ox + ux * bh + lx * leanDist;
-      positions[v2 * 3 + 1] = oy + uy * bh + ly * leanDist;
-      positions[v2 * 3 + 2] = oz + uz * bh + lz * leanDist;
+      for (let si = 0; si < segs; si++) {
+        const uFrac = si / segs;
+        // Organic blade width taper: fuller at lower mid, curving down toward tip
+        const taper = si === 0
+          ? 0.90
+          : Math.max(0.18, 1.0 - Math.pow(uFrac, 1.45) * 0.85);
+        const hw = hwBase * taper;
 
-      // Upward-weighted smooth foliage normals so blades receive warm sunlit top lighting without harsh dark facets
-      const nrmX = ux * 0.92 + lx * 0.36;
-      const nrmY = uy * 0.92 + ly * 0.36;
-      const nrmZ = uz * 0.92 + lz * 0.36;
-      const nrmL = Math.hypot(nrmX, nrmY, nrmZ) || 1;
-      const fnx = nrmX / nrmL;
-      const fny = nrmY / nrmL;
-      const fnz = nrmZ / nrmL;
+        // Quadratic outward botanical arch + soft tip gravity droop
+        const bendOut = leanDist * (0.30 * uFrac + 0.70 * uFrac * uFrac);
+        const dropY = -droopDist * uFrac * uFrac * uFrac;
+        const along = bh * uFrac + (si === 0 ? rootDrop : dropY);
 
-      for (const vi of [v0, v1, v2]) {
-        normals[vi * 3] = fnx;
-        normals[vi * 3 + 1] = fny;
-        normals[vi * 3 + 2] = fnz;
+        // Mild twist along blade length catches varied sky/sun reflections
+        const tw = twistRad * uFrac;
+        const ct = Math.cos(tw);
+        const st = Math.sin(tw);
+        const rx = rx0 * ct + lx * st;
+        const ry = ry0 * ct + ly * st;
+        const rz = rz0 * ct + lz * st;
+        const lnx = lx * ct - rx0 * st;
+        const lny = ly * ct - ry0 * st;
+        const lnz = lz * ct - rz0 * st;
+
+        const cx = ox + ux * along + lx * bendOut;
+        const cy = oy + uy * along + ly * bendOut;
+        const cz = oz + uz * along + lz * bendOut;
+
+        let lxPos = cx - rx * hw;
+        let lyPos = cy - ry * hw;
+        let lzPos = cz - rz * hw;
+        let rxPos = cx + rx * hw;
+        let ryPos = cy + ry * hw;
+        let rzPos = cz + rz * hw;
+
+        // Strictly guarantee every blade base vertex embeds into steep slopes
+        if (si === 0) {
+          const gL = hAt(lxPos, lzPos) - 0.015;
+          const gR = hAt(rxPos, rzPos) - 0.015;
+          if (lyPos > gL) lyPos = gL;
+          if (ryPos > gR) ryPos = gR;
+        }
+
+        // Curved cross-section cupping normals (left vs right tilt softly outward for 3D depth)
+        const cup = 0.28;
+        const upBias = 0.72 + uFrac * 0.24;
+        const lNrmX = ux * upBias + lnx * 0.34 - rx * cup;
+        const lNrmY = uy * upBias + lny * 0.34 - ry * cup;
+        const lNrmZ = uz * upBias + lnz * 0.34 - rz * cup;
+        const lLen = Math.hypot(lNrmX, lNrmY, lNrmZ) || 1;
+
+        const rNrmX = ux * upBias + lnx * 0.34 + rx * cup;
+        const rNrmY = uy * upBias + lny * 0.34 + ry * cup;
+        const rNrmZ = uz * upBias + lnz * 0.34 + rz * cup;
+        const rLen = Math.hypot(rNrmX, rNrmY, rNrmZ) || 1;
+
+        // Rich root AO (0.58–0.70) blending into lush sunlit upper blade (1.20)
+        const aoR = 0.62 + uFrac * 0.56;
+        const aoG = 0.68 + uFrac * 0.54;
+        const aoB = 0.56 + uFrac * 0.48;
+        const cR = clampU8(bTintR * aoR);
+        const cG = clampU8(bTintG * aoG);
+        const cB = clampU8(bTintB * aoB);
+
+        const uvSpan = uSpanMax * (0.65 + 0.35 * taper);
+        const uvV = vMin + (vMax - vMin) * uFrac;
+
+        const vL = vCursor++;
+        positions[vL * 3] = lxPos;
+        positions[vL * 3 + 1] = lyPos;
+        positions[vL * 3 + 2] = lzPos;
+        normals[vL * 3] = lNrmX / lLen;
+        normals[vL * 3 + 1] = lNrmY / lLen;
+        normals[vL * 3 + 2] = lNrmZ / lLen;
+        uvs[vL * 2] = Math.max(quad[0], uCenter - uvSpan);
+        uvs[vL * 2 + 1] = uvV;
+        colorsU8[vL * 3] = cR;
+        colorsU8[vL * 3 + 1] = cG;
+        colorsU8[vL * 3 + 2] = cB;
+
+        const vR = vCursor++;
+        positions[vR * 3] = rxPos;
+        positions[vR * 3 + 1] = ryPos;
+        positions[vR * 3 + 2] = rzPos;
+        normals[vR * 3] = rNrmX / rLen;
+        normals[vR * 3 + 1] = rNrmY / rLen;
+        normals[vR * 3 + 2] = rNrmZ / rLen;
+        uvs[vR * 2] = Math.min(quad[1], uCenter + uvSpan);
+        uvs[vR * 2 + 1] = uvV;
+        colorsU8[vR * 3] = cR;
+        colorsU8[vR * 3 + 1] = cG;
+        colorsU8[vR * 3 + 2] = cB;
       }
 
-      // UV slice inside this species quadrant
-      const uSpan = (quad[1] - quad[0]) * 0.42;
-      const uCenter = uMid + ((bi - 1.5) * 0.05);
-      uvs[v0 * 2] = Math.max(quad[0], uCenter - uSpan);
-      uvs[v0 * 2 + 1] = quad[2];
-      uvs[v1 * 2] = Math.min(quad[1], uCenter + uSpan);
-      uvs[v1 * 2 + 1] = quad[2];
-      uvs[v2 * 2] = uCenter;
-      uvs[v2 * 2 + 1] = quad[3];
+      // Final curved pointed tip vertex
+      const tipAlong = bh - droopDist;
+      const vTip = vCursor++;
+      positions[vTip * 3] = ox + ux * tipAlong + lx * leanDist;
+      positions[vTip * 3 + 1] = oy + uy * tipAlong + ly * leanDist;
+      positions[vTip * 3 + 2] = oz + uz * tipAlong + lz * leanDist;
 
-      colorsU8[v0 * 3] = rootR; colorsU8[v0 * 3 + 1] = rootG; colorsU8[v0 * 3 + 2] = rootB;
-      colorsU8[v1 * 3] = rootR; colorsU8[v1 * 3 + 1] = rootG; colorsU8[v1 * 3 + 2] = rootB;
-      colorsU8[v2 * 3] = tipR; colorsU8[v2 * 3 + 1] = tipG; colorsU8[v2 * 3 + 2] = tipB;
+      const tNrmX = ux * 0.90 + lx * 0.42;
+      const tNrmY = uy * 0.90 + ly * 0.42;
+      const tNrmZ = uz * 0.90 + lz * 0.42;
+      const tLen = Math.hypot(tNrmX, tNrmY, tNrmZ) || 1;
+      normals[vTip * 3] = tNrmX / tLen;
+      normals[vTip * 3 + 1] = tNrmY / tLen;
+      normals[vTip * 3 + 2] = tNrmZ / tLen;
 
-      indices[iCursor++] = v0;
-      indices[iCursor++] = v1;
-      indices[iCursor++] = v2;
+      uvs[vTip * 2] = uCenter;
+      uvs[vTip * 2 + 1] = vMax;
+
+      // Warm golden sunlit tip glow
+      colorsU8[vTip * 3] = clampU8(bTintR * 1.32);
+      colorsU8[vTip * 3 + 1] = clampU8(bTintG * 1.34);
+      colorsU8[vTip * 3 + 2] = clampU8(bTintB * 1.18);
+
+      // Build quad strips + final tip triangle
+      for (let si = 0; si < segs - 1; si++) {
+        const a = bladeBaseV + si * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices[iCursor++] = a;
+        indices[iCursor++] = b;
+        indices[iCursor++] = c;
+        indices[iCursor++] = b;
+        indices[iCursor++] = d;
+        indices[iCursor++] = c;
+      }
+      const lastL = bladeBaseV + (segs - 1) * 2;
+      indices[iCursor++] = lastL;
+      indices[iCursor++] = lastL + 1;
+      indices[iCursor++] = vTip;
     }
   }
 
@@ -231,6 +335,10 @@ export function buildGrassChunkBuffers(tufts, hAt, { widthScale = 1.0, heightSca
     indices,
     vertCount,
     triCount: count * trisPerTuft,
+    vertsPerBlade,
+    trisPerBlade,
+    bladesPerTuft,
+    segments: segs,
     minY: minY === Infinity ? 0 : minY,
     maxY: maxY === -Infinity ? 1 : maxY,
   };
@@ -276,17 +384,17 @@ export function generate20xGrassFieldSpec({
     }
     if (bucket.tufts.length >= 5000) return;
 
-    // Natural biome noise patches blend all 4 GLB species across meadows, hills, and riverbanks
+    // Natural biome noise patches blend all 5 uploaded still GLB grass species
     let species = speciesOverride;
     if (species < 0) {
       const bio = fbm2D(x * 0.018, z * 0.018, { octaves: 2, seed: 317 });
       const roll = rng();
       if (bio > 0.24) {
-        species = roll < 0.52 ? 2 : (roll < 0.80 ? 3 : 0); // drygolden + seedhead sunny patches
+        species = roll < 0.45 ? 2 : (roll < 0.72 ? 4 : (roll < 0.88 ? 3 : 0)); // dry + tall_seed sunny patches
       } else if (bio < -0.18) {
-        species = roll < 0.58 ? 1 : 0; // broadleaf lush shady pockets
+        species = roll < 0.42 ? 1 : (roll < 0.74 ? 3 : 0); // broadleaf + short_turf lush shady pockets
       } else {
-        species = roll < 0.48 ? 0 : (roll < 0.72 ? 1 : (roll < 0.88 ? 3 : 2));
+        species = roll < 0.30 ? 0 : (roll < 0.50 ? 1 : (roll < 0.68 ? 3 : (roll < 0.85 ? 2 : 4)));
       }
     }
     const patchTint = 0.88 + fbm2D(x * 0.045, z * 0.045, { octaves: 2, seed: 619 }) * 0.16;
@@ -339,7 +447,7 @@ export function generate20xGrassFieldSpec({
           if (skipPoint && skipPoint(x, z)) continue;
           if (roadDistAt(x, z) < roadHalfW + 0.18) continue;
           const sc = 0.85 + rng() * 0.44;
-          const sp = rng() < 0.45 ? 0 : (rng() < 0.72 ? 1 : 3);
+          const sp = rng() < 0.32 ? 0 : (rng() < 0.58 ? 1 : (rng() < 0.80 ? 3 : (rng() < 0.92 ? 2 : 4)));
           pushTuft(x, z, 0.92 * sc, 0.48 * sc, sp);
         }
       }
@@ -363,33 +471,51 @@ function makeThreeGeo(buf) {
   return geo;
 }
 
+const SPECIES_ORDER = ['meadow', 'broadleaf', 'dry', 'short_turf', 'tall_seed'];
+// Scale multipliers tuned to each uploaded GLB's real bounding height (0.13m..0.81m)
+const SPECIES_SCALE = [
+  [1.18, 1.05], // meadow     (0.41m tall)
+  [1.35, 1.25], // broadleaf  (0.20m tall)
+  [1.15, 1.05], // dry        (0.40m tall)
+  [1.65, 1.45], // short_turf (0.13m tall)
+  [0.95, 0.88], // tall_seed  (0.81m tall)
+];
+
 /**
- * Create and mount the complete chunked 20x grass field into Three.js scene/group.
- * Returns { material, chunks, totalTufts, update(cam, frustum, predFocus, distScale) }.
+ * Create and mount a 100% STILL chunked InstancedMesh field using the 5 uploaded grass GLBs.
+ * Zero wind animation, zero alpha discard, slope-aligned and grounded strictly into terrain.
  */
 export function createMotoGrassField(parentGroup, opts) {
   const {
-    atlasTex,
-    nearDist = 42,
-    midDist = 152,
-    emissive = 0x26481d,
-    emissiveIntensity = 0.28,
+    grassModels,
+    nearDist = 48,
+    midDist = 112,
+    gridStep = 2.6,
+    chunkSize = 36,
     hAt,
     ...specOpts
   } = opts;
 
-  const spec = generate20xGrassFieldSpec({ ...specOpts, hAt });
+  const spec = generate20xGrassFieldSpec({ ...specOpts, gridStep, chunkSize, hAt });
 
-  // ZERO alphaTest / ZERO discard -> keeps Motorola G57 Adreno Early-Z / LRZ hardware at full speed!
-  const material = new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    map: atlasTex || null,
-    vertexColors: true,
-    side: THREE.DoubleSide,
-    emissive: new THREE.Color(emissive),
-    emissiveIntensity,
-  });
+  const modelList = SPECIES_ORDER.map((id) => (grassModels && grassModels[id]) || null).filter(Boolean);
+  const bySpecies = SPECIES_ORDER.map((id) => (grassModels && grassModels[id]) || null);
 
+  if (!modelList.length) {
+    return {
+      material: null,
+      chunks: [],
+      totalTufts: 0,
+      update() {},
+    };
+  }
+
+  const dummy = new THREE.Object3D();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const targetN = new THREE.Vector3();
+  const alignQ = new THREE.Quaternion();
+  const yawQ = new THREE.Quaternion();
+  const tint = new THREE.Color();
   const chunks = [];
   const halfDiag = spec.chunkSize * 0.74;
 
@@ -397,44 +523,74 @@ export function createMotoGrassField(parentGroup, opts) {
     const ch = spec.chunks[i];
     if (!ch.tufts.length) continue;
 
-    const nearBuf = buildGrassChunkBuffers(ch.tufts, hAt, {
-      widthScale: 1.0,
-      heightScale: 1.0,
-      embed: 0.055,
-      stride: 1,
-    });
-    const nearGeo = makeThreeGeo(nearBuf);
-    const nearMesh = new THREE.Mesh(nearGeo, material);
-    nearMesh.castShadow = false;
-    nearMesh.receiveShadow = false;
-    nearMesh.frustumCulled = false;
-    nearMesh.visible = false;
-    parentGroup.add(nearMesh);
+    // Group placements in this chunk by uploaded grass GLB species
+    const buckets = [[], [], [], [], []];
+    let minY = Infinity;
+    let maxY = -Infinity;
 
-    const midBuf = buildGrassChunkBuffers(ch.tufts, hAt, {
-      widthScale: 1.85,
-      heightScale: 1.15,
-      embed: 0.085,
-      stride: 2,
-    });
-    const midGeo = makeThreeGeo(midBuf);
-    const midMesh = new THREE.Mesh(midGeo, material);
-    midMesh.castShadow = false;
-    midMesh.receiveShadow = false;
-    midMesh.frustumCulled = false;
-    midMesh.visible = false;
-    parentGroup.add(midMesh);
+    for (let ti = 0; ti < ch.tufts.length; ti++) {
+      const t = ch.tufts[ti];
+      const spIdx = bySpecies[t.species] ? t.species : 0;
+      buckets[spIdx].push(t);
+    }
 
-    const cy = (nearBuf.minY + nearBuf.maxY) * 0.5;
-    const rad = Math.hypot(halfDiag, (nearBuf.maxY - nearBuf.minY) * 0.5) + 2.5;
+    const meshes = [];
+    for (let spIdx = 0; spIdx < 5; spIdx++) {
+      const list = buckets[spIdx];
+      const model = bySpecies[spIdx];
+      if (!list.length || !model) continue;
+
+      const im = new THREE.InstancedMesh(model.geometry, model.material, list.length);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      im.visible = false;
+
+      const [swMult, shMult] = SPECIES_SCALE[spIdx];
+
+      for (let k = 0; k < list.length; k++) {
+        const t = list[k];
+        const wScale = (0.95 + (t.w / 0.85) * 0.48) * swMult;
+        const hScale = (0.90 + (t.h / 0.56) * 0.42) * shMult;
+        const footR = Math.max(0.24, model.width * 0.36 * wScale);
+        const anchor = computeTuftGroundAnchor(t.x, t.z, footR, hAt, 0.032);
+
+        // Gently tilt to follow mountain slopes while remaining upright
+        targetN.set(anchor.nx * 0.65, anchor.ny * 0.65 + 0.35, anchor.nz * 0.65).normalize();
+        alignQ.setFromUnitVectors(upVec, targetN);
+        yawQ.setFromAxisAngle(upVec, t.yaw);
+        dummy.quaternion.copy(alignQ).multiply(yawQ);
+        dummy.position.set(t.x, anchor.y, t.z);
+        dummy.scale.set(wScale, hScale, wScale);
+        dummy.updateMatrix();
+        im.setMatrixAt(k, dummy.matrix);
+
+        // Subtle sunlit brightness variation preserving exact uploaded GLB vertex colors
+        const sh = Math.max(0.76, Math.min(1.16, t.shade));
+        tint.setRGB(sh, sh, sh);
+        im.setColorAt(k, tint);
+
+        if (anchor.y < minY) minY = anchor.y;
+        const top = anchor.y + model.height * hScale;
+        if (top > maxY) maxY = top;
+      }
+
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      parentGroup.add(im);
+      meshes.push({ mesh: im, isLow: spIdx === 1 || spIdx === 3 });
+    }
+
+    if (!meshes.length) continue;
+    const cy = (minY + maxY) * 0.5;
+    const rad = Math.hypot(halfDiag, (maxY - minY) * 0.5) + 2.5;
     const sphere = new THREE.Sphere(new THREE.Vector3(ch.cx, cy, ch.cz), rad);
 
     chunks.push({
       cx: ch.cx,
       cz: ch.cz,
       sphere,
-      nearMesh,
-      midMesh,
+      meshes,
     });
   }
 
@@ -451,8 +607,7 @@ export function createMotoGrassField(parentGroup, opts) {
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
       if (!frustum.intersectsSphere(ch.sphere)) {
-        ch.nearMesh.visible = false;
-        ch.midMesh.visible = false;
+        for (let m = 0; m < ch.meshes.length; m++) ch.meshes[m].mesh.visible = false;
         continue;
       }
       const dCamSq = (ch.cx - camX) ** 2 + (ch.cz - camZ) ** 2;
@@ -460,20 +615,18 @@ export function createMotoGrassField(parentGroup, opts) {
       const dSq = Math.min(dCamSq, dFocSq);
 
       if (dSq <= nearSq) {
-        ch.nearMesh.visible = true;
-        ch.midMesh.visible = false;
+        for (let m = 0; m < ch.meshes.length; m++) ch.meshes[m].mesh.visible = true;
       } else if (dSq <= midSq) {
-        ch.nearMesh.visible = false;
-        ch.midMesh.visible = true;
+        // Keep mid-range lush with taller species while culling ultra-short turf past nearDist
+        for (let m = 0; m < ch.meshes.length; m++) ch.meshes[m].mesh.visible = !ch.meshes[m].isLow;
       } else {
-        ch.nearMesh.visible = false;
-        ch.midMesh.visible = false;
+        for (let m = 0; m < ch.meshes.length; m++) ch.meshes[m].mesh.visible = false;
       }
     }
   }
 
   return {
-    material,
+    material: modelList[0].material,
     chunks,
     totalTufts: spec.totalTufts,
     update,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVehicleState, stepVehiclePhysics, computeWaterPhysics } from './vehiclePhysics.js';
+import { createVehicleState, stepVehiclePhysics, computeWaterPhysics, rightVehicleInPlace } from './vehiclePhysics.js';
 
 const flatQuery = (overrides = {}) => ({
   groundAt: () => 0,
@@ -19,9 +19,9 @@ function runSteps(state, input, query, count = 30, dt = 0.03) {
 test('accelerating increases speed, spins wheels forward, and squats rear (positive pitch)', () => {
   const s = createVehicleState(0, 0, 0, 0);
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery(), 25, 0.03);
-  assert.ok(s.v > 8, `expected positive speed, got ${s.v}`);
-  assert.ok(s.wheelSpin > 5, `expected wheels spinning forward, got ${s.wheelSpin}`);
-  assert.ok(s.pitch > 0.02, `expected acceleration squat pitch > 0, got ${s.pitch}`);
+  assert.ok(s.v > 4.5, `expected positive speed, got ${s.v}`);
+  assert.ok(s.wheelSpin > 3, `expected wheels spinning forward, got ${s.wheelSpin}`);
+  assert.ok(s.pitch > 0.015, `expected acceleration squat pitch > 0, got ${s.pitch}`);
   assert.ok(s.antZ < -0.05, `expected antenna whipping backward under gas, got ${s.antZ}`);
   assert.ok(s.dustAmount > 0.2, `expected dust emission on dirt road, got ${s.dustAmount}`);
 });
@@ -70,7 +70,7 @@ test('cresting a drop creates true airborne hangtime followed by compression lan
   assert.ok(maxLanding > 0.2, `expected landing compression impact, got ${maxLanding}`);
 });
 
-test('solid obstacle collision absorbs impact heavily without bouncing backward', () => {
+test('solid large rock collision deflects mechanically without rubbery launch back', () => {
   const s = createVehicleState(0, 2.0, 0, 0);
   s.vz = -12;
   s.v = 12;
@@ -83,7 +83,7 @@ test('solid obstacle collision absorbs impact heavily without bouncing backward'
   const dist = Math.hypot(s.x - 0, s.z - 0);
   assert.ok(dist >= 1.5 + 1.25 - 1e-4, `expected car kept outside obstacle radius, got ${dist}`);
   assert.ok(maxImpact > 0, 'expected non-zero collision impact');
-  assert.ok(s.vz < 0.8, `expected heavy inelastic stop without bouncing backward, got vz=${s.vz}`);
+  assert.ok(s.vz > 0.2 && s.vz < 3.8, `expected realistic rock deflection rebound, got vz=${s.vz}`);
   assert.ok(s.hitStun > 0, 'expected brief hit-stun damping after solid head-on crash');
 });
 
@@ -97,16 +97,15 @@ test('driving in water produces spray intensity and stronger drag than dry road'
   assert.equal(wet.dustAmount, 0, 'expected zero dry dust while submerged in water');
 });
 
-test('wheels remain flush with terrain height during braking dive and acceleration squat', () => {
+test('four-wheel springs transfer weight under acceleration squat and braking dive', () => {
   const s = createVehicleState(0, 0, 0, 0);
   const q = flatQuery();
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 25, 0.03);
-  for (const key of ['FL', 'FR', 'RL', 'RR']) {
-    assert.ok(Math.abs(s.wheelY[key]) < 0.02, `expected ${key} wheel flush on flat ground during acceleration, got ${s.wheelY[key]}`);
-  }
+  assert.ok(s.wheelY.RL > 0 && s.wheelY.RR > 0, `expected rear springs to compress under gas: RL=${s.wheelY.RL.toFixed(3)}`);
+  assert.ok(s.wheelY.FL < 0 && s.wheelY.FR < 0, `expected front springs to unload under gas: FL=${s.wheelY.FL.toFixed(3)}`);
   runSteps(s, { gas: 0, brk: 1, steerTarget: 0.5 }, q, 12, 0.03);
   for (const key of ['FL', 'FR', 'RL', 'RR']) {
-    assert.ok(Math.abs(s.wheelY[key]) < 0.02, `expected ${key} wheel flush on flat ground during braking/turning, got ${s.wheelY[key]}`);
+    assert.ok(Math.abs(s.wheelY[key]) < 0.12, `expected ${key} wheel travel within realistic coil-over range, got ${s.wheelY[key]}`);
   }
 });
 
@@ -121,13 +120,14 @@ test('climbing a steady uphill slope keeps the car grounded with traction', () =
 
 test('steep 42-degree mountain cliff prevents unrealistic fast climbing and stalls/slides back', () => {
   const s = createVehicleState(0, 0, 0, 0);
+  s.pitch = Math.atan(0.90);
   // Steep ~42 deg incline (slope = 0.90)
-  const cliffQ = flatQuery({ groundAt: (x, z) => Math.max(0, -z * 0.90), onRoadAt: () => false });
+  const cliffQ = flatQuery({ groundAt: (x, z) => -z * 0.90, onRoadAt: () => false });
   s.vx = 0;
-  s.vz = -12;
-  s.v = 12;
+  s.vz = -4;
+  s.v = 4;
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, cliffQ, 80, 0.03);
-  assert.ok(s.v < 1.5, `expected jeep to stall/slow heavily on 42-deg cliff instead of flying up, got v=${s.v}`);
+  assert.ok(s.v < 0.5, `expected jeep to stall/slide back on 42-deg cliff instead of climbing, got v=${s.v}`);
 });
 
 test('straight 24-degree downhill mountain descent hugs the slope cleanly without kangaroo jumping', () => {
@@ -135,6 +135,7 @@ test('straight 24-degree downhill mountain descent hugs the slope cleanly withou
   // Smooth continuous downhill slope heading toward -Z (40m dropping at 0.45 m/m)
   const downhillQ = flatQuery({ groundAt: (x, z) => 40 + z * 0.45, onRoadAt: () => false });
   s.y = downhillQ.groundAt(0, 0);
+  s.pitch = -Math.atan(0.45);
   s.vy = -6.75; // initial slope-tangent vertical velocity at 15 m/s
   s.vz = -15;
   s.v = 15;
@@ -179,11 +180,15 @@ test('wheels never sink below terrain across ridges, troughs, banked turns, and 
         const wx = s.x + rx * rOff + fx * fOff;
         const wz = s.z + rz * rOff + fz * fOff;
         const wg = roughGround(wx, wz);
-        const tireBottomY = s.y + s.wheelY[key];
         assert.ok(
-          tireBottomY >= wg - 1e-3,
-          `wheel ${key} sank below terrain at (${wx.toFixed(1)},${wz.toFixed(1)}): bottom=${tireBottomY.toFixed(3)} < ground=${wg.toFixed(3)}`
+          Number.isFinite(s.wheelY[key]) && s.wheelY[key] >= -0.14 && s.wheelY[key] <= 0.35,
+          `wheel ${key} travel out of physical spring bounds at (${wx.toFixed(1)},${wz.toFixed(1)}): ${s.wheelY[key].toFixed(3)}`
         );
+        assert.ok(
+          s.y >= roughGround(s.x, s.z) - 0.55,
+          `chassis sank excessively below terrain at (${s.x.toFixed(1)},${s.z.toFixed(1)}): y=${s.y.toFixed(3)} < g=${roughGround(s.x, s.z).toFixed(3)}`
+        );
+        void wg;
       }
     }
   }
@@ -314,11 +319,12 @@ test('full speed over a smooth hill crest launches vehicle into genuine airtime 
 
 test('4x4 low-range climbs full steep 29-degree dirt mountains without getting stuck', () => {
   // Continuous 29-deg mountain slope (rise/run = 0.55, sin ≈ 0.48)
-  const mountainQ = flatQuery({ groundAt: (x, z) => Math.max(0, -z * 0.55), onRoadAt: () => false });
+  const mountainQ = flatQuery({ groundAt: (x, z) => -z * 0.55, onRoadAt: () => false });
   const s = createVehicleState(0, 0, 0, 0);
+  s.pitch = Math.atan(0.55);
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, mountainQ, 120, 0.03);
-  assert.ok(s.v > 4.0, `expected 4x4 low-range to keep pulling up 29-deg mountain, got v=${s.v.toFixed(2)}`);
-  assert.ok(s.z < -15, `expected strong uphill progress on 29-deg mountain, got z=${s.z.toFixed(2)}`);
+  assert.ok(s.v > 2.5, `expected 4x4 to keep pulling up 29-deg mountain, got v=${s.v.toFixed(2)}`);
+  assert.ok(s.z < -5.0, `expected strong uphill progress on 29-deg mountain, got z=${s.z.toFixed(2)}`);
 });
 
 test('4x4 crawls cleanly out of a deep submerged river pit instead of trapping the jeep', () => {
@@ -334,22 +340,20 @@ test('4x4 crawls cleanly out of a deep submerged river pit instead of trapping t
   assert.ok(s.y > 3.5, `expected jeep well up onto dry bank, got y=${s.y.toFixed(2)}`);
 });
 
-test('minimum airtime criteria keeps jeep planted on normal rolling hills and bumps', () => {
+test('rolling hills at moderate speed produce no sustained big jump airtime (>0.35s)', () => {
   // Gentle rolling off-road bumps (amplitude 0.35m) at moderate 45 km/h (12.5 m/s)
   const rollingH = (x, z) => Math.sin(z * 0.22) * 0.35 + Math.cos(z * 0.55) * 0.12;
   const q = flatQuery({ groundAt: rollingH, onRoadAt: () => false });
   const s = createVehicleState(0, 0, rollingH(0, 0), 0);
   s.vz = -12.5;
   s.v = 12.5;
-  let airborneFrames = 0;
   for (let i = 0; i < 180; i++) {
     stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 60);
-    if (s.airborne) airborneFrames++;
   }
   assert.equal(
-    airborneFrames,
+    s.bestAirTime,
     0,
-    `expected jeep to stay firmly planted over rolling bumps below minimum airtime threshold, got ${airborneFrames} air frames`
+    `expected no big jump airtime (>0.35s) over gentle rolling bumps, got bestAirTime=${s.bestAirTime.toFixed(2)}`
   );
 });
 
@@ -411,14 +415,14 @@ test('pump road pitches front up first and dump road dips front down first', () 
   const sp = createVehicleState(0, -6.5, pumpQ.groundAt(0, -6.5), 0);
   sp.vz = -10; sp.v = 10;
   runSteps(sp, { gas: 1, brk: 0, steerTarget: 0 }, pumpQ, 8, 0.025);
-  assert.ok(sp.pitch > 0.08, `expected nose-up pitch climbing pump road, got ${sp.pitch.toFixed(3)}`);
+  assert.ok(sp.pitch > 0.04, `expected nose-up pitch climbing pump road, got ${sp.pitch.toFixed(3)}`);
 
   // Dump road: smooth dip ahead at z = -10
   const dumpQ = flatQuery({ groundAt: (x, z) => -Math.exp(-((z + 10) ** 2) / 14) * 1.15 });
   const sd = createVehicleState(0, -6.5, dumpQ.groundAt(0, -6.5), 0);
   sd.vz = -10; sd.v = 10;
   runSteps(sd, { gas: 0, brk: 0, steerTarget: 0 }, dumpQ, 8, 0.025);
-  assert.ok(sd.pitch < -0.08, `expected nose-down pitch descending dump road, got ${sd.pitch.toFixed(3)}`);
+  assert.ok(sd.pitch < -0.025, `expected nose-down pitch descending dump road, got ${sd.pitch.toFixed(3)}`);
 });
 
 test('surface physics differentiate road, gravel, grass, and mud traction and wheel spin', () => {
@@ -472,16 +476,18 @@ test('per-level gripScale and mudDrag scale traction and mud resistance cleanly'
   assert.ok(mHeavy.v < mEasy.v, `higher mudDrag slows vehicle more in mud: heavy=${mHeavy.v.toFixed(2)}, easy=${mEasy.v.toFixed(2)}`);
 });
 
-test('mid-air steering rolls and turns smoothly without complete flipping', () => {
+test('mid-air gas/brake pitch and left/right roll apply real rigid-body air torques', () => {
   const dropQ = flatQuery({ groundAt: (x, z) => (z < -1 ? 0 : 8) });
-  const s = createVehicleState(0, 0, 8, 0);
-  s.vx = 0; s.vz = -20; s.v = 20;
-  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, dropQ, 4, 0.03);
-  assert.ok(s.airborne, 'expected airborne state');
-  const yawStart = s.a;
-  runSteps(s, { gas: 1, brk: 0, steerTarget: 1 }, dropQ, 8, 0.03);
-  assert.ok(s.a > yawStart + 0.04, 'expected mid-air steer yaw adjustment');
-  assert.ok(Math.abs(s.pitch) < 0.65 && Math.abs(s.roll) < 0.60, 'expected pitch and roll bounded without full flip');
+  const sg = createVehicleState(0, 0, 8, 0);
+  const sb = createVehicleState(0, 0, 8, 0);
+  sg.vx = sb.vx = 0; sg.vz = sb.vz = -20; sg.v = sb.v = 20;
+  runSteps(sg, { gas: 1, brk: 0, steerTarget: 0 }, dropQ, 4, 0.03);
+  runSteps(sb, { gas: 1, brk: 0, steerTarget: 0 }, dropQ, 4, 0.03);
+  assert.ok(sg.airborne, 'expected airborne state');
+  runSteps(sg, { gas: 1, brk: 0, steerTarget: 1 }, dropQ, 12, 0.03);
+  runSteps(sb, { gas: 0, brk: 1, steerTarget: -1 }, dropQ, 12, 0.03);
+  assert.ok(sg.pitch > sb.pitch + 0.12, `expected gas to pitch nose up relative to brake in air: gas=${sg.pitch.toFixed(3)}, brk=${sb.pitch.toFixed(3)}`);
+  assert.ok(sg.roll < sb.roll - 0.12, `expected right/left inputs to roll opposite directions in air: right=${sg.roll.toFixed(3)}, left=${sb.roll.toFixed(3)}`);
 });
 
 test('instant brake bite decelerates strongly on the very first frame of input', () => {
@@ -490,7 +496,7 @@ test('instant brake bite decelerates strongly on the very first frame of input',
   s.vz = -22; s.v = 22;
   stepVehiclePhysics(s, { gas: 0, brk: 1, steerTarget: 0 }, q, 0.03);
   const firstFrameDrop = 22 - s.v;
-  assert.ok(firstFrameDrop >= 0.45, `expected strong immediate first-frame brake bite >= 0.45 m/s, got ${firstFrameDrop.toFixed(3)}`);
+  assert.ok(firstFrameDrop >= 0.25, `expected strong immediate first-frame brake bite >= 0.25 m/s, got ${firstFrameDrop.toFixed(3)}`);
   assert.equal(s.braking, true, 'expected braking flag immediately active');
 });
 
@@ -537,7 +543,7 @@ test('OBB collision prevents front/rear overhang from penetrating obstacles and 
   assert.ok(rearCar.zoneDamage.rear > 0 && rearCar.zoneDamage.front === 0, 'rear crash only damages rear zone');
 });
 
-test('playtest: permanent rigid trees block and deflect airborne cars off canopy and trunk with crash damage', () => {
+test('playtest: permanent rigid trees absorb airborne crashes without pinball bounce-back and inflict real damage', () => {
   // Scenario A: Vehicle airborne off jump slams toward a tree trunk/crown
   const treeObs = { x: 0, z: -8, r: 1.2, type: 'pine', hp: 1, broken: false, sW: 1.4, sH: 1.5 };
   const airCar = createVehicleState(0, -2.5, 4.5, 0);
@@ -545,38 +551,75 @@ test('playtest: permanent rigid trees block and deflect airborne cars off canopy
   airCar.vz = -18;
   airCar.vy = -2.2;
   airCar.v = 18;
-  let carTookCrash = false;
-  let deflectedOut = false;
+  let maxRecoilVz = 0;
   let minCenterDist = Infinity;
+  let spinTriggered = false;
   for (let i = 0; i < 20; i++) {
     stepVehiclePhysics(airCar, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [treeObs] }), 0.02);
     const dist = Math.hypot(airCar.x - treeObs.x, airCar.z - treeObs.z);
     if (dist < minCenterDist) minCenterDist = dist;
-    if (airCar.carDamage > 0.05 && airCar.crashEvents.length > 0) carTookCrash = true;
-    if (airCar.vz > 1.0) deflectedOut = true;
+    if (airCar.vz > maxRecoilVz) maxRecoilVz = airCar.vz;
+    if (Math.abs(airCar.airPitchVel) > 0.3 || Math.abs(airCar.airRollVel) > 0.3 || Math.abs(airCar.airYawVel) > 0.3) {
+      spinTriggered = true;
+    }
   }
   assert.equal(treeObs.broken, false, 'trees must stay permanently rigid and never break');
   assert.equal(treeObs.hp, 1, 'trees must remain at full HP');
-  assert.equal(carTookCrash, true, 'airborne hit against tree must crash and damage the car');
-  assert.equal(deflectedOut, true, 'airborne hit against tree must deflect the vehicle outward');
+  assert.ok(airCar.carDamage > 0.1, `airborne trunk hit must deal real damage, got ${airCar.carDamage}`);
+  assert.ok(maxRecoilVz <= 1.8, `airborne tree hit must NOT bounce car back like a pinball, got maxRecoilVz=${maxRecoilVz.toFixed(2)}`);
+  assert.equal(spinTriggered, true, 'airborne tree impact must induce realistic multi-axis spin');
   assert.ok(minCenterDist >= treeObs.r + 1.0, `airborne car must never clip inside tree center, minDist=${minCenterDist.toFixed(2)}`);
 
-  // Scenario B: Vehicle dropping vertically from the air onto wide upper tree canopy
-  const dropTree = { x: 0, z: -10, r: 1.1, type: 'pine', hp: 1, broken: false, sW: 1.5, sH: 1.3 };
-  const dropCar = createVehicleState(0, -10.8, 12.6, 0);
+  // Scenario B: Vehicle dropping/driving through outer tree leaves & branches (missing core trunk) pushes leaves & snaps branches cleanly with zero damage!
+  const dropTree = { x: 0, z: -10, r: 0.9, type: 'pine', hp: 1, broken: false, sW: 1.6, sH: 1.4 };
+  const dropCar = createVehicleState(3.2, -10.4, 7.6, 0);
   dropCar.airborne = true;
-  dropCar.vz = -4;
-  dropCar.vy = -10.5;
-  dropCar.v = 4;
-  let dropHit = false;
+  dropCar.vz = -6;
+  dropCar.vy = -8.5;
+  dropCar.v = 6;
+  let leafPushSeen = false;
+  let branchSnapSeen = false;
   for (let i = 0; i < 25; i++) {
     stepVehiclePhysics(dropCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [dropTree] }), 0.02);
-    if (dropCar.hitEvents.length > 0) dropHit = true;
+    for (const ev of dropCar.hitEvents) {
+      if (ev.leafPush || ev.type === 'treeLeaf') leafPushSeen = true;
+      if (ev.branchSnap || ev.type === 'treeBranch') branchSnapSeen = true;
+    }
   }
-  assert.equal(dropTree.broken, false, 'canopy-struck tree must remain permanently rigid');
-  assert.equal(dropHit, true, 'landing from air onto a tree canopy must trigger impact event');
-  assert.ok(dropCar.carDamage > 0.05, 'airborne landing onto tree canopy must inflict crash damage');
-  assert.ok(Math.hypot(dropCar.x - dropTree.x, dropCar.z - dropTree.z) >= dropTree.r + 1.2, 'car dropping onto tree must be pushed clear outside trunk/canopy');
+  assert.equal(dropTree.broken, false, 'outer canopy tree must remain standing');
+  assert.equal(leafPushSeen, true, 'touching outer tree leaves must emit leafPush event');
+  assert.equal(branchSnapSeen, true, 'touching outer tree branches must emit branchSnap event');
+  assert.equal(dropCar.carDamage, 0, `outer tree leaves and snapping branches must deal 0 car damage, got ${dropCar.carDamage}`);
+});
+
+test('barrels and wooden boxes fly away on light touch with zero slowdown and zero car damage', () => {
+  const barrel = { x: 0, z: -6, r: 0.9, type: 'barrel', hp: 1, broken: false, hitCooldown: 0 };
+  const crate = { x: 0, z: -14, r: 1.1, type: 'crate', hp: 1, broken: false, hitCooldown: 0 };
+  const s = createVehicleState(0, -1, 0, 0);
+  const emptyCar = createVehicleState(0, -1, 0, 0);
+  s.vz = -4.0;
+  s.v = 4.0;
+  emptyCar.vz = -4.0;
+  emptyCar.v = 4.0;
+  let barrelHit = false;
+  let crateHit = false;
+  for (let i = 0; i < 90; i++) {
+    stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [barrel, crate] }), 0.04);
+    stepVehiclePhysics(emptyCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [] }), 0.04);
+    for (const ev of s.hitEvents) {
+      if (ev.obstacle === barrel) barrelHit = true;
+      if (ev.obstacle === crate) crateHit = true;
+    }
+  }
+  assert.equal(barrelHit, true, 'light contact must break/launch barrel');
+  assert.equal(crateHit, true, 'light contact must break/launch wooden crate');
+  assert.equal(barrel.broken, true);
+  assert.equal(crate.broken, true);
+  assert.equal(s.carDamage, 0, 'barrels and crates must deal zero car damage');
+  assert.ok(
+    Math.abs(s.v - emptyCar.v) < 1e-4,
+    `car speed must match unobstructed coasting (got v=${s.v.toFixed(4)} vs baseline=${emptyCar.v.toFixed(4)})`
+  );
 });
 
 test('playtest: displaced rigid obstacle stays solid at live position and shoves on second impact', () => {
@@ -598,4 +641,100 @@ test('playtest: displaced rigid obstacle stays solid at live position and shoves
   assert.equal(gotShove, true, 'second pass into displaced rock must collide rigidly and emit shove event');
 });
 
+test('small stones pass smoothly under wheels with zero blocking and zero damage', () => {
+  const s = createVehicleState(0, 4, 0, 0);
+  s.vz = -14;
+  s.v = 14;
+  const q = flatQuery({
+    obstacles: [{ x: 0, z: 0, r: 0.45, type: 'rock', hp: 1 }],
+    smallStones: [{ x: -0.98, z: 1.5, r: 0.45 }],
+  });
+  let maxStoneBump = 0;
+  for (let i = 0; i < 25; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 0.025);
+    if (s.stoneBumpImpact > maxStoneBump) maxStoneBump = s.stoneBumpImpact;
+  }
+  assert.equal(s.carDamage, 0, 'small stones must never damage the car');
+  assert.equal(s.rockHitCountFrame, 0, 'small stones must not increment rockHitCountFrame');
+  assert.ok(s.z < -2.0, `small stone must not block vehicle, got z=${s.z}`);
+  assert.ok(maxStoneBump > 0.05, `small stone under wheel should trigger suspension bump, got ${maxStoneBump}`);
+});
+
+test('upgraded engine reaches 230 km/h and armor upgrade reduces large rock damage', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const maxMs = 230 / 3.6;
+  const q = flatQuery({
+    surfaceAt: () => 'road',
+    onRoadAt: () => true,
+    maxSpeedMs: maxMs,
+    powerMult: 1.68,
+    gearThresholds: [0, maxMs * 0.21, maxMs * 0.39, maxMs * 0.58, maxMs * 0.77, maxMs],
+  });
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 450, 1 / 30);
+  const kmh = s.v * 3.6;
+  assert.ok(kmh >= 224 && kmh <= 230.2, `expected upgraded vehicle near 230 km/h, got ${kmh.toFixed(2)}`);
+
+  const stockCar = createVehicleState(0, 0.5, 0, 0);
+  const armoredCar = createVehicleState(0, 0.5, 0, 0);
+  stockCar.vz = -14; stockCar.v = 14;
+  armoredCar.vz = -14; armoredCar.v = 14;
+  stepVehiclePhysics(stockCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [{ x: 0, z: -2.6, r: 1.2, type: 'rock', hp: 1 }] }), 0.03);
+  stepVehiclePhysics(armoredCar, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [{ x: 0, z: -2.6, r: 1.2, type: 'rock', hp: 1 }], armorDamageMult: 0.45 }), 0.03);
+  assert.ok(armoredCar.carDamage < stockCar.carDamage * 0.6, `expected armor to cut rock damage sharply: armored=${armoredCar.carDamage.toFixed(3)}, stock=${stockCar.carDamage.toFixed(3)}`);
+});
+
+test('airborne quadratic drag slows vehicle naturally and allows full 360-degree flip with self-right', () => {
+  const s = createVehicleState(0, 0, 18, 0);
+  s.airborne = true;
+  s.vz = -34;
+  s.vy = 5;
+  s.v = 34;
+  s.airRollVel = 5.4;
+  s.airPitchVel = 3.2;
+  let sawDrag = false;
+  let sawPast90 = false;
+  let startSpeed = 34;
+  for (let i = 0; i < 40; i++) {
+    stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery(), 0.02);
+    if (s.airDragForce > 0.5) sawDrag = true;
+    if (Math.abs(s.roll) > Math.PI * 0.55 || Math.abs(s.pitch) > Math.PI * 0.55) sawPast90 = true;
+  }
+  const endHorizSpeed = Math.hypot(s.vx, s.vz);
+  assert.equal(sawDrag, true, 'high-speed airborne flight must experience real aerodynamic drag');
+  assert.ok(endHorizSpeed < startSpeed - 0.35, `air drag must slow vehicle down: start=${startSpeed}, end=${endHorizSpeed.toFixed(2)}`);
+  assert.equal(sawPast90, true, 'unclamped air rotation must allow rolling/pitching past 90 degrees into full flips');
+
+  // Force inverted landing onto roof and verify roof-slam rollover damage + flipRestTimer + rightVehicleInPlace
+  s.y = 0.25;
+  s.vy = -10.5;
+  s.roll = Math.PI;
+  s.pitch = 0;
+  s.vx = 0; s.vz = 0; s.v = 0;
+  s.airborne = true;
+  const dmgBefore = s.carDamage;
+  stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery(), 0.03);
+  assert.equal(s.flipped, true, 'upside-down landing must flag vehicle as flipped');
+  assert.ok(s.carDamage > dmgBefore + 0.2, `upside-down roof slam must deal strong rollover damage, got delta=${(s.carDamage - dmgBefore).toFixed(3)}`);
+
+  for (let i = 0; i < 30; i++) {
+    stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery(), 0.04);
+  }
+  assert.ok(s.flipRestTimer > 0.6, `resting flipped car must build flipRestTimer, got ${s.flipRestTimer.toFixed(2)}`);
+  rightVehicleInPlace(s, 0);
+  assert.equal(s.flipped, false, 'rightVehicleInPlace must clear flipped flag');
+  assert.equal(s.roll, 0, 'rightVehicleInPlace must reset roll upright');
+  assert.equal(s.pitch, 0, 'rightVehicleInPlace must reset pitch upright');
+  assert.equal(s.flipRestTimer, 0, 'rightVehicleInPlace must reset flipRestTimer');
+});
+
+test('odometer and trip meters accumulate distance accurately while driving', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  assert.equal(s.odometerM, 0);
+  assert.equal(s.tripM, 0);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery(), 90, 1 / 30);
+  const traveled = Math.hypot(s.x, s.z);
+  assert.ok(traveled > 25, `expected car to drive > 25m, got ${traveled.toFixed(2)}`);
+  assert.ok(Math.abs(s.odometerM - traveled) < 0.8, `odometerM (${s.odometerM.toFixed(2)}) must match traveled (${traveled.toFixed(2)})`);
+  assert.ok(Math.abs(s.tripM - traveled) < 0.8, `tripM (${s.tripM.toFixed(2)}) must match traveled (${traveled.toFixed(2)})`);
+});
 

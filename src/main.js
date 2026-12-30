@@ -10,7 +10,6 @@ import {
 } from './noise.js';
 import {
   createTerrainTextures,
-  createRoadTextures,
   createRockTextures,
   createMossyRockTextures,
   createFoliageTextures,
@@ -30,7 +29,8 @@ import {
 } from './textures.js';
 import { createRealisticJeep } from './jeepModel.js';
 import { loadExtraVehicles, VEHICLE_CATALOG } from './vehicleLibrary.js';
-import { createVehicleState, stepVehiclePhysics, WHEEL_OFFSETS, buildObstacleGrid } from './vehiclePhysics.js';
+import { createVehicleState, stepVehiclePhysics, rightVehicleInPlace, WHEEL_OFFSETS, buildObstacleGrid, COM_LOCAL_Y } from './vehiclePhysics.js';
+import { createCockpitInterior } from './cockpitInterior.js';
 import {
   createCollapseBody,
   stepCollapseBody,
@@ -125,6 +125,28 @@ import {
   buildLevelCourseSpec,
 } from './levelCourse.js';
 import { resolvePedalKind, resolvePedalInputs } from './pedalInput.js';
+import { LARGE_ROCK_MIN_RADIUS } from './materialPhysics.js';
+import {
+  loadGarageState,
+  isVehicleOwned,
+  getVehicleVisuals,
+  resolveVehicleSpecs,
+  getNextUpgradeCost,
+  purchaseVehicle,
+  purchaseUpgrade,
+  purchaseOrEquipVisual,
+  formatCoins,
+  createMissionState,
+  stepMissionState,
+  evaluateMissionStatus,
+  awardStagePayout,
+  UPGRADE_DEFS,
+  VISUAL_OPTIONS,
+  VEHICLE_BASE_SPECS,
+  BUGGY_UNLOCK_PRICE,
+  MAX_UPGRADE_LEVEL,
+} from './garage.js';
+import { applyVehicleVisualTuning } from './vehicleVisuals.js';
 
 const T=THREE,$=id=>document.getElementById(id);
 const loadScreenEl=$('loadScreen'),loadBarFillEl=$('loadBarFill'),loadStatusEl=$('loadStatus'),loadPctEl=$('loadPct');
@@ -186,9 +208,9 @@ const envModels=await loadEnvironmentModels(ren,sharedWindTime,{
   maxAniso,isLowEnd,
   onProgress:(p,label)=>setLoadProgress(22+p*20,label),
 });
-setLoadProgress(44,'Synthesizing PBR terrain & road textures…');
+setLoadProgress(44,'Synthesizing PBR terrain textures…');
 const terrainTex=createTerrainTextures(maxAniso);
-const roadTex=createRoadTextures(maxAniso);
+const mudRoadModel=envModels.muddyRoad;
 const rockTex=createRockTextures(maxAniso);
 const mossyRockTex=createMossyRockTextures(maxAniso);
 const foliageTex=createFoliageTextures(maxAniso);
@@ -358,7 +380,7 @@ const routes=[
  // R5 West Waterfall Cliff & High Pass
  [[-152,74],[-238,56],[-250,-18],[-212,-108],[-124,-148],[-86,-104]],
 ];
-const pts=[],cells={},curves=routes.map(r=>new T.CatmullRomCurve3(r.map(p=>new T.Vector3(p[0],0,p[1]))).getSpacedPoints(220));
+const pts=[],cells={},curves=routes.map(r=>new T.CatmullRomCurve3(r.map(p=>new T.Vector3(p[0],0,p[1]))).getSpacedPoints(420));
 curves.forEach(c=>c.forEach(p=>{const q=[p.x,p.z,roadY(p.x,p.z)];pts.push(q);const k=Math.floor(p.x/24)+','+Math.floor(p.z/24);(cells[k]=cells[k]||[]).push(q)}));
 function near(x,z){let best=576,y=0;const i=Math.floor(x/24),j=Math.floor(z/24);for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)for(const p of cells[(i+a)+','+(j+b)]||[]){const q=(p[0]-x)**2+(p[1]-z)**2;if(q<best){best=q;y=p[2]}}return[Math.sqrt(best),y]}
 function H(x,z){const[rd,y]=near(x,z);let h=base(x,z);
@@ -480,26 +502,25 @@ const _jeepVel=new T.Vector3();
 // Cinematic volumetric 5:30 PM sun shafts, drifting valley mist banks & low sun corona halo
 const atmosphere=createCinematicAtmosphere(scene,{sunDir,heightAt:hAt,waterLevel:WATER});
 
-// Realistic crowned Himalayan gravel roads with 5 lateral segments, damp twin tire ruts & dry verge shoulders
+// Uploaded muddy_road_tile.glb PBR material + authentic rutted cross-section profile
 const ROAD_HALF_W=3.2;
-const ROAD_COLS=[[-1.0,0.05],[-0.5,0.16],[0.0,0.21],[0.5,0.16],[1.0,0.05]];
+const ROAD_COLS=(mudRoadModel&&mudRoadModel.crossProfile)||[[-1.0,0.04],[-0.5,0.12],[0.0,0.18],[0.5,0.12],[1.0,0.04]];
 const roadMat=new T.MeshStandardMaterial({
-  map:roadTex.map,
-  normalMap:roadTex.normalMap,
-  normalScale:new T.Vector2(1.05,1.05),
-  roughnessMap:roadTex.roughnessMap,
-  aoMap:roadTex.aoMap,
-  aoMapIntensity:.88,
+  map:mudRoadModel?mudRoadModel.map:null,
+  normalMap:mudRoadModel?mudRoadModel.normalMap:null,
+  normalScale:new T.Vector2(1.25,1.25),
+  roughnessMap:mudRoadModel?mudRoadModel.roughnessMap:null,
+  alphaMap:mudRoadModel?mudRoadModel.alphaMap:null,
   roughness:1.0,
   metalness:0.0,
-  envMapIntensity:.28,
+  envMapIntensity:0.55,
   transparent:true,
   depthWrite:false,
   alphaTest:0.03,
   side:T.DoubleSide,
   polygonOffset:true,
-  polygonOffsetFactor:-1,
-  polygonOffsetUnits:-1,
+  polygonOffsetFactor:-3,
+  polygonOffsetUnits:-3,
 });
 curves.forEach((c,n)=>{
   const cols=ROAD_COLS.length,v=[],uv=[],ix=[];let dist=0;
@@ -511,7 +532,7 @@ curves.forEach((c,n)=>{
       const[lat,lift]=ROAD_COLS[ci];
       const x=p.x+nx*lat*ROAD_HALF_W,z=p.z+nz*lat*ROAD_HALF_W;
       v.push(x,hAt(x,z)+lift+n*.004,z);
-      uv.push(ci/(cols-1),dist/6.8);
+      uv.push(ci/(cols-1),dist/8.0);
     }
     if(i){
       const row=i*cols,prev=(i-1)*cols;
@@ -522,7 +543,7 @@ curves.forEach((c,n)=>{
     }
   });
   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));ensureUV2(g);g.setIndex(ix);g.computeVertexNormals();
-  const m=new T.Mesh(g,roadMat);m.receiveShadow=true;scene.add(m);
+  const m=new T.Mesh(g,roadMat);m.receiveShadow=true;m.frustumCulled=false;m.renderOrder=1;scene.add(m);
 });
 // Non-blocking roadside timber trail markers along outer shoulders of main loop & valley spur
 const postGeo=new T.CylinderGeometry(0.055,0.075,0.92,6).translate(0,0.46,0);
@@ -556,6 +577,74 @@ function spawnDebris(x,y,z,dirX,dirZ,rgb,count,impact){
     d.vz=dirZ*spd+rnd(-3.5,3.5);
     d.rx=rnd(-8,8);d.ry=rnd(-8,8);
     d.life=rnd(2.5,5.0);d.active=true;
+  }
+}
+// Pooled 3D snapping tree branches (forked wooden limb + leafy twig cluster pushed & rolled by vehicle OBB)
+const BRANCH_POOL_N=isLowRam?20:34;
+const branchMainGeo=new T.CylinderGeometry(0.055,0.095,1.45,5).rotateZ(Math.PI/2);
+const branchTwigGeo=new T.CylinderGeometry(0.025,0.048,0.68,5).rotateZ(0.85).translate(0.35,0.22,0.08);
+const branchBarkMat=new T.MeshStandardMaterial({color:0x4b3420,roughness:0.93,metalness:0.0});
+const branchLeafMat=new T.MeshLambertMaterial({color:0x2f6824,side:T.DoubleSide});
+const branchTuftGeo=new T.PlaneGeometry(0.62,0.48);
+const branchPool=Array.from({length:BRANCH_POOL_N},()=>{
+  const g=new T.Group();
+  const main=new T.Mesh(branchMainGeo,branchBarkMat);
+  const twig=new T.Mesh(branchTwigGeo,branchBarkMat);
+  const leafA=new T.Mesh(branchTuftGeo,branchLeafMat);
+  leafA.position.set(0.55,0.34,0.08);leafA.rotation.set(0.5,0.3,0.4);
+  const leafB=new T.Mesh(branchTuftGeo,branchLeafMat);
+  leafB.position.set(-0.48,0.12,-0.08);leafB.rotation.set(-0.4,1.1,0.3);
+  g.add(main,twig,leafA,leafB);
+  g.visible=false;scene.add(g);
+  return{m:g,vx:0,vy:0,vz:0,rx:0,ry:0,rz:0,life:0,active:false};
+});
+let branchHead=0;
+function spawnSnappedBranch(x,y,z,dirX,dirZ,impact,count=2){
+  const n=Math.min(count,isLowRam?2:3);
+  const sideX=-dirZ,sideZ=dirX;
+  for(let i=0;i<n;i++){
+    const b=branchPool[branchHead];branchHead=(branchHead+1)%BRANCH_POOL_N;
+    b.m.visible=true;
+    b.m.position.set(x+rnd(-0.45,0.45),y+rnd(-0.25,0.55),z+rnd(-0.45,0.45));
+    b.m.rotation.set(rnd(-0.8,0.8),rnd(0,6.28),rnd(-0.8,0.8));
+    b.m.scale.setScalar(rnd(0.75,1.25));
+    const pushSpd=clamp(impact*0.85,3.5,16.5)*rnd(0.75,1.2);
+    const lat=(i%2===0?1:-1)*rnd(1.4,4.2);
+    b.vx=dirX*pushSpd+sideX*lat;
+    b.vy=rnd(1.8,4.6);
+    b.vz=dirZ*pushSpd+sideZ*lat;
+    b.rx=rnd(-7,7);b.ry=rnd(-6,6);b.rz=rnd(-7,7);
+    b.life=rnd(4.5,8.0);b.active=true;
+  }
+}
+// Active tree leaf-crown sideways deflection trackers (only ms[1] foliage shifts/sways aside; ms[0] trunk stays rock-solid!)
+const activeLeafBends=[];
+function pushTreeLeaves(o,dirX,dirZ,impact){
+  if(!o||!o.ms||o.ms.length<2||o.idx===undefined)return;
+  const spd=clamp(impact,2.0,26.0);
+  if(!o._leafBend){
+    o._leafBend={o,dx:0,dz:0,vx:0,vz:0,rx:0,rz:0,rvx:0,rvz:0,active:false};
+  }
+  const lb=o._leafBend;
+  const kick=clamp(spd*0.24,0.85,4.2);
+  lb.vx+=dirX*kick;
+  lb.vz+=dirZ*kick;
+  lb.rvx+=dirZ*kick*0.42;
+  lb.rvz-=dirX*kick*0.42;
+  if(!lb.active){lb.active=true;activeLeafBends.push(lb);}
+}
+function spawnLeafBurst(x,y,z,dirX,dirZ,impact,count=7){
+  const n=Math.min(count,isLowRam?4:9);
+  const sideX=-dirZ,sideZ=dirX;
+  const spd=clamp(impact*0.65,2.0,12.0);
+  for(let i=0;i<n;i++){
+    const lat=(Math.random()-0.5)*spd*0.9;
+    fxParticles.spawn(
+      x+rnd(-0.7,0.7),y+rnd(-0.3,0.9),z+rnd(-0.7,0.7),
+      dirX*spd*rnd(0.4,1.1)+sideX*lat,rnd(1.2,4.4),dirZ*spd*rnd(0.4,1.1)+sideZ*lat,
+      rnd(0.18,0.34),rnd(0.44,0.62),rnd(0.12,0.22),
+      rnd(0.28,0.58),0.95,0.4,2.8,1.8,0.88
+    );
   }
 }
 function spawnGroundDust(x,y,z,rgb,count=8,spread=2.8){
@@ -655,8 +744,9 @@ function applyCollapsePose(o){
       o.mesh.rotation.z=ang*(cb.nx>=0?1:-1);
     }else{
       const baseRy=o.origRotY||0;
-      o.mesh.position.set(curX,o.py+dGround+Math.sin(ang)*0.14,curZ);
-      o.mesh.rotation.set(ang*0.85*(cb.nz>=0?1:-1),baseRy+ang*0.65,ang*0.72*(cb.nx>=0?-1:1));
+      const liftY=(cb.dropY!==undefined&&cb.dropY>0)?cb.dropY*ease:Math.sin(ang)*0.14;
+      o.mesh.position.set(curX,o.py+dGround+liftY,curZ);
+      o.mesh.rotation.set(ang*0.92*(cb.nz>=0?1:-1),baseRy+ang*0.85,ang*0.88*(cb.nx>=0?-1:1));
     }
   }else if(o.ms){
     const sW=o.sW||o.s,sH=o.sH||o.s;
@@ -696,17 +786,7 @@ function applyCollapsePose(o){
     }
   }
 }
-[curves[0],curves[1]].forEach(c=>{
-  for(let i=8;i<c.length-4;i+=14){
-    const p=c[i],a=c[i-1],b=c[i+1],l=Math.hypot(b.x-a.x,b.z-a.z)||1;
-    const nx=-(b.z-a.z)/l,nz=(b.x-a.x)/l,side=(i/14)%2===0?1:-1;
-    const px=p.x+nx*side*(ROAD_HALF_W+0.58),pz=p.z+nz*side*(ROAD_HALF_W+0.58),py=hAt(px,pz);
-    if(py<WATER+0.25)continue;
-    const post=add(scene,postGeo,postMat,px,py,pz);post.castShadow=!isLowRam;post.receiveShadow=true;
-    const cap=add(scene,reflGeo,reflMat,px,py+0.78,pz);cap.castShadow=false;
-    solid.push({x:px,z:pz,r:0.22,type:'post',hp:1,broken:false,mesh:post,cap,py});
-  }
-});
+// Valley roadside timber marker rods removed so small roadside elements never snag or damage vehicles.
 const clear=(x,z,r)=>near(x,z)[0]>r;
 const terrainNormal=(x,z)=>{const hx=hAt(x+1.5,z)-hAt(x-1.5,z),hz=hAt(x,z+1.5)-hAt(x,z-1.5);return _nrm.set(-hx,3,-hz).normalize()};
 function addBuildingAO(x,z,w,d){const m=new T.Mesh(contactAOGeo,contactAOMat);m.position.set(x,hAt(x,z)+0.09,z);m.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));m.scale.set(w,1,d);scene.add(m)}
@@ -880,7 +960,7 @@ const mossyRockMat=new T.MeshStandardMaterial({
 const qScale=isLowEnd?0.56:(isMobile?0.84:1.0);
 const roadsideStoneGeo=buildRoadsideStoneGeo();
 const mossyBoulderGeo=buildMossyBoulderGeo();
-const {trees:T_GLB,grassAtlasTex}=envModels;
+const {trees:T_GLB,grasses:G_GLB}=envModels;
 
 // Hyper-dense permanent photorealistic 5-species forest (multiplied across all open valley areas!)
 const pineSlots=computeCuratedPlacements({
@@ -1007,9 +1087,9 @@ curves.forEach(c=>{
   }
 });
 const valleyGrassField=createMotoGrassField(scene,{
-  atlasTex:grassAtlasTex,
+  grassModels:G_GLB,
   bounds:[-344,344,-338,338],
-  gridStep:1.08,
+  gridStep:2.65,
   chunkSize:36,
   waterLevel:WATER,
   minAboveWater:0.08,
@@ -1019,15 +1099,16 @@ const valleyGrassField=createMotoGrassField(scene,{
   hAt,
   roadDistAt:(x,z)=>near(x,z)[0],
   skipPoint:(x,z)=>Math.hypot(x,z-124)<7.5,
-  nearDist:isLowEnd?28:(isMobile?40:48),
-  midDist:isLowEnd?110:(isMobile?145:175),
-  emissive:0x2b501f,
-  emissiveIntensity:0.32,
+  nearDist:isLowEnd?34:(isMobile?44:54),
+  midDist:isLowEnd?82:(isMobile?102:126),
   seed:1849,
-  densityScale:isSoftwareGl?0.75:(isLowRam?0.80:1.0),
+  densityScale:isSoftwareGl?0.65:(isLowRam?0.78:1.0),
 });
 scatterLodChunks(stonePts,roadsideStoneGeo,rockMat(0x6d6a64),0.5,1.4,isLowEnd?56:(isMobile?72:102),0.16,-0.02,88,839);
 scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?62:(isMobile?75:110),0.0,0.01,96,853);
+const valleySmallStones=stonePts
+  .filter(st=>st.s*0.58<LARGE_ROCK_MIN_RADIUS)
+  .map(st=>({x:st.x,z:st.z,r:Math.max(0.24,st.s*0.52)}));
 const rockSlots=computeCuratedPlacements({
   count:Math.round(420*qScale),seed:2213,bounds:[-330,330,-330,330],
   clusters:[{x:-125,z:-115,r:48},{x:165,z:-145,r:52},{x:-240,z:25,r:45},{x:215,z:95,r:42}],
@@ -1293,7 +1374,7 @@ const gnd=(px,pz)=>{
 
 // Isolate Era 1 Himalayan Valley objects into valleyGroup so Era 2 Dense Forest toggles cleanly in 1 draw-call check!
 const valleyGroup=new T.Group();
-const _sharedSceneSet=new Set([hemiLight,sun,rimLight,carGlint,flakes,...debrisPool.map(d=>d.m)]);
+const _sharedSceneSet=new Set([hemiLight,sun,rimLight,carGlint,flakes,...debrisPool.map(d=>d.m),...branchPool.map(b=>b.m)]);
 scene.children.slice().forEach(obj=>{
   if(!_sharedSceneSet.has(obj))valleyGroup.add(obj);
 });
@@ -1316,14 +1397,88 @@ const extraVehicles=await loadExtraVehicles(scene,{
   maxAniso,isLowEnd,
   onProgress:(p,label)=>setLoadProgress(80+p*10,label),
 });
+const garageState=loadGarageState();
 const vehicles={jeep:baseJeep,...extraVehicles};
+Object.entries(vehicles).forEach(([vid,v])=>{
+  applyVehicleVisualTuning(v,vid,getVehicleVisuals(garageState,vid));
+});
 let activeVehicleId='jeep';
 try{
   const savedV=localStorage.getItem('kr_vehicle');
-  if(savedV&&vehicles[savedV])activeVehicleId=savedV;
+  if(savedV&&vehicles[savedV]&&isVehicleOwned(garageState,savedV))activeVehicleId=savedV;
 }catch(_){}
+let activeVehicleSpecs=resolveVehicleSpecs(activeVehicleId,garageState);
 let car=vehicles[activeVehicleId]||baseJeep;
 Object.entries(vehicles).forEach(([vid,v])=>{v.root.visible=vid===activeVehicleId});
+
+// Persistent Left-Hand Drive 3D Cockpit Interior mounted directly inside active `car.body`
+const cockpitInterior=createCockpitInterior();
+let cameraMode='chase';
+try{if(localStorage.getItem('kr_cam_mode')==='interior')cameraMode='interior'}catch(_){}
+function syncCockpitGlass(veh,isInterior){
+  if(!veh)return;
+  if(veh.glassMat){
+    if(veh._origGlassOp==null)veh._origGlassOp=veh.glassMat.opacity;
+    veh.glassMat.opacity=isInterior?0.10:veh._origGlassOp;
+  }
+  // Hide exterior GLB/jeep body children while inside the dedicated 3D cockpit so zero roofs/pillars clip the view
+  if(veh.body){
+    const ch=veh.body.children;
+    for(let i=0;i<ch.length;i++){
+      const c=ch[i];
+      if(c===cockpitInterior.root||c.name==='cockpitInterior')continue;
+      if(isInterior){
+        if(!c.userData._savedForInt){
+          c.userData._origVisInt=c.visible;
+          c.userData._savedForInt=true;
+        }
+        c.visible=false;
+      }else if(c.userData._savedForInt){
+        c.visible=c.userData._origVisInt;
+        c.userData._savedForInt=false;
+      }
+    }
+  }
+}
+function mountCockpitOnActiveCar(){
+  if(cockpitInterior.root.parent&&cockpitInterior.root.parent!==car.body){
+    cockpitInterior.root.parent.remove(cockpitInterior.root);
+  }
+  if(car.body&&cockpitInterior.root.parent!==car.body){
+    car.body.add(cockpitInterior.root);
+  }
+  cockpitInterior.applyVehicleCalibration(activeVehicleId);
+  const showInt=cameraMode==='interior'&&!inLobby&&run&&!wrecked;
+  cockpitInterior.root.visible=showInt;
+  Object.values(vehicles).forEach(v=>syncCockpitGlass(v,false));
+  syncCockpitGlass(car,showInt);
+}
+// Persistent lifetime odometer (saved in localStorage)
+let baseOdometerKm=0;
+try{
+  const sOdo=parseFloat(localStorage.getItem('kr_odometer_km')||'0');
+  if(Number.isFinite(sOdo)&&sOdo>=0)baseOdometerKm=sOdo;
+}catch(_){}
+let lastSavedOdoKm=baseOdometerKm;
+let lastOdoSaveAt=0;
+function persistOdometer(force=false){
+  const curKm=baseOdometerKm+(vs?((vs.odometerM||0)/1000):0);
+  if(force||curKm-lastSavedOdoKm>=0.02){
+    lastSavedOdoKm=curKm;
+    try{localStorage.setItem('kr_odometer_km',curKm.toFixed(3))}catch(_){}
+  }
+}
+// Reusable pre-allocated vectors/quaternions for zero-GC 360° flip & cockpit camera
+const _intEyeWorld=new THREE.Vector3();
+const _intLookLocal=new THREE.Vector3();
+const _intBodyQuat=new THREE.Quaternion();
+const _intLeanQuat=new THREE.Quaternion();
+const _intLeanEuler=new THREE.Euler(0,0,0,'YXZ');
+
+let _headBobY=0,_headLeanPitch=0,_headLeanRoll=0,_prevSpdForG=0,_prevSteerForG=0;
+let _lastRollSfxAt=0,_lastDashKmh=-1,_lastDashGear='',_lastDashRpm='',_lastDashOdo='',_lastDashTrip='';
+let _wasFlippedPrompt=false;
+
 const jeepAOMat=contactAOMat.clone();
 const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.scale.set(4.1,1,5.6);scene.add(jeepAO);
 
@@ -1364,11 +1519,31 @@ const physQuery={
   snowAt:(px,pz,py)=>py>20,
   obstacles:valleyActiveObstacles,
   obstacleGrid:buildObstacleGrid(valleyActiveObstacles,18),
+  smallStones:valleySmallStones,
   activeCollapses,
   damageMult:LEVELS[0].damageMult,
   gripScale:LEVELS[0].gripScale||1.0,
   mudDrag:LEVELS[0].mudDrag||1.0,
 };
+function syncVehicleSpecsToQueries(){
+  activeVehicleSpecs=resolveVehicleSpecs(activeVehicleId,garageState);
+  const specFields={
+    maxSpeedMs:activeVehicleSpecs.maxSpeedMs,
+    powerMult:activeVehicleSpecs.powerMult,
+    massKg:activeVehicleSpecs.massKg,
+    gripMult:activeVehicleSpecs.gripMult,
+    mudDragMult:activeVehicleSpecs.mudDragMult,
+    armorDamageMult:activeVehicleSpecs.armorDamageMult,
+    detachThresholdMult:activeVehicleSpecs.detachThresholdMult,
+    suspensionStabilityMult:activeVehicleSpecs.suspensionStabilityMult,
+    stoneBumpDampMult:activeVehicleSpecs.stoneBumpDampMult,
+    gearThresholds:activeVehicleSpecs.gearThresholds,
+    wheelMounts:car&&car.wheelMounts?car.wheelMounts:null,
+  };
+  Object.assign(physQuery,specFields);
+  Object.assign(forestMap.physQuery,specFields);
+}
+syncVehicleSpecsToQueries();
 // Lightweight glowing 3D checkpoint beacon (reused across all 10 levels, zero extra textures/RAM)
 const cpBeaconGroup=new T.Group();
 const cpPillarMat=new T.MeshBasicMaterial({color:0xf2b92e,transparent:true,opacity:0.28,depthWrite:false,side:T.DoubleSide});
@@ -1394,6 +1569,13 @@ let activeMapId='valley';
 let selectedMapTab='valley';
 let cpIndex=0,levelTimeLeft=currentLevel.timeLimit,levelComplete=false,timeUp=false;
 const cpVisited=new Set();
+let missionState=createMissionState(currentLevel);
+let missionRecoveredFlag=false;
+let prevAirborneForMission=false;
+let lastStoneBumpSfxAt=0;
+let garageOpen=false;
+let activeGarageTab='perf';
+let garageMsgTimer=null;
 
 const activeHAt=(px,pz)=>activeMapId==='forest'?forestMap.hAt(px,pz):hAt(px,pz);
 const activeGnd=(px,pz)=>activeMapId==='forest'?forestMap.physQuery.groundAt(px,pz):gnd(px,pz);
@@ -1612,6 +1794,52 @@ function spawnDetachedCrashPart(zone,impactSpeed,dirX,dirZ){
   return partKey;
 }
 const hudEl=$('hud'),lobbyEl=$('lobby'),gasBtn=$('gas'),brkBtn=$('brk'),mapEl=$('map'),wheelEl=$('wheel'),zoneEl=$('zone'),gearEl=$('gear');
+const camBtn=$('camBtn'),selfRightBarEl=$('selfRightBar'),selfRightBtn=$('selfRightBtn');
+const cockpitDashEl=$('cockpitDash'),spdNeedleEl=$('spdNeedle'),rpmNeedleEl=$('rpmNeedle');
+const dashKmhEl=$('dashKmh'),dashRpmEl=$('dashRpm'),dashGearValEl=$('dashGearVal');
+const dashOdoEl=$('dashOdo'),dashTripEl=$('dashTrip'),lamp4x4El=$('lamp4x4'),lampBrkEl=$('lampBrk'),lampDmgEl=$('lampDmg');
+// Generate crisp radial SVG dial ticks once at startup
+(function buildDialTicks(){
+  const ns='http://www.w3.org/2000/svg';
+  const fill=(gId,count,majorEvery)=>{
+    const g=$(gId);if(!g)return;
+    for(let i=0;i<=count;i++){
+      const deg=-128+(i/count)*256;
+      const rad=(deg-90)*Math.PI/180;
+      const maj=(i%majorEvery===0);
+      const r1=maj?39:42.5,r2=47;
+      const ln=document.createElementNS(ns,'line');
+      ln.setAttribute('x1',(60+Math.cos(rad)*r1).toFixed(1));
+      ln.setAttribute('y1',(60+Math.sin(rad)*r1).toFixed(1));
+      ln.setAttribute('x2',(60+Math.cos(rad)*r2).toFixed(1));
+      ln.setAttribute('y2',(60+Math.sin(rad)*r2).toFixed(1));
+      ln.setAttribute('stroke-width',maj?'2.4':'1.3');
+      g.appendChild(ln);
+    }
+  };
+  fill('spdTicks',23,2);
+  fill('rpmTicks',16,2);
+})();
+function syncCameraModeUI(){
+  const isInt=cameraMode==='interior'&&!inLobby&&run&&!wrecked;
+  if(camBtn)camBtn.classList.toggle('active',cameraMode==='interior');
+  document.body.classList.toggle('cockpit-view',isInt);
+  // New 3D cockpit has live built-in canvas dials & GPS screen — keep duplicate 2D SVG cluster hidden
+  if(cockpitDashEl)cockpitDashEl.classList.toggle('hidden',true);
+  if(typeof cockpitInterior!=='undefined'&&cockpitInterior){
+    cockpitInterior.root.visible=isInt;
+    if(car)syncCockpitGlass(car,isInt);
+  }
+  const wantNear=isInt?0.15:0.5;
+  if(Math.abs(cam.near-wantNear)>0.01){cam.near=wantNear;cam.updateProjectionMatrix();}
+}
+function toggleCameraMode(){
+  cameraMode=cameraMode==='interior'?'chase':'interior';
+  try{localStorage.setItem('kr_cam_mode',cameraMode)}catch(_){}
+  syncCameraModeUI();
+  audio.unlock();
+  audio.playSwitchClick();
+}
 const lobbyTierTag=$('lobbyTierTag'),lobbyStageName=$('lobbyStageName'),lobbyPlayBtn=$('lobbyPlayBtn'),lobbyLevelsBtn=$('lobbyLevelsBtn'),lobbyProgressVal=$('lobbyProgressVal');
 const dmgBarEl=$('dmgBar'),hitVigEl=$('hitVig'),overEl=$('over'),overTitle=$('t'),overMsg=$('m'),goBtn=$('go'),replayBtn=$('replayBtn'),allLvBtn=$('allLvBtn'),toLobbyBtn=$('toLobbyBtn'),lvlGridEl=$('lvlGrid'),timerEl=$('timer');
 const cinemaBarsEl=$('cinemaBars'),wreckBarEl=$('wreckBar'),wreckTitleEl=$('wreckTitle'),wreckMetaEl=$('wreckMeta'),wreckRestartBtn=$('wreckRestartBtn'),wreckStagesBtn=$('wreckStagesBtn');
@@ -1628,21 +1856,242 @@ function syncCinemaUi(){
     _wasWreckReveal=false;
   }
 }
+const lobbyWalletEl=$('lobbyWallet'),overWalletEl=$('overWallet'),lobbyGarageBtn=$('lobbyGarageBtn');
+const missionHudEl=$('missionHud'),missionHudNameEl=$('missionHudName'),missionHudProgEl=$('missionHudProg');
+const garagePanelEl=$('garagePanel'),garageVehTitleEl=$('garageVehTitle'),garagePowerMetaEl=$('garagePowerMeta');
+const garageWalletEl=$('garageWallet'),garageCloseBtn=$('garageCloseBtn'),garageLockBannerEl=$('garageLockBanner');
+const garageLockTextEl=$('garageLockText'),garageUnlockBtn=$('garageUnlockBtn');
+const garagePerfPaneEl=$('garagePerfPane'),garageVisPaneEl=$('garageVisPane'),garageMsgEl=$('garageMsg');
+let _lastMissionName='',_lastMissionProg='',_lastMissionCls='';
+function syncWalletDisplays(){
+  const txt=formatCoins(garageState.wallet);
+  if(lobbyWalletEl)lobbyWalletEl.textContent=txt;
+  if(overWalletEl)overWalletEl.textContent=txt;
+  if(garageWalletEl)garageWalletEl.textContent=txt;
+}
+function updateMissionHud(){
+  if(!missionHudEl||!currentLevel||!currentLevel.mission)return;
+  const evalRes=evaluateMissionStatus(currentLevel,missionState);
+  const nameTxt=currentLevel.mission.name||'Challenge';
+  const progTxt=evalRes.text||currentLevel.mission.desc||'';
+  const cls=evalRes.failedEarly?'failed':evalRes.passed?'passed':'';
+  if(nameTxt!==_lastMissionName){_lastMissionName=nameTxt;if(missionHudNameEl)missionHudNameEl.textContent=nameTxt}
+  if(progTxt!==_lastMissionProg){_lastMissionProg=progTxt;if(missionHudProgEl)missionHudProgEl.textContent=progTxt}
+  if(cls!==_lastMissionCls){
+    _lastMissionCls=cls;
+    missionHudEl.classList.toggle('passed',cls==='passed');
+    missionHudEl.classList.toggle('failed',cls==='failed');
+  }
+}
+function setGarageMsg(text,isErr=false){
+  if(!garageMsgEl)return;
+  garageMsgEl.textContent=text||'';
+  garageMsgEl.classList.toggle('err',Boolean(isErr));
+  if(garageMsgTimer)clearTimeout(garageMsgTimer);
+  if(text)garageMsgTimer=setTimeout(()=>{if(garageMsgEl)garageMsgEl.textContent=''},3200);
+}
+function setGarageOpen(open){
+  garageOpen=Boolean(open);
+  if(garagePanelEl)garagePanelEl.classList.toggle('hidden',!garageOpen);
+  if(lobbyGarageBtn)lobbyGarageBtn.classList.toggle('active',garageOpen);
+  if(garageOpen){
+    renderGarage();
+  }else{
+    setGarageMsg('');
+  }
+}
+function renderGarage(){
+  syncWalletDisplays();
+  const base=VEHICLE_BASE_SPECS[activeVehicleId]||VEHICLE_BASE_SPECS.jeep;
+  const owned=isVehicleOwned(garageState,activeVehicleId);
+  const specs=resolveVehicleSpecs(activeVehicleId,garageState);
+  if(garageVehTitleEl)garageVehTitleEl.textContent=base.label;
+  if(garagePowerMetaEl)garagePowerMetaEl.textContent=`${specs.maxSpeedKmh} km/h · ${specs.driveLabel} · ${specs.powerMult.toFixed(2)}× PWR`;
+  if(garageLockBannerEl)garageLockBannerEl.classList.toggle('hidden',owned);
+  if(garageLockTextEl&&!owned){
+    garageLockTextEl.textContent=`High-Power ${base.driveLabel} ${base.label} — ${base.baseSpeedKmh} km/h stock (up to ${base.maxSpeedKmh} km/h), ${base.powerMult.toFixed(2)}× power, lighter ${base.massKg} kg chassis.`;
+  }
+  if(garageUnlockBtn&&!owned){
+    garageUnlockBtn.textContent=`Unlock · ${formatCoins(base.unlockPrice)}`;
+    garageUnlockBtn.disabled=garageState.wallet<base.unlockPrice;
+  }
+  if(garagePerfPaneEl)garagePerfPaneEl.classList.toggle('hidden',activeGarageTab!=='perf');
+  if(garageVisPaneEl)garageVisPaneEl.classList.toggle('hidden',activeGarageTab!=='vis');
+  document.querySelectorAll('.garTab').forEach(btn=>{
+    const isAct=btn.getAttribute('data-gartab')===activeGarageTab;
+    btn.classList.toggle('active',isAct);
+    btn.setAttribute('aria-selected',isAct?'true':'false');
+  });
+
+  if(garagePerfPaneEl){
+    garagePerfPaneEl.innerHTML='';
+    const uState=(garageState.upgrades&&garageState.upgrades[activeVehicleId])||{engine:0,armor:0,suspension:0,tires:0};
+    for(const key of ['engine','armor','suspension','tires']){
+      const def=UPGRADE_DEFS[key];
+      const curLv=uState[key]||0;
+      const nextCost=getNextUpgradeCost(key,curLv);
+      const isMax=nextCost===null;
+      const row=document.createElement('div');
+      row.className='upgRow';
+      let statSummary=def.shortDesc;
+      if(key==='engine'){
+        const nextKmh=isMax?specs.maxSpeedKmh:(activeVehicleId==='buggy'?def.speedStepsBuggy[curLv+1]:def.speedStepsStandard[curLv+1]);
+        statSummary=isMax?`Top speed maxed at ${specs.maxSpeedKmh} km/h`:`${specs.maxSpeedKmh} → ${nextKmh} km/h & stronger torque`;
+      }else if(key==='armor'){
+        const pct=Math.round((1-def.damageMults[curLv])*100);
+        statSummary=isMax?`-${pct}% rock & cliff damage`:`-${pct}% rock & cliff impact damage`;
+      }else if(key==='suspension'){
+        const pct=Math.round((def.stabilityMults[curLv]-1)*100);
+        statSummary=`+${pct}% stability & stone-bump damping`;
+      }else if(key==='tires'){
+        const pct=Math.round((def.gripMults[curLv]-1)*100);
+        statSummary=`+${pct}% off-road grip & mud clearance`;
+      }
+      const pips=Array.from({length:MAX_UPGRADE_LEVEL},(_,i)=>`<span class="upgPip${i<curLv?' on':''}"></span>`).join('');
+      row.innerHTML=`<div class="upgInfo"><div class="upgTopLine"><span class="upgName">${def.label}</span><span class="upgLv">LV ${curLv}/${MAX_UPGRADE_LEVEL}</span></div><div class="upgDesc">${statSummary}</div><div class="upgBars">${pips}</div></div>`;
+      const btn=document.createElement('button');
+      btn.type='button';
+      btn.className='upgBtn'+(isMax?' maxed':'');
+      if(!owned){
+        btn.textContent='Locked';
+        btn.disabled=true;
+      }else if(isMax){
+        btn.textContent='MAX';
+        btn.disabled=true;
+      }else{
+        btn.textContent=formatCoins(nextCost);
+        btn.disabled=garageState.wallet<nextCost;
+        btn.onclick=e=>{
+          e.stopPropagation();
+          audio.unlock();
+          const res=purchaseUpgrade(garageState,activeVehicleId,key);
+          if(res.ok){
+            audio.playFlagChime();
+            syncVehicleSpecsToQueries();
+            syncLobbyVehicleUI();
+            updateLobbyInfo();
+            renderGarage();
+            setGarageMsg(`${def.label} upgraded to LV ${res.newLevel}!`);
+          }else if(res.reason==='funds'){
+            setGarageMsg(`Need ${formatCoins(res.shortfall)} more — complete stage challenges!`,true);
+          }
+        };
+      }
+      row.appendChild(btn);
+      garagePerfPaneEl.appendChild(row);
+    }
+  }
+
+  if(garageVisPaneEl){
+    garageVisPaneEl.innerHTML='';
+    const slotLabels={rims:'Wheel Rims',spoiler:'Rear Spoiler',lift:'Lift Kit'};
+    const equipped=(garageState.visuals&&garageState.visuals[activeVehicleId])||{rims:'stock',spoiler:'none',lift:'stock'};
+    for(const slot of ['rims','spoiler','lift']){
+      const row=document.createElement('div');
+      row.className='visRow';
+      const lbl=document.createElement('span');
+      lbl.className='visLabel';
+      lbl.textContent=slotLabels[slot];
+      const grp=document.createElement('div');
+      grp.className='visBtns';
+      const ownedList=(garageState.ownedVisuals&&garageState.ownedVisuals[slot])||[];
+      for(const opt of VISUAL_OPTIONS[slot]){
+        const btn=document.createElement('button');
+        btn.type='button';
+        const isOwnedOpt=ownedList.includes(opt.id);
+        const isActive=equipped[slot]===opt.id;
+        btn.className='visOptBtn'+(isActive?' active':'');
+        btn.textContent=isActive?opt.label:(isOwnedOpt?opt.label:`${opt.label} · ${formatCoins(opt.price)}`);
+        btn.disabled=!owned||(!isOwnedOpt&&garageState.wallet<opt.price);
+        btn.onclick=e=>{
+          e.stopPropagation();
+          audio.unlock();
+          const res=purchaseOrEquipVisual(garageState,activeVehicleId,slot,opt.id);
+          if(res.ok){
+            audio.playSwitchClick();
+            applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
+            syncVehicleSpecsToQueries();
+            renderGarage();
+            setGarageMsg(res.bought?`Installed ${opt.label}!`:`Equipped ${opt.label}.`);
+          }else if(res.reason==='funds'){
+            setGarageMsg(`Need ${formatCoins(res.shortfall)} more.`,true);
+          }
+        };
+        grp.appendChild(btn);
+      }
+      row.appendChild(lbl);
+      row.appendChild(grp);
+      garageVisPaneEl.appendChild(row);
+    }
+  }
+}
+if(lobbyGarageBtn){
+  lobbyGarageBtn.onclick=e=>{
+    e.stopPropagation();
+    audio.unlock();
+    audio.playSwitchClick();
+    setGarageOpen(!garageOpen);
+  };
+}
+if(garageCloseBtn){
+  garageCloseBtn.onclick=e=>{
+    e.stopPropagation();
+    audio.unlock();
+    audio.playSwitchClick();
+    setGarageOpen(false);
+  };
+}
+if(garageUnlockBtn){
+  garageUnlockBtn.onclick=e=>{
+    e.stopPropagation();
+    audio.unlock();
+    const res=purchaseVehicle(garageState,activeVehicleId);
+    if(res.ok){
+      audio.playLevelCompleteFanfare(true);
+      try{localStorage.setItem('kr_vehicle',activeVehicleId)}catch(_){}
+      syncVehicleSpecsToQueries();
+      syncLobbyVehicleUI();
+      updateLobbyInfo();
+      renderGarage();
+      setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
+    }else if(res.reason==='funds'){
+      setGarageMsg(`Need ${formatCoins(res.shortfall)} more — clear clean stage missions!`,true);
+    }
+  };
+}
+document.querySelectorAll('.garTab').forEach(btn=>{
+  btn.addEventListener('click',e=>{
+    e.stopPropagation();
+    audio.unlock();
+    audio.playSwitchClick();
+    activeGarageTab=btn.getAttribute('data-gartab')||'perf';
+    renderGarage();
+  });
+});
+
 function setRaceUiVisible(visible){
   if(hudEl)hudEl.classList.toggle('hidden',!visible);
+  if(missionHudEl)missionHudEl.classList.toggle('hidden',!visible);
   if(gasBtn)gasBtn.style.display=visible?'':'none';
   if(brkBtn)brkBtn.style.display=visible?'':'none';
   if(mapEl)mapEl.style.display=visible?'':'none';
   if(wheelEl)wheelEl.style.display=visible?'':'none';
   if(zoneEl)zoneEl.style.display=visible?'':'none';
   if(!visible&&navCompassEl)navCompassEl.classList.add('hidden');
+  if(!visible&&selfRightBarEl){selfRightBarEl.classList.add('hidden');_wasFlippedPrompt=false;}
+  syncCameraModeUI();
 }
 function updateLobbyInfo(){
   const tier=LEVEL_TIERS[currentLevel.tier];
+  const owned=isVehicleOwned(garageState,activeVehicleId);
+  const spec=VEHICLE_BASE_SPECS[activeVehicleId]||VEHICLE_BASE_SPECS.jeep;
   if(lobbyTierTag){lobbyTierTag.textContent=tier.label;lobbyTierTag.style.background=tier.color}
   if(lobbyStageName)lobbyStageName.textContent=`Stage ${currentLevel.id} · ${currentLevel.name} · ${currentLevel.courseStyle||''}`;
-  if(lobbyPlayBtn)lobbyPlayBtn.textContent=`Play Stage ${currentLevel.id}`;
+  if(lobbyPlayBtn){
+    lobbyPlayBtn.textContent=owned?`Play Stage ${currentLevel.id}`:`Unlock · ${formatCoins(spec.unlockPrice||BUGGY_UNLOCK_PRICE)}`;
+  }
   if(lobbyProgressVal)lobbyProgressVal.textContent=`${getHighestUnlockedLevel(levelProgress)}/${LEVELS.length}`;
+  syncWalletDisplays();
 }
 let _lastDmgPct=-1,_lastDmgCol='';
 function updateDamageHud(dmg){
@@ -1705,7 +2154,11 @@ function renderLevelGrid(){
     btn.setAttribute('data-level-id',String(lv.id));
     btn.setAttribute('data-unlocked',unlocked?'1':'0');
     btn.disabled=!unlocked;
-    btn.innerHTML=`<div class="lvlTop"><span class="lvlNum">${unlocked?lv.id:'🔒 '+lv.id}</span><span class="lvlTier" style="background:${tier.color}">${tier.label}</span></div><div class="lvlName">${lv.name}</div><div class="lvlStyle">${lv.courseStyle||''}</div><div class="lvlFoot"><span class="lvlStars">${starTxt}</span><span>${unlocked?(rec?formatTime(rec.bestTime):formatTime(lv.timeLimit)):`Beat Lv ${lv.id-1}`}</span></div>`;
+    const claimed=Boolean(garageState.claimedMissions&&garageState.claimedMissions[String(lv.id)]);
+    const mName=lv.mission?lv.mission.name:'Stage Challenge';
+    const mDesc=lv.mission?lv.mission.desc:'';
+    const mLine=claimed?`✓ ${mName}`:`${mName}${mDesc?' · '+mDesc:''}`;
+    btn.innerHTML=`<div class="lvlTop"><span class="lvlNum">${unlocked?lv.id:'🔒 '+lv.id}</span><span class="lvlTier" style="background:${tier.color}">${tier.label}</span></div><div class="lvlName">${lv.name}</div><div class="lvlStyle">${lv.courseStyle||''}</div><div class="lvlMission${claimed?' claimed':''}">${mLine}</div><div class="lvlFoot"><span class="lvlStars">${starTxt}</span><span class="lvlBounty">${unlocked?formatCoins(lv.bounty||0):`Beat Lv ${lv.id-1}`}</span></div>`;
     btn.onclick=e=>{
       e.stopPropagation();
       if(!isLevelUnlocked(lv.id,levelProgress))return;
@@ -1734,9 +2187,15 @@ function updateHudLevelText(){
 }
 let touchGas=0,touchBrk=0,keyGas=0,keyBrk=0;
 function reset(){
+  persistOdometer(true);
+  if(vs&&vs.odometerM>0){baseOdometerKm+=vs.odometerM/1000;lastSavedOdoKm=baseOdometerKm;try{localStorage.setItem('kr_odometer_km',baseOdometerKm.toFixed(3))}catch(_){}}
   applyLevelMood(currentLevel);
   const sp=currentLevel.spawn;
   Object.assign(vs,createVehicleState(sp.x,sp.z,activeGnd(sp.x,sp.z),sp.h));
+  mountCockpitOnActiveCar();
+  _headBobY=_headLeanPitch=_headLeanRoll=_prevSpdForG=_prevSteerForG=0;
+  _wasFlippedPrompt=false;
+  if(selfRightBarEl)selfRightBarEl.classList.add('hidden');
   const fx0s=Math.sin(sp.h),fz0s=-Math.cos(sp.h);
   camPos.set(sp.x-fx0s*10.5,vs.y+5.2,sp.z-fz0s*10.5);
   _lookTarget.set(sp.x+fx0s*5.2,vs.y+1.55,sp.z+fz0s*5.2);
@@ -1748,6 +2207,13 @@ function reset(){
   _wasCrashCamActive=false;_prevCamCarValid=false;
   syncCinemaUi();
   cpIndex=0;cpVisited.clear();levelTimeLeft=currentLevel.timeLimit;levelComplete=false;timeUp=false;
+  missionState=createMissionState(currentLevel);
+  missionRecoveredFlag=false;
+  prevAirborneForMission=false;
+  _lastMissionName=_lastMissionProg=_lastMissionCls='';
+  syncVehicleSpecsToQueries();
+  applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
+  updateMissionHud();
   touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();
   if(gasBtn)gasBtn.classList.remove('on');
   if(brkBtn)brkBtn.classList.remove('on');
@@ -1765,6 +2231,16 @@ function reset(){
   if(activeMapId==='forest')forestMap.configureLevel(currentLevel);
   else configureValleyCourse(currentLevel);
   for(const d of debrisPool){d.active=false;d.m.visible=false}
+  for(const b of branchPool){b.active=false;b.m.visible=false}
+  for(let i=activeLeafBends.length-1;i>=0;i--){
+    const lb=activeLeafBends[i],o=lb.o;
+    lb.dx=lb.dz=lb.vx=lb.vz=lb.rx=lb.rz=lb.rvx=lb.rvz=0;lb.active=false;
+    if(o&&o.ms&&o.ms[1]){
+      dm.position.set(o.x,o.h,o.z);dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);dm.rotation.set(0,o.rotY||0,0);dm.updateMatrix();
+      o.ms[1].setMatrixAt(o.idx,dm.matrix);o.ms[1].instanceMatrix.needsUpdate=true;
+    }
+  }
+  activeLeafBends.length=0;
   bendCells.forEach(arr=>arr.forEach(it=>{
     if(it.crushed){it.crushed=false;it.rx=it.rz=it.rvx=it.rvz=0;it.active=false;dm.position.set(it.x,it.h,it.z);dm.scale.setScalar(it.s);dm.rotation.set(0,it.rotY,0);dm.updateMatrix();for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);it.ms[m].instanceMatrix.needsUpdate=true}}
   }));
@@ -1773,12 +2249,28 @@ function reset(){
 }
 function recoverVehicle(){
   if(!run||wrecked||levelComplete||timeUp)return;
+  if(vs.flipped){
+    const ry=activeGnd(vs.x,vs.z);
+    rightVehicleInPlace(vs,ry);
+    missionRecoveredFlag=true;
+    _wasFlippedPrompt=false;
+    if(selfRightBarEl)selfRightBarEl.classList.add('hidden');
+    msg=1.8;$('dist').textContent='Vehicle righted';
+    audio.playSuspensionCreak(0.65);
+    return;
+  }
   const rp=findNearestRoadPoint(vs.x,vs.z);
   const cp=currentLevel.checkpoints[cpIndex];
   const heading=cp?Math.atan2(cp.x-rp[0],-(cp.z-rp[1])):vs.a;
   const ry=activeGnd(rp[0],rp[1]);
   vs.x=rp[0];vs.z=rp[1];vs.y=ry+0.45;vs.a=heading;
-  vs.vx=0;vs.vz=0;vs.vy=0;vs.v=0;vs.roll=0;vs.pitch=0;vs.rollV=0;vs.pitchV=0;vs.airborne=false;
+  vs.pos.x=rp[0];vs.pos.y=vs.y+COM_LOCAL_Y;vs.pos.z=rp[1];
+  vs.vel.x=0;vs.vel.y=0;vs.vel.z=0;
+  vs.quat.x=0;vs.quat.y=Math.sin(-heading*0.5);vs.quat.z=0;vs.quat.w=Math.cos(-heading*0.5);
+  vs.angVel.x=0;vs.angVel.y=0;vs.angVel.z=0;
+  vs.vx=0;vs.vz=0;vs.vy=0;vs.v=0;vs.roll=0;vs.pitch=0;vs.rollVel=0;vs.pitchVel=0;
+  vs.airPitchVel=0;vs.airRollVel=0;vs.airYawVel=0;vs.flipped=false;vs.flipRestTimer=0;vs.airborne=false;
+  missionRecoveredFlag=true;
   waterFX.reset();navArrow.reset();wasWet=false;
   msg=2;$('dist').textContent='Recovered to road';
   camPos.set(vs.x-Math.sin(heading)*10,vs.y+5,vs.z+Math.cos(heading)*10);
@@ -1804,6 +2296,12 @@ function openLobby(){
   syncCinemaUi();
 }
 function startLevel(id,opts={}){
+  if(!isVehicleOwned(garageState,activeVehicleId)){
+    openLobby();
+    setGarageOpen(true);
+    setGarageMsg(`Unlock ${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'this car'} (${formatCoins(BUGGY_UNLOCK_PRICE)}) or switch to Jeep/Pickup.`,true);
+    return;
+  }
   const targetId=(opts.forceUnlock||isLevelUnlocked(id,levelProgress))?id:getHighestUnlockedLevel(levelProgress);
   currentLevel=getLevelById(targetId);
   selectedMapTab=currentLevel.map||'valley';
@@ -1811,6 +2309,7 @@ function startLevel(id,opts={}){
     try{document.documentElement.requestFullscreen().then(()=>screen.orientation.lock('landscape')).catch(()=>{})}catch(e){}
   }
   inLobby=false;
+  setGarageOpen(false);
   if(lobbyEl)lobbyEl.classList.add('hidden');
   setRaceUiVisible(true);
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
@@ -1830,9 +2329,11 @@ function startLevel(id,opts={}){
 function openLevelMenu(){
   run=false;
   inLobby=false;
+  setGarageOpen(false);
   document.body.dataset.state='menu';
   if(lobbyEl)lobbyEl.classList.add('hidden');
   setRaceUiVisible(false);
+  syncWalletDisplays();
   touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();update();
   selectedMapTab=isMapUnlocked(selectedMapTab,levelProgress)?selectedMapTab:'valley';
   if(mapTabsEl)mapTabsEl.style.display='flex';
@@ -1871,6 +2372,8 @@ if(autoStart){
 
 const recBtn=$('recBtn'),lvBtn=$('lvBtn'),lobbyHudBtn=$('lobbyHudBtn');
 if(recBtn)recBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();recoverVehicle()};
+if(camBtn)camBtn.onclick=e=>{e.stopPropagation();toggleCameraMode()};
+if(selfRightBtn)selfRightBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();recoverVehicle()};
 if(lvBtn)lvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
 if(lobbyHudBtn)lobbyHudBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLobby()};
 if(toLobbyBtn)toLobbyBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLobby()};
@@ -1901,18 +2404,28 @@ const unlockFirstAudio=()=>{
 document.addEventListener('pointerdown',unlockFirstAudio,{passive:true});
 document.addEventListener('keydown',unlockFirstAudio,{passive:true});
 
-// Live 3D lobby vehicle switcher (Classic Jeep, Expedition Pickup, Off-Road Buggy — offroad_4x4.glb excluded)
+// Live 3D lobby vehicle switcher (Classic Jeep, Expedition Pickup, Locked High-Power Buggy)
 const syncLobbyVehicleUI=()=>{
-  const spec=VEHICLE_CATALOG.find(v=>v.id===activeVehicleId)||VEHICLE_CATALOG[0];
-  document.querySelectorAll('.vehBtn').forEach(b=>b.classList.toggle('active',b.getAttribute('data-veh')===activeVehicleId));
+  const spec=resolveVehicleSpecs(activeVehicleId,garageState);
+  document.querySelectorAll('.vehBtn').forEach(b=>{
+    const vid=b.getAttribute('data-veh');
+    const isAct=vid===activeVehicleId;
+    const locked=!isVehicleOwned(garageState,vid);
+    b.classList.toggle('active',isAct);
+    b.classList.toggle('locked',locked);
+    if(vid==='buggy'){
+      b.textContent=locked?`Buggy · 18.5k`:'Buggy';
+    }
+  });
   const drvEl=$('lobbyDriveVal'),kmhEl=$('lobbyKmhVal');
   if(drvEl)drvEl.textContent=spec.driveLabel;
-  if(kmhEl)kmhEl.textContent=spec.kmhLabel;
+  if(kmhEl)kmhEl.textContent=String(spec.maxSpeedKmh);
   const curHex='#'+(car.baseColorHex>>>0).toString(16).padStart(6,'0');
   document.querySelectorAll('.swatch').forEach(s=>s.classList.toggle('active',(s.getAttribute('data-color')||'').toLowerCase()===curHex));
+  syncWalletDisplays();
 };
 const selectVehicle=(id,playSfx=true)=>{
-  if(!vehicles[id]||id===activeVehicleId){syncLobbyVehicleUI();return;}
+  if(!vehicles[id]||id===activeVehicleId){syncLobbyVehicleUI();if(garageOpen)renderGarage();return;}
   clearDetachedParts();
   const prevRoot=car.root;
   prevRoot.visible=false;
@@ -1920,12 +2433,19 @@ const selectVehicle=(id,playSfx=true)=>{
   car=vehicles[id];
   car.resetDamage();
   car.root.position.copy(prevRoot.position);
-  car.root.rotation.copy(prevRoot.rotation);
+  car.root.quaternion.copy(prevRoot.quaternion);
   car.root.visible=true;
   car.setEnvironmentState(carWetness,carMud);
-  try{localStorage.setItem('kr_vehicle',id)}catch(_){}
+  applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
+  mountCockpitOnActiveCar();
+  syncVehicleSpecsToQueries();
+  if(isVehicleOwned(garageState,id)){
+    try{localStorage.setItem('kr_vehicle',id)}catch(_){}
+  }
   if(playSfx){audio.unlock();audio.playSwitchClick();}
   syncLobbyVehicleUI();
+  updateLobbyInfo();
+  if(garageOpen)renderGarage();
 };
 document.querySelectorAll('.vehBtn').forEach(btn=>{
   btn.addEventListener('click',e=>{
@@ -2113,6 +2633,7 @@ const key=on=>e=>{
   if(k==='ArrowLeft'||k==='a'||k==='A')L=on;
   if(k==='ArrowRight'||k==='d'||k==='D')R=on;
   if(on&&(k==='h'||k==='H'))audio.playHorn();
+  if(on&&(k==='c'||k==='C')&&run)toggleCameraMode();
   if(on&&(k==='r'||k==='R')&&run)recoverVehicle();
 };onkeydown=key(1);onkeyup=key(0);
 
@@ -2168,17 +2689,56 @@ function loop(now=performance.now()){
      if(lvlGridEl)lvlGridEl.style.display='none';
      if(mapTabsEl)mapTabsEl.style.display='none';
      overTitle.textContent='TIME UP';
-     overMsg.textContent=`Stage ${currentLevel.id} (${currentLevel.name}) · Reached ${cpIndex}/${currentLevel.checkpoints.length} checkpoints.`;
+     overMsg.textContent=`Stage ${currentLevel.id} (${currentLevel.name}) · Reached ${cpIndex}/${currentLevel.checkpoints.length} checkpoints · Payout 0 CR`;
+     syncWalletDisplays();
      goBtn.textContent=`Retry Level ${currentLevel.id}`;
      if(replayBtn)replayBtn.style.display='none';
      if(allLvBtn)allLvBtn.style.display='inline-block';
      overEl.style.display='flex';
    }
    stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),simDt);
+   const jumpLandedNow=prevAirborneForMission&&!vs.airborne;
+   prevAirborneForMission=Boolean(vs.airborne);
+   const rockHitNow=(vs.rockHitCountFrame||0)>0;
+   const recNow=missionRecoveredFlag;
+   missionRecoveredFlag=false;
+   stepMissionState(missionState,{
+     speedKmh:Math.abs(vs.v||0)*3.6,
+     braking:Boolean(vs.braking),
+     gas:gas>0.1,
+     inMud:vs.surface==='mud',
+     rockHitNow,
+     jumpLandedNow,
+     recoveredNow:recNow,
+     carDamage:vs.carDamage||0,
+     timeLeft:levelTimeLeft,
+   },simDt);
+   updateMissionHud();
+   if((vs.stoneBumpImpact||0)>0.14&&now-lastStoneBumpSfxAt>220){
+     lastStoneBumpSfxAt=now;
+     camShake=Math.max(camShake,Math.min(0.10,(vs.stoneBumpImpact||0)*0.18));
+     audio.playStoneClatter(clamp((vs.stoneBumpImpact||0)*0.7,0.18,0.45));
+   }
    if(vs.landingImpact>0.05){
      camShake=Math.max(camShake,vs.landingImpact*0.32);
      if(vs.landingImpact>0.18)audio.playLanding(vs.landingImpact);
      if(vs.landingImpact>0.34)audio.playSuspensionCreak(clamp(vs.landingImpact*0.8,0.3,1.0));
+   }
+   if((vs.rolloverImpact||0)>0.28&&now-_lastRollSfxAt>210){
+     _lastRollSfxAt=now;
+     const rAmp=clamp(vs.rolloverImpact,0.35,1.65);
+     camShake=Math.max(camShake,Math.min(0.65,rAmp*0.38));
+     hitVigAmt=Math.max(hitVigAmt,clamp(rAmp*0.42,0.22,0.92));
+     audio.playMetalClank(clamp(rAmp*0.85,0.4,1.3));
+     for(let i=0;i<10;i++){
+       fxParticles.spawn(vs.x+rnd(-.9,.9),vs.y+0.6+rnd(0,.8),vs.z+rnd(-.9,.9),rnd(-4.8,4.8),rnd(1.5,5.2),rnd(-4.8,4.8),1.0,rnd(0.55,0.88),0.22,rnd(.20,.42),0.48,0.22,11.0,1.0,0.88);
+     }
+   }
+   if(now-lastOdoSaveAt>5000){lastOdoSaveAt=now;persistOdometer(false);}
+   const showSelfRight=Boolean(run&&!wrecked&&!levelComplete&&!timeUp&&vs.flipped&&(vs.flipRestTimer||0)>0.6);
+   if(showSelfRight!==_wasFlippedPrompt){
+     _wasFlippedPrompt=showSelfRight;
+     if(selfRightBarEl)selfRightBarEl.classList.toggle('hidden',!showSelfRight);
    }
    if(vs.collisionImpact>1.2){
      camShake=Math.max(camShake,Math.min(0.62,vs.collisionImpact*0.068));
@@ -2188,20 +2748,33 @@ function loop(now=performance.now()){
        fxParticles.spawn(vs.collisionX+rnd(-.3,.3),vs.y+0.8+rnd(-.2,.4),vs.collisionZ+rnd(-.3,.3),rnd(-5.2,5.2),rnd(1.8,6.2),rnd(-5.2,5.2),1.0,0.74,0.28,rnd(.22,.48),0.45,0.2,10.5,1.2,0.92);
      }
    }
-   // Per-element authentic crash SFX (zero damage on small props!) + permanent tree protection
+   // Per-element authentic crash SFX & physical response (leaves push aside, branches snap & fly, trunks stay hard!)
    if(vs.hitEvents&&vs.hitEvents.length){
      const ev0=vs.hitEvents[0];
-     const hitT=ev0.obstacle?ev0.obstacle.type:'';
-     const sfxAmp=clamp(ev0.impact*0.14,0.32,1.35);
-     if(hitT==='barrel')audio.playMetalClank(sfxAmp);
+     const hitT=ev0.type||(ev0.obstacle?ev0.obstacle.type:'');
+     const sfxAmp=clamp(ev0.impact*0.14,0.28,1.35);
+     if(hitT==='barrel')audio.playMetalClank(clamp(ev0.impact*0.09,0.24,0.9));
      else if(hitT==='cairn')audio.playStoneClatter(sfxAmp);
-     else if(hitT==='foliage')audio.playBrushRustle(sfxAmp);
-     else if(ev0.permanent||hitT==='pine'||hitT==='spruce'||hitT==='broadleaf')audio.playTreeCrash(sfxAmp);
-     else if(hitT==='fence'||hitT==='crate'||hitT==='post'||hitT==='hut')audio.playWoodBreak(sfxAmp);
+     else if(hitT==='foliage'||hitT==='treeLeaf')audio.playBrushRustle(clamp(ev0.impact*0.09,0.25,0.85));
+     else if(hitT==='treeBranch'){audio.playWoodBreak(clamp(ev0.impact*0.09,0.24,0.72));audio.playBrushRustle(0.45);}
+     else if(hitT==='pine'||hitT==='spruce'||hitT==='broadleaf')audio.playTreeCrash(sfxAmp);
+     else if(hitT==='fence'||hitT==='crate'||hitT==='post'||hitT==='hut')audio.playWoodBreak(clamp(ev0.impact*0.10,0.22,0.88));
      else audio.playCrash(sfxAmp);
 
      for(let i=0;i<vs.hitEvents.length;i++){
        const ev=vs.hitEvents[i];
+       if(ev.leafPush){
+         pushTreeLeaves(ev.obstacle,ev.dirX,ev.dirZ,ev.impact);
+         spawnLeafBurst(ev.hitX,ev.hitY||vs.y+1.1,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,ev.debrisCount);
+         continue;
+       }
+       if(ev.branchSnap){
+         pushTreeLeaves(ev.obstacle,ev.dirX,ev.dirZ,ev.impact*1.15);
+         spawnSnappedBranch(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,2);
+         spawnLeafBurst(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,6);
+         spawnDebris(ev.hitX,ev.hitY||vs.y+1.2,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,3,ev.impact);
+         continue;
+       }
        const isPerm=!!(ev.permanent||(ev.obstacle&&ev.obstacle.permanent));
        if(ev.shove&&ev.obstacle&&ev.obstacle.cBody){
          shoveCollapseBody(ev.obstacle.cBody,ev.dirX,ev.dirZ,ev.impact);
@@ -2230,21 +2803,28 @@ function loop(now=performance.now()){
        const wasForestLocked=!isMapUnlocked('forest',levelProgress);
        const timeUsed=Math.max(1,currentLevel.timeLimit-levelTimeLeft);
        const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
+       const payout=awardStagePayout(garageState,currentLevel,missionState,true);
        levelProgress=saveLevelProgress(currentLevel.id,stars,timeUsed);
        const unlockedForestNow=wasForestLocked&&isMapUnlocked('forest',levelProgress);
        audio.playLevelCompleteFanfare(unlockedForestNow);
        if(unlockedForestNow)selectedMapTab='forest';
        renderLevelGrid();
        updateLobbyInfo();
+       syncWalletDisplays();
+       const mTag=payout.mode==='clean-first'
+         ?`Challenge Cleared! +${formatCoins(payout.earned)}`
+         :payout.mode==='replay'
+           ?`Replay Cleared · +${formatCoins(payout.earned)} (10%)`
+           :`Challenge Missed · +${formatCoins(payout.earned)} stipend`;
        if(lvlGridEl)lvlGridEl.style.display='none';
        if(mapTabsEl)mapTabsEl.style.display='none';
        if(unlockedForestNow){
          overTitle.textContent='NEW MAP UNLOCKED: DENSE FOREST!';
-         overMsg.textContent=`Level 10 Cleared in ${formatTime(timeUsed)} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · Levels 11–20 Dense Forest Expedition are now open!`;
+         overMsg.textContent=`Level 10 Cleared in ${formatTime(timeUsed)} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · ${mTag} · Dense Forest (11–20) open!`;
          goBtn.textContent='Enter Dense Forest (Lv 11)';
        }else{
          overTitle.textContent=currentLevel.id===LEVELS.length?'CHAMPIONSHIP COMPLETE!':`LEVEL ${currentLevel.id} COMPLETE!`;
-         overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · Time ${formatTime(timeUsed)} · Integrity ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}%`;
+         overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · ${formatTime(timeUsed)} · Integrity ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}% · ${mTag}`;
          goBtn.textContent=currentLevel.id<LEVELS.length?`Next: Level ${currentLevel.id+1}`:'Play Level 1 Again';
        }
        if(replayBtn)replayBtn.style.display='inline-block';
@@ -2327,10 +2907,10 @@ function loop(now=performance.now()){
        if(o.cBody.broken){
          const cb=o.cBody;
          _obstDeflectPos.x=o.x+cb.nx*cb.slideDist;
-         _obstDeflectPos.y=vs.y+0.55;
+         _obstDeflectPos.y=(o.py!==undefined?o.py:vs.y)+(cb.dropY||0.45);
          _obstDeflectPos.z=o.z+cb.nz*cb.slideDist;
          _obstDeflectVel.vx=cb.nx*cb.slideVel;
-         _obstDeflectVel.vy=0;
+         _obstDeflectVel.vy=cb.dropVel||0;
          _obstDeflectVel.vz=cb.nz*cb.slideVel;
          const obMargin=Math.min(0.65,(o.r||0.45)*0.42)+0.25;
          if(deflectPointOutOfVehicleOBB(_obstDeflectPos,_obstDeflectVel,vs,obMargin)){
@@ -2342,6 +2922,10 @@ function loop(now=performance.now()){
              cb.slideDist=odLen;
            }
            cb.slideVel=Math.max(cb.slideVel,Math.hypot(_obstDeflectVel.vx,_obstDeflectVel.vz));
+           if(o.type==='crate'||o.type==='barrel'){
+             cb.dropY=Math.max(cb.dropY||0,_obstDeflectPos.y-(o.py!==undefined?o.py:vs.y));
+             cb.dropVel=Math.max(cb.dropVel||0,_obstDeflectVel.vy);
+           }
          }
        }
        if(o.cBody.justHitGround){
@@ -2405,6 +2989,54 @@ function loop(now=performance.now()){
    if(d.m.position.y<gy){d.m.position.y=gy;d.vy=-d.vy*0.18;d.vx*=0.62;d.vz*=0.62;d.rx*=0.5;d.ry*=0.5}
    d.m.rotation.x+=d.rx*simDt;d.m.rotation.y+=d.ry*simDt;
  }
+ // Step pooled 3D snapped tree branches (gravity, tumble, continuous car OBB push, settle)
+ for(let i=0;i<branchPool.length;i++){
+   const b=branchPool[i];if(!b.active)continue;
+   b.life-=simDt;
+   if(b.life<=0){b.active=false;b.m.visible=false;continue}
+   b.vy-=18.0*simDt;
+   b.m.position.x+=b.vx*simDt;b.m.position.y+=b.vy*simDt;b.m.position.z+=b.vz*simDt;
+   deflectPointOutOfVehicleOBB(b.m.position,b,vs,0.32);
+   const gy=activeHAt(b.m.position.x,b.m.position.z)+0.12;
+   if(b.m.position.y<gy){
+     b.m.position.y=gy;
+     b.vy=Math.abs(b.vy)>1.5?-b.vy*0.24:0;
+     b.vx*=0.68;b.vz*=0.68;b.rx*=0.52;b.ry*=0.52;b.rz*=0.52;
+   }
+   b.m.rotation.x+=b.rx*simDt;b.m.rotation.y+=b.ry*simDt;b.m.rotation.z+=b.rz*simDt;
+ }
+ // Spring-back animation for pushed tree leaf canopies (leaves move aside independently of solid trunks)
+ if(activeLeafBends.length){
+   const leafTouched=new Set();
+   for(let i=activeLeafBends.length-1;i>=0;i--){
+     const lb=activeLeafBends[i],o=lb.o;
+     lb.vx+=(-24*lb.dx-4.8*lb.vx)*simDt;
+     lb.vz+=(-24*lb.dz-4.8*lb.vz)*simDt;
+     lb.rvx+=(-26*lb.rx-5.0*lb.rvx)*simDt;
+     lb.rvz+=(-26*lb.rz-5.0*lb.rvz)*simDt;
+     lb.dx=clamp(lb.dx+lb.vx*simDt,-0.75,0.75);
+     lb.dz=clamp(lb.dz+lb.vz*simDt,-0.75,0.75);
+     lb.rx=clamp(lb.rx+lb.rvx*simDt,-0.34,0.34);
+     lb.rz=clamp(lb.rz+lb.rvz*simDt,-0.34,0.34);
+     if(o&&o.ms&&o.ms[1]){
+       _bEuler.set(lb.rx,o.rotY||0,lb.rz,'YXZ');
+       dm.position.set(o.x+lb.dx,o.h,o.z+lb.dz);
+       dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);
+       dm.rotation.copy(_bEuler);dm.updateMatrix();
+       o.ms[1].setMatrixAt(o.idx,dm.matrix);
+       leafTouched.add(o.ms[1]);
+     }
+     if(Math.abs(lb.dx)<0.008&&Math.abs(lb.dz)<0.008&&Math.abs(lb.rx)<0.005&&Math.abs(lb.rz)<0.005&&Math.abs(lb.vx)<0.02&&Math.abs(lb.vz)<0.02){
+       lb.dx=lb.dz=lb.vx=lb.vz=lb.rx=lb.rz=lb.rvx=lb.rvz=0;lb.active=false;
+       if(o&&o.ms&&o.ms[1]){
+         dm.position.set(o.x,o.h,o.z);dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);dm.rotation.set(0,o.rotY||0,0);dm.updateMatrix();
+         o.ms[1].setMatrixAt(o.idx,dm.matrix);leafTouched.add(o.ms[1]);
+       }
+       activeLeafBends.splice(i,1);
+     }
+   }
+   leafTouched.forEach(m=>{m.instanceMatrix.needsUpdate=true});
+ }
  // Step directional detached car parts (fly outward from struck zone, deflect off OBB, bounce & settle)
  for(let i=0;i<activeDetachedParts.length;i++){
    const dp=activeDetachedParts[i];
@@ -2430,10 +3062,10 @@ function loop(now=performance.now()){
    const baseVig=!wrecked&&dv.dmg>0.72?(dv.dmg-0.72)*0.75*(0.7+0.3*Math.sin(tSecNow*6.5)):0;
    hitVigEl.style.opacity=Math.min(0.95,Math.max(hitVigAmt,baseVig)).toFixed(3);
  }
- car.root.position.set(vs.x,vs.y,vs.z);
- car.root.rotation.set(0,-vs.a,0);
- car.body.position.y=car.bodyRestY+vs.sus-dv.chassisDropY;
- car.body.rotation.set(vs.pitch-dv.dmg*0.055,0,vs.roll+dv.side*dv.dmg*0.11);
+ car.root.position.set(vs.pos.x,vs.pos.y,vs.pos.z);
+ car.root.quaternion.set(vs.quat.x,vs.quat.y,vs.quat.z,vs.quat.w);
+ car.body.position.y=car.bodyRestY-COM_LOCAL_Y+(car.liftOffsetY||0)-dv.chassisDropY;
+ car.body.rotation.set(-dv.dmg*0.055,0,dv.side*dv.dmg*0.11);
  car.body.scale.set(1+dv.dmg*0.025,1-dv.dmg*0.045,dv.chassisSquashZ);
  car.hoodPivot.rotation.set(dv.hoodPop,dv.hoodTwist*0.5,dv.hoodTwist);
  const fbpRest=car.frontBumperRestPos||{x:0,y:0.66,z:-1.78};
@@ -2467,16 +3099,16 @@ function loop(now=performance.now()){
  }
  for(const key of['FL','FR','RL','RR']){
    const w=car.wheels[key];
-   w.mount.position.y=w.baseY+vs.wheelY[key];
+   w.mount.position.y=(w.baseY-COM_LOCAL_Y)+vs.wheelY[key];
    w.mount.rotation.z=(key==='FL'||key==='RL'?-1:1)*dv.wheelCamber*(key==='FL'||key==='FR'?1:0.55);
    w.spinGroup.rotation.x=-vs.wheelSpin;
-   if(key==='FL'||key==='FR')w.steerPivot.rotation.y=-vs.st*0.55;
+   if(key==='FL'||key==='FR')w.steerPivot.rotation.y=vs.wheelSteerRad;
  }
  if(car.axles){
    const fY=(vs.wheelY.FL+vs.wheelY.FR)*0.5,rY=(vs.wheelY.RL+vs.wheelY.RR)*0.5;
-   car.axles.front.position.y=0.52+fY;
+   car.axles.front.position.y=0.52-COM_LOCAL_Y+fY;
    car.axles.front.rotation.z=Math.atan2(vs.wheelY.FR-vs.wheelY.FL,1.96);
-   car.axles.rear.position.y=0.52+rY;
+   car.axles.rear.position.y=0.52-COM_LOCAL_Y+rY;
    car.axles.rear.rotation.z=Math.atan2(vs.wheelY.RR-vs.wheelY.RL,1.96);
  }
  car.antennaPivot.rotation.x=-vs.antZ;
@@ -2647,14 +3279,14 @@ function loop(now=performance.now()){
    _wasCrashCamActive=false;_prevCamCarValid=false;
    if(!lobbyDrag)lobbyTargetAngle+=realDt*0.22;
    lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-realDt*7));
-   const orbitR=8.4;
+   const orbitR=garageOpen?7.4:8.4;
    const cx=vs.x+Math.sin(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
    const cz=vs.z+Math.cos(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
    const cy=Math.max(vs.y+1.8+Math.sin(lobbyPitch)*orbitR,activeHAt(cx,cz)+1.9);
    _want.set(cx,cy,cz);
    camPos.lerp(_want,1-Math.exp(-realDt*5.5));
    cam.position.copy(camPos);
-   cam.lookAt(vs.x,vs.y+1.32,vs.z);
+   cam.lookAt(vs.x,vs.y+(garageOpen?0.52:1.32),vs.z);
    if(Math.abs(cam.fov-50)>0.1){cam.fov+=(50-cam.fov)*(1-Math.exp(-realDt*4));cam.updateProjectionMatrix()}
  }else{
    const chaseWantFov=55+Math.min(7.5,Math.abs(vs.v)*0.22);
@@ -2677,57 +3309,130 @@ function loop(now=performance.now()){
    let wantFov=_chasePose.fov;
    let camRate=5.8;
 
-   if(_crashPose.active){
-     // Multi-point terrain & embankment clearance for low cinematic crash & orbit angles
-     const cMid1=activeHAt(mix(vs.x,_crashPose.camX,0.45),mix(vs.z,_crashPose.camZ,0.45))+1.25;
-     const cMid2=activeHAt(mix(vs.x,_crashPose.camX,0.80),mix(vs.z,_crashPose.camZ,0.80))+1.35;
-     targetCamX=_crashPose.camX;
-     targetCamY=Math.max(_crashPose.camY,activeHAt(_crashPose.camX,_crashPose.camZ)+1.35,cMid1,cMid2);
-     targetCamZ=_crashPose.camZ;
-     targetLookX=_crashPose.lookX;
-     targetLookY=_crashPose.lookY;
-     targetLookZ=_crashPose.lookZ;
-     wantFov=_crashPose.fov;
-     if(cam.aspect<1.35){
-       const minVfov=2*Math.atan(Math.tan(31*Math.PI/180)/Math.max(0.55,cam.aspect))*180/Math.PI;
-       wantFov=Math.max(wantFov,Math.min(72,minVfov));
-     }
-     camRate=18.0;
+   const isInteriorNow=cameraMode==='interior'&&!wrecked&&!_crashPose.active;
+   cockpitInterior.root.visible=isInteriorNow;
+   syncCockpitGlass(car,isInteriorNow);
+   if(isInteriorNow){
+     // Ensure world transform of car.body is strictly up-to-date before anchoring driver eye
+     car.root.updateMatrixWorld(true);
+     const intKmh=Math.abs(vs.v||0)*3.6;
+     const intMaxK=activeVehicleSpecs.maxSpeedKmh||230;
+     const intGNum=Math.max(1,Math.abs(vs.gear||1));
+     const intGSpan=intMaxK/5;
+     const intGearFrac=vs.reversing?Math.min(1,intKmh/38):clamp((intKmh-(intGNum-1)*intGSpan)/Math.max(14,intGSpan),0,1.08);
+     const intRpmK=clamp(0.85+intGearFrac*5.9+(vs.throttle||0)*0.75,0.85,7.8);
+     const intGearTxt=vs.reversing||vs.gear<0?'R':String(vs.gear||1);
+     const intOdoKm=baseOdometerKm+((vs.odometerM||0)/1000);
+     const intTripKm=(vs.tripM||0)/1000;
+     const intCp=currentLevel&&currentLevel.checkpoints[cpIndex];
+     const intDistM=intCp?Math.hypot(intCp.x-vs.x,intCp.z-vs.z):-1;
+     const intIsFinal=Boolean(intCp&&cpIndex===currentLevel.checkpoints.length-1);
+     cockpitInterior.update(realDt,steerTarget,vs,activeMapId==='forest',{
+       kmh:intKmh,rpmK:intRpmK,gearTxt:intGearTxt,
+       odoKm:intOdoKm,tripKm:intTripKm,
+       nextLabel:intIsFinal?'Finish':'Gate',nextDistM:intDistM,
+       damage:vs.carDamage||0,braking:Boolean(vs.braking),
+     });
+     const cal=cockpitInterior.getCalibration();
+     // Longitudinal acceleration & lateral cornering G-force head feel + suspension bounce
+     const accelG=clamp((vs.v-_prevSpdForG)/Math.max(realDt,0.016),-18,18);
+     const steerRate=clamp((vs.st-_prevSteerForG)/Math.max(realDt,0.016),-8,8);
+     _prevSpdForG=vs.v;_prevSteerForG=vs.st;
+     const wantBob=clamp((vs.sus||0)*0.24, -0.045, 0.045);
+     const wantPitchG=clamp(-accelG*0.0038, -0.05, 0.05);
+     const wantRollG=clamp(-(vs.v*vs.st*0.0020+steerRate*0.005), -0.065, 0.065);
+     const hLerp=1-Math.exp(-realDt*11.0);
+     _headBobY+=(wantBob-_headBobY)*hLerp;
+     _headLeanPitch+=(wantPitchG-_headLeanPitch)*hLerp;
+     _headLeanRoll+=(wantRollG-_headLeanRoll)*hLerp;
 
-     if(!_wasCrashCamActive){
-       // Clean impact cut onto exterior crash angle so camera never chords across the car
-       camPos.set(targetCamX,targetCamY,targetCamZ);
-       _lookTarget.set(targetLookX,targetLookY,targetLookZ);
-       camFov=wantFov;
-       cam.fov=camFov;
-       cam.updateProjectionMatrix();
-     }else if(_prevCamCarValid){
-       // Carry camera & look target 1:1 with vehicle motion so sliding/driving never lags car out of frame
-       const dvx=vs.x-_prevCamCarX,dvy=vs.y-_prevCamCarY,dvz=vs.z-_prevCamCarZ;
-       camPos.x+=dvx;camPos.y+=dvy;camPos.z+=dvz;
-       _lookTarget.x+=dvx;_lookTarget.y+=dvy;_lookTarget.z+=dvz;
+     const engShake=prefersReducedMotion?0:(cockpitInterior.getShakeAmount?cockpitInterior.getShakeAmount():0);
+     const tNowMs=performance.now();
+     _intEyeWorld.set(
+       cal.eye.x+Math.sin(tNowMs*0.09)*engShake,
+       cal.eye.y+_headBobY+Math.sin(tNowMs*0.07)*engShake,
+       cal.eye.z
+     );
+     car.body.localToWorld(_intEyeWorld);
+     // Keep eye above terrain if car clips deep during wild tumble
+     const intGnd=activeHAt(_intEyeWorld.x,_intEyeWorld.z)+0.22;
+     if(_intEyeWorld.y<intGnd)_intEyeWorld.y=intGnd;
+
+     car.body.getWorldQuaternion(_intBodyQuat);
+     _intLeanEuler.set(_headLeanPitch+(cal.pitchOffset||-0.14),-vs.st*0.07,_headLeanRoll,'YXZ');
+     _intLeanQuat.setFromEuler(_intLeanEuler);
+     _intBodyQuat.multiply(_intLeanQuat);
+
+     camShake*=Math.exp(-realDt*8.5);
+     const shakeAmt=prefersReducedMotion?0:camShake*0.18;
+     cam.position.set(
+       _intEyeWorld.x+(Math.random()-.5)*shakeAmt,
+       _intEyeWorld.y+(Math.random()-.5)*shakeAmt,
+       _intEyeWorld.z+(Math.random()-.5)*shakeAmt
+     );
+     cam.quaternion.copy(_intBodyQuat);
+     const baseIntFov=cam.aspect<1?76:60;
+     const intFov=baseIntFov+Math.min(7,Math.abs(vs.v)*0.15);
+     camFov+=(intFov-camFov)*(1-Math.exp(-realDt*6.5));
+     if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix();}
+     if(Math.abs(cam.near-0.15)>0.01){cam.near=0.15;cam.updateProjectionMatrix();}
+     _wasCrashCamActive=false;
+     _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
+   }else{
+     if(Math.abs(cam.near-0.5)>0.01){cam.near=0.5;cam.updateProjectionMatrix();}
+     _prevSpdForG=vs.v;_prevSteerForG=vs.st;
+     if(_crashPose.active){
+       // Multi-point terrain & embankment clearance for low cinematic crash & orbit angles
+       const cMid1=activeHAt(mix(vs.x,_crashPose.camX,0.45),mix(vs.z,_crashPose.camZ,0.45))+1.25;
+       const cMid2=activeHAt(mix(vs.x,_crashPose.camX,0.80),mix(vs.z,_crashPose.camZ,0.80))+1.35;
+       targetCamX=_crashPose.camX;
+       targetCamY=Math.max(_crashPose.camY,activeHAt(_crashPose.camX,_crashPose.camZ)+1.35,cMid1,cMid2);
+       targetCamZ=_crashPose.camZ;
+       targetLookX=_crashPose.lookX;
+       targetLookY=_crashPose.lookY;
+       targetLookZ=_crashPose.lookZ;
+       wantFov=_crashPose.fov;
+       if(cam.aspect<1.35){
+         const minVfov=2*Math.atan(Math.tan(31*Math.PI/180)/Math.max(0.55,cam.aspect))*180/Math.PI;
+         wantFov=Math.max(wantFov,Math.min(72,minVfov));
+       }
+       camRate=18.0;
+
+       if(!_wasCrashCamActive){
+         // Clean impact cut onto exterior crash angle so camera never chords across the car
+         camPos.set(targetCamX,targetCamY,targetCamZ);
+         _lookTarget.set(targetLookX,targetLookY,targetLookZ);
+         camFov=wantFov;
+         cam.fov=camFov;
+         cam.updateProjectionMatrix();
+       }else if(_prevCamCarValid){
+         // Carry camera & look target 1:1 with vehicle motion so sliding/driving never lags car out of frame
+         const dvx=vs.x-_prevCamCarX,dvy=vs.y-_prevCamCarY,dvz=vs.z-_prevCamCarZ;
+         camPos.x+=dvx;camPos.y+=dvy;camPos.z+=dvz;
+         _lookTarget.x+=dvx;_lookTarget.y+=dvy;_lookTarget.z+=dvz;
+       }
      }
+     _wasCrashCamActive=_crashPose.active;
+     _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
+
+     camFov+=(wantFov-camFov)*(1-Math.exp(-realDt*7.2));
+     if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix()}
+
+     _want.set(targetCamX,targetCamY,targetCamZ);
+     camPos.lerp(_want,1-Math.exp(-realDt*camRate));
+     camPos.y=Math.max(camPos.y,activeHAt(camPos.x,camPos.z)+(_crashPose.active?1.25:1.85));
+
+     const lookLerp=1-Math.exp(-realDt*(_crashPose.active?24.0:9.0));
+     _lookTarget.x+=(targetLookX-_lookTarget.x)*lookLerp;
+     _lookTarget.y+=(targetLookY-_lookTarget.y)*lookLerp;
+     _lookTarget.z+=(targetLookZ-_lookTarget.z)*lookLerp;
+
+     camShake*=Math.exp(-realDt*7.5);
+     const shakeAmt=prefersReducedMotion?0:camShake;
+     const shX=(Math.random()-.5)*shakeAmt*0.85,shY=(Math.random()-.5)*shakeAmt*0.7;
+     cam.position.set(camPos.x+shX,camPos.y+shY,camPos.z);
+     cam.lookAt(_lookTarget);
    }
-   _wasCrashCamActive=_crashPose.active;
-   _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
-
-   camFov+=(wantFov-camFov)*(1-Math.exp(-realDt*7.2));
-   if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix()}
-
-   _want.set(targetCamX,targetCamY,targetCamZ);
-   camPos.lerp(_want,1-Math.exp(-realDt*camRate));
-   camPos.y=Math.max(camPos.y,activeHAt(camPos.x,camPos.z)+(_crashPose.active?1.25:1.85));
-
-   const lookLerp=1-Math.exp(-realDt*(_crashPose.active?24.0:9.0));
-   _lookTarget.x+=(targetLookX-_lookTarget.x)*lookLerp;
-   _lookTarget.y+=(targetLookY-_lookTarget.y)*lookLerp;
-   _lookTarget.z+=(targetLookZ-_lookTarget.z)*lookLerp;
-
-   camShake*=Math.exp(-realDt*7.5);
-   const shakeAmt=prefersReducedMotion?0:camShake;
-   const shX=(Math.random()-.5)*shakeAmt*0.85,shY=(Math.random()-.5)*shakeAmt*0.7;
-   cam.position.set(camPos.x+shX,camPos.y+shY,camPos.z);
-   cam.lookAt(_lookTarget);
  }
 
  // Bright daylight sun snapped to shadow texel grid + strict throttle so driving at speed never re-renders shadows every frame
@@ -2801,11 +3506,50 @@ function loop(now=performance.now()){
    }
  }
  updateHudLevelText();
- const spdTxt=Math.min(119,Math.round(Math.abs(vs.v)*3.6))+' km/h';
+ const kmhNum=Math.min(activeVehicleSpecs.maxSpeedKmh||230,Math.round(Math.abs(vs.v)*3.6));
+ const spdTxt=kmhNum+' km/h';
  if(spdTxt!==_lastSpdTxt){_lastSpdTxt=spdTxt;$('spd').textContent=spdTxt}
+ const gTxt=vs.reversing||vs.gear<0?'R':String(vs.gear||1);
  if(gearEl){
-   const gTxt=vs.reversing||vs.gear<0?'R':String(vs.gear||1);
    if(gTxt!==_lastGearTxt){_lastGearTxt=gTxt;gearEl.textContent=gTxt}
+ }
+ // Live Interior Cockpit Instrument Cluster updates (zero DOM thrash when in chase cam)
+ if(cameraMode==='interior'&&!inLobby&&run&&!wrecked){
+   if(kmhNum!==_lastDashKmh){
+     _lastDashKmh=kmhNum;
+     if(dashKmhEl)dashKmhEl.textContent=String(kmhNum);
+     if(spdNeedleEl)spdNeedleEl.setAttribute('transform',`rotate(${(-128+(Math.min(230,kmhNum)/230)*256).toFixed(1)} 60 60)`);
+   }
+   const maxK=activeVehicleSpecs.maxSpeedKmh||230;
+   const gNum=Math.max(1,Math.abs(vs.gear||1));
+   const gSpan=maxK/5;
+   const inGearFrac=vs.reversing?Math.min(1,kmhNum/38):clamp((kmhNum-(gNum-1)*gSpan)/Math.max(14,gSpan),0,1.08);
+   const rpmVal=clamp(0.85+inGearFrac*5.9+(vs.throttle||0)*0.75,0.85,7.8);
+   const rpmStr=rpmVal.toFixed(1);
+   if(rpmStr!==_lastDashRpm){
+     _lastDashRpm=rpmStr;
+     if(dashRpmEl)dashRpmEl.textContent=rpmStr;
+     if(rpmNeedleEl)rpmNeedleEl.setAttribute('transform',`rotate(${(-128+(rpmVal/8.0)*256).toFixed(1)} 60 60)`);
+   }
+   if(gTxt!==_lastDashGear){
+     _lastDashGear=gTxt;
+     if(dashGearValEl)dashGearValEl.textContent=gTxt;
+   }
+   const totalOdoKm=baseOdometerKm+((vs.odometerM||0)/1000);
+   const odoStr=totalOdoKm.toFixed(1).padStart(7,'0');
+   if(odoStr!==_lastDashOdo){_lastDashOdo=odoStr;if(dashOdoEl)dashOdoEl.textContent=odoStr;}
+   const tripStr=((vs.tripM||0)/1000).toFixed(2);
+   if(tripStr!==_lastDashTrip){_lastDashTrip=tripStr;if(dashTripEl)dashTripEl.textContent=tripStr;}
+   if(lamp4x4El){
+     const low=activeVehicleSpecs.driveLabel==='4×4'||activeVehicleSpecs.driveLabel==='AWD';
+     lamp4x4El.classList.toggle('on-green',low);
+   }
+   if(lampBrkEl)lampBrkEl.classList.toggle('on-red',Boolean(vs.braking));
+   if(lampDmgEl){
+     const cd=vs.carDamage||0;
+     lampDmgEl.classList.toggle('on-red',cd>=0.65);
+     lampDmgEl.classList.toggle('on-amber',cd>=0.28&&cd<0.65);
+   }
  }
  impactFlash*=Math.exp(-realDt*4.5);
  const turnRate=(vs.a-prevYaw)/Math.max(simDt,0.008);prevYaw=vs.a;

@@ -643,6 +643,12 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     RL: [-0.98, 0.52, 1.16],
     RR: [0.98, 0.52, 1.16],
   };
+  const wheelMounts = {
+    FL: { x: -0.98, y: 0.52, z: -1.18, front: true },
+    FR: { x: 0.98, y: 0.52, z: -1.18, front: true },
+    RL: { x: -0.98, y: 0.52, z: 1.16, front: false },
+    RR: { x: 0.98, y: 0.52, z: 1.16, front: false },
+  };
   const wheels = {};
   for (const key of ['FL', 'FR', 'RL', 'RR']) {
     const [wx, wy, wz] = wheelCoords[key];
@@ -791,6 +797,7 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     cargoGroup,
     spareGroup,
     wheels,
+    wheelMounts,
     axles,
     parts,
     brakeLightMat,

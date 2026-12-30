@@ -14,7 +14,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { buildMotoTreeGeometries, buildGrassAtlasTexture } from './motoVegBuilder.js';
+import { buildMotoTreeGeometries } from './motoVegBuilder.js';
 
 const TREE_SPECS = [
   { id: 'pine', file: './models/tree_pine.glb', swayAmt: 0.42, speed: 1.05, heightBias: 0.35, flutter: 0.06, trunkR: 0.56, emb: 0x0f2013, embI: 0.14 },
@@ -24,12 +24,64 @@ const TREE_SPECS = [
   { id: 'willow', file: './models/tree_willow.glb', swayAmt: 0.62, speed: 0.98, heightBias: 0.30, flutter: 0.14, trunkR: 0.58, emb: 0x122414, embI: 0.15 },
 ];
 
-const GRASS_SPECS = [
-  { id: 'meadow', file: './models/grass_meadow.glb', swayAmt: 0.085, speed: 1.65, heightBias: 0.055, emb: 0x172b12, embI: 0.16 },
-  { id: 'broadleaf', file: './models/grass_broadleaf.glb', swayAmt: 0.075, speed: 1.52, heightBias: 0.055, emb: 0x152711, embI: 0.15 },
-  { id: 'drygolden', file: './models/grass_drygolden.glb', swayAmt: 0.095, speed: 1.62, heightBias: 0.055, emb: 0x262010, embI: 0.14 },
-  { id: 'seedhead', file: './models/grass_seedhead.glb', swayAmt: 0.115, speed: 1.82, heightBias: 0.060, emb: 0x1c2812, embI: 0.15 },
+// 5 uploaded static (still) vertex-colored 3D grass clump GLBs
+export const GRASS_SPECS = [
+  { id: 'meadow', file: './models/grass_meadow.glb', emb: 0x152811, embI: 0.14 },
+  { id: 'broadleaf', file: './models/grass_broadleaf.glb', emb: 0x132610, embI: 0.14 },
+  { id: 'dry', file: './models/grass_dry.glb', emb: 0x241e0e, embI: 0.12 },
+  { id: 'short_turf', file: './models/grass_short_turf.glb', emb: 0x142610, embI: 0.13 },
+  { id: 'tall_seed', file: './models/grass_tall_seed.glb', emb: 0x192511, embI: 0.13 },
 ];
+
+const MUDDY_ROAD_FILE = './models/muddy_road_tile.glb';
+
+function buildSoftRoadEdgeAlphaMap(width = 128) {
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = 4;
+  const ctx = c.getContext('2d');
+  for (let x = 0; x < width; x++) {
+    const u = x / (width - 1);
+    const edge = Math.min(u, 1 - u);
+    // Feather outer 14% smoothly into terrain so road edges never look like hard rectangles
+    const t = Math.max(0, Math.min(1, edge / 0.14));
+    const a = t * t * (3 - 2 * t);
+    const g = Math.round(a * 255);
+    ctx.fillStyle = `rgb(${g},${g},${g})`;
+    ctx.fillRect(x, 0, 1, 4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function sampleRoadCrossProfile(geo, cols = 9) {
+  const pos = geo && geo.attributes && geo.attributes.position;
+  if (!pos || pos.count === 0) return null;
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const spanX = Math.max(1e-4, bb.max.x - bb.min.x);
+  const sums = new Float64Array(cols);
+  const counts = new Uint32Array(cols);
+  for (let i = 0; i < pos.count; i++) {
+    const u = Math.max(0, Math.min(0.9999, (pos.getX(i) - bb.min.x) / spanX));
+    const ci = Math.floor(u * cols);
+    sums[ci] += pos.getY(i);
+    counts[ci]++;
+  }
+  const out = [];
+  for (let ci = 0; ci < cols; ci++) {
+    const lat = -1 + (ci / (cols - 1)) * 2;
+    const avgY = counts[ci] > 0 ? sums[ci] / counts[ci] : 0;
+    // Lift safely above terrain triangles across hill crests & curves while keeping real GLB rut depth
+    out.push([lat, Math.max(0.11, 0.22 + avgY)]);
+  }
+  return out;
+}
 
 
 function loadGlb(loader, url) {
@@ -256,7 +308,7 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
  */
 export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso = 2, isLowEnd = false, onProgress } = {}) {
   const loader = new GLTFLoader();
-  const total = TREE_SPECS.length + GRASS_SPECS.length;
+  const total = TREE_SPECS.length + GRASS_SPECS.length + 1;
   let loaded = 0;
   const tick = (label) => {
     loaded++;
@@ -265,7 +317,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
 
   const trees = {};
   const grasses = {};
-  const grassTexMap = {};
+  let muddyRoad = null;
 
   await Promise.all([
     ...TREE_SPECS.map(async (spec) => {
@@ -381,21 +433,86 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       });
       if (!mesh) throw new Error(`Missing grass mesh in ${spec.file}`);
 
-      const srcMat = mesh.material;
-      configureTex(srcMat.map, maxAniso);
-      grassTexMap[spec.id] = srcMat.map;
-      grasses[spec.id] = { id: spec.id, tex: srcMat.map };
+      // Keep the uploaded 3D still grass geometry directly (vertex-colored, grounded at y = 0, ZERO wind)
+      const geo = mesh.geometry.clone();
+      geo.computeBoundingBox();
+      const bb = geo.boundingBox;
+      if (bb && Math.abs(bb.min.y) > 1e-4) {
+        geo.translate(0, -bb.min.y, 0);
+        geo.computeBoundingBox();
+      }
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      geo.computeBoundingSphere();
 
-      // Free the high-poly grass GLB geometry immediately; 20x grass uses chunk-merged zero-discard 3D tufts
+      const hasVertexColors = Boolean(geo.attributes.color);
+      const mat = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        vertexColors: hasVertexColors,
+        side: THREE.DoubleSide,
+        emissive: new THREE.Color(spec.emb),
+        emissiveIntensity: spec.embI,
+      });
+
       gltf.scene.traverse((c) => {
         if (c.isMesh && c.geometry) c.geometry.dispose();
       });
-      tick(`Extracting ${spec.id} grass texture…`);
+
+      const size = geo.boundingBox.getSize(new THREE.Vector3());
+      grasses[spec.id] = {
+        id: spec.id,
+        geometry: geo,
+        material: mat,
+        width: Math.max(size.x, size.z),
+        height: size.y,
+      };
+      tick(`Loading still ${spec.id} grass model…`);
     }),
+    (async () => {
+      const gltf = await loadGlb(loader, MUDDY_ROAD_FILE);
+      let roadMesh = null;
+      gltf.scene.traverse((c) => {
+        if (c.isMesh && !roadMesh) roadMesh = c;
+      });
+      if (!roadMesh) throw new Error(`Missing mesh in ${MUDDY_ROAD_FILE}`);
+
+      const srcMat = roadMesh.material || {};
+      const setupRoadTex = (tex, isColor) => {
+        if (!tex) return null;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = Math.min(maxAniso, 8);
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = true;
+        if (isColor) tex.encoding = THREE.sRGBEncoding;
+        tex.needsUpdate = true;
+        return tex;
+      };
+
+      const map = setupRoadTex(srcMat.map || null, true);
+      const normalMap = setupRoadTex(srcMat.normalMap || null, false);
+      const roughnessMap = setupRoadTex(srcMat.roughnessMap || null, false);
+      const alphaMap = buildSoftRoadEdgeAlphaMap(128);
+      const crossProfile = sampleRoadCrossProfile(roadMesh.geometry, 9);
+
+      // Free the raw 16,641-vert flat tile geometry after extracting PBR maps & rut cross-section
+      gltf.scene.traverse((c) => {
+        if (c.isMesh && c.geometry) c.geometry.dispose();
+      });
+
+      muddyRoad = {
+        map,
+        normalMap,
+        roughnessMap,
+        alphaMap,
+        crossProfile,
+        tileSizeM: 8.0,
+      };
+      tick('Loading muddy road model…');
+    })(),
   ]);
 
-  const grassAtlasTex = buildGrassAtlasTexture(grassTexMap, maxAniso);
-  return { trees, grasses, grassAtlasTex };
+  return { trees, grasses, muddyRoad };
 }
 
 

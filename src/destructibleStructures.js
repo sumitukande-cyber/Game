@@ -31,6 +31,8 @@ const PIECE_RAD_BY_ROLE = {
   roof: 1.35,
   chimney: 0.46,
   tier: 0.92,
+  crate: 0.48,
+  barrel: 0.42,
 };
 
 const PIECE_RESIST_BY_ROLE = {
@@ -44,6 +46,8 @@ const PIECE_RESIST_BY_ROLE = {
   roof: 0.14,
   chimney: 0.085,
   tier: 0.16,
+  crate: 0.0,
+  barrel: 0.0,
 };
 
 function stepStructLifecycle(record, pieces, x, y, z, cosR, sinR, dt, restoreDt, onGroundThud, vs, resetFn, groundAt = null) {
@@ -176,18 +180,30 @@ function resolveRigidPieceVsVehicle(p, origX, origY, origZ, cosR, sinR, floorY, 
   phys.vy = Math.max(1.1, _structTmpVel.vy);
   phys.vz = _structTmpVel.vx * sinR + _structTmpVel.vz * cosR;
 
-  // Add believable spin & tactile vehicle resistance when shoving a rigid piece
+  // Add believable spin & tactile vehicle resistance only for heavy rigid debris (crates & barrels fly free with zero car drag!)
   const carSpd = Math.hypot(vs.vx || 0, vs.vz || 0);
-  if (carSpd > 0.8) {
+  const isLightProp = p.role === 'crate' || p.role === 'barrel';
+  if (isLightProp) {
+    const kickLift = Math.max(2.6, Math.min(7.5, carSpd * 0.42 + 2.4));
+    phys.vy = Math.max(phys.vy, kickLift);
+    phys.vx *= 1.35;
+    phys.vz *= 1.35;
+    const spinBoost = Math.min(12.0, 4.5 + carSpd * 0.55);
+    phys.rvx += (p.curPos.z >= 0 ? 1 : -1) * spinBoost * 0.45;
+    phys.rvy += ((Math.abs(p.curPos.x + p.curPos.z) % 1) - 0.5) * spinBoost * 0.6;
+    phys.rvz += (p.curPos.x >= 0 ? -1 : 1) * spinBoost * 0.45;
+  } else if (carSpd > 0.8) {
     const spinBoost = Math.min(8.0, 2.0 + carSpd * 0.35);
     phys.rvx += (p.curPos.z >= 0 ? 1 : -1) * spinBoost * 0.25;
     phys.rvz += (p.curPos.x >= 0 ? -1 : 1) * spinBoost * 0.25;
     const resist = PIECE_RESIST_BY_ROLE[p.role] || 0.05;
-    const damp = Math.max(0.75, 1.0 - resist * Math.min(1.0, (dt || 0.016) * 24));
-    vs.vx *= damp;
-    vs.vz *= damp;
-    vs.v *= damp;
-    vs.susV = (vs.susV || 0) - resist * Math.min(2.2, carSpd * 0.14);
+    if (resist > 0) {
+      const damp = Math.max(0.75, 1.0 - resist * Math.min(1.0, (dt || 0.016) * 24));
+      vs.vx *= damp;
+      vs.vz *= damp;
+      vs.v *= damp;
+      vs.susV = (vs.susV || 0) - resist * Math.min(2.2, carSpd * 0.14);
+    }
   }
   return true;
 }
@@ -533,6 +549,8 @@ function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
   function triggerImpact(dirX, dirZ, impactSpeed, fullCollapse) {
     const lx = dirX * cosR - dirZ * sinR;
     const lz = dirX * sinR + dirZ * cosR;
+    const isLightStack = type === 'crate' || type === 'barrel';
+    const launchAll = isLightStack || fullCollapse;
     record.hasActiveAnim = true;
     record.displaced = true;
     record.restoreTimer = 0;
@@ -541,16 +559,16 @@ function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
     for (let i = 0; i < pieces.length; i++) {
       const p = pieces[i];
       if (p.damaged && p.phys && p.phys.released) continue;
-      if (!fullCollapse && i > Math.ceil(pieces.length * 0.55)) continue;
+      if (!launchAll && i > Math.ceil(pieces.length * 0.55)) continue;
       const seed = Math.abs(Math.sin((i + 1) * 17.13 + x * 0.41 + z * 0.27)) % 1;
       p.phys = createHousePieceState({
         role: p.role,
-        impactSpeed,
+        impactSpeed: isLightStack ? Math.max(5.5, impactSpeed) : impactSpeed,
         dirX: lx,
         dirZ: lz,
-        localDist: i * 0.65,
+        localDist: isLightStack ? i * 0.25 : i * 0.65,
         rand: seed,
-        fullCollapse,
+        fullCollapse: launchAll,
       });
       p.active = true;
       p.damaged = true;
@@ -630,21 +648,21 @@ export function buildDestructibleFence(scene, x, z, y, rotY, woodM, castSh = fal
 }
 
 /**
- * Multi-part stacked wooden supply crates (4 crates scatter & tumble apart!).
+ * Multi-part stacked wooden supply crates (4 light crates fly & scatter cleanly on touch!).
  */
 export function buildDestructibleCrateStack(scene, x, z, y, woodLight, woodDark, castSh = false) {
   const group = new THREE.Group();
   group.position.set(x, y, z);
   const pieces = [];
-  trackPiece(pieces, makeBox(group, 0.95, 0.92, 0.95, woodLight, -0.54, 0.46, 0.12, 0, 0.15, 0, castSh), 'plank', 0.45);
-  trackPiece(pieces, makeBox(group, 0.92, 0.92, 0.92, woodDark, 0.52, 0.46, -0.08, 0, -0.2, 0, castSh), 'plank', 0.45);
-  trackPiece(pieces, makeBox(group, 0.88, 0.88, 0.88, woodLight, 0.05, 1.36, 0.02, 0, 0.35, 0, castSh), 'plank', 0.42);
-  trackPiece(pieces, makeBox(group, 0.66, 0.62, 0.66, woodDark, -0.78, 0.31, -0.68, 0, 0.5, 0, castSh), 'plank', 0.30);
+  trackPiece(pieces, makeBox(group, 0.95, 0.92, 0.95, woodLight, -0.54, 0.46, 0.12, 0, 0.15, 0, castSh), 'crate', 0.45);
+  trackPiece(pieces, makeBox(group, 0.92, 0.92, 0.92, woodDark, 0.52, 0.46, -0.08, 0, -0.2, 0, castSh), 'crate', 0.45);
+  trackPiece(pieces, makeBox(group, 0.88, 0.88, 0.88, woodLight, 0.05, 1.36, 0.02, 0, 0.35, 0, castSh), 'crate', 0.42);
+  trackPiece(pieces, makeBox(group, 0.66, 0.62, 0.66, woodDark, -0.78, 0.31, -0.68, 0, 0.5, 0, castSh), 'crate', 0.30);
   return finalizePropStruct(scene, group, x, y, z, 1.55, 'crate', pieces);
 }
 
 /**
- * Multi-part roadside fuel barrels / wooden drums (roll & scatter independently).
+ * Multi-part roadside fuel barrels / wooden drums (fly, roll & scatter freely on light contact).
  */
 export function buildDestructibleBarrelStack(scene, x, z, y, redMat, metalMat, castSh = false) {
   const group = new THREE.Group();
@@ -667,7 +685,7 @@ export function buildDestructibleBarrelStack(scene, x, z, y, redMat, metalMat, c
     }
     drumGroup.position.set(px, py, pz);
     group.add(drumGroup);
-    trackPiece(pieces, drumGroup, 'window', 0.46, 0.44);
+    trackPiece(pieces, drumGroup, 'barrel', 0.46, 0.44);
   });
   return finalizePropStruct(scene, group, x, y, z, 1.35, 'barrel', pieces);
 }

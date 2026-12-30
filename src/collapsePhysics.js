@@ -219,6 +219,34 @@ export function createCollapseBody({
     };
   }
 
+  if (type === 'crate' || type === 'barrel') {
+    const isBarrel = type === 'barrel';
+    const launchSpd = Math.max(4.6, spd * 1.15);
+    return {
+      type,
+      nx,
+      nz,
+      broken: true,
+      dmgRatio,
+      angle: 0.14,
+      targetAngle: isBarrel ? Math.PI * 1.45 : Math.PI * 0.95,
+      angVel: clamp(3.6 + forceNorm * 6.8, 3.6, 13.5),
+      delay: 0,
+      elapsed: 0,
+      gravityScale: 2.6,
+      bounce: isBarrel ? 0.36 : 0.26,
+      bounced: false,
+      justHitGround: false,
+      settled: false,
+      slideDist: 0,
+      slideVel: clamp(launchSpd, 4.6, 28.0),
+      wobble: 0,
+      dropY: 0.08,
+      dropVel: clamp(2.8 + forceNorm * 3.8, 2.8, 9.2),
+      ...life,
+    };
+  }
+
   // Default fallback (single-group rigid fall)
   return {
     type,
@@ -263,34 +291,59 @@ export function stepCollapseBody(body, dtRaw) {
   }
   body.wobble = 0;
 
-  if (body.broken) {
-    // Inverted-pendulum gravity torque: slowly starts leaning, accelerates hard toward ground!
-    const torque = Math.sin(Math.max(0.14, body.angle)) * body.gravityScale * 4.8;
-    body.angVel += torque * dt;
-    body.angle += body.angVel * dt;
-
-    // Horizontal kick/slide decaying with ground friction
-    if (body.slideVel > 0.01) {
-      body.slideDist += body.slideVel * dt;
-      body.slideVel *= Math.exp(-3.4 * dt);
-    }
-
-    if (body.angle >= body.targetAngle) {
-      body.angle = body.targetAngle;
-      if (!body.bounced && body.angVel > 1.1) {
-        body.bounced = true;
-        body.justHitGround = true;
-        body.angVel = -body.angVel * body.bounce;
-      } else {
-        body.angVel = 0;
-        body.settled = true;
-        if (!body.bounced) {
-          body.bounced = true;
+    if (body.type === 'crate' || body.type === 'barrel') {
+      body.dropVel -= G * dt;
+      body.dropY += body.dropVel * dt;
+      if (body.dropY <= 0) {
+        body.dropY = 0;
+        if (body.dropVel < -1.8) {
           body.justHitGround = true;
+          body.dropVel = -body.dropVel * body.bounce;
+          body.slideVel *= body.type === 'barrel' ? 0.78 : 0.66;
+          body.angVel *= 0.72;
+        } else {
+          body.dropVel = 0;
         }
       }
-    }
-  } else {
+      body.angle = Math.min(body.targetAngle, body.angle + body.angVel * dt);
+      body.angVel *= Math.exp(-1.8 * dt);
+      if (body.slideVel > 0.01) {
+        body.slideDist += body.slideVel * dt;
+        body.slideVel *= Math.exp(-(body.type === 'barrel' ? 1.45 : 2.1) * dt);
+      }
+      if (body.dropY <= 0 && body.dropVel === 0 && body.slideVel < 0.14 && body.angVel < 0.22) {
+        body.slideVel = 0;
+        body.angVel = 0;
+        body.settled = true;
+      }
+    } else if (body.broken) {
+      // Inverted-pendulum gravity torque: slowly starts leaning, accelerates hard toward ground!
+      const torque = Math.sin(Math.max(0.14, body.angle)) * body.gravityScale * 4.8;
+      body.angVel += torque * dt;
+      body.angle += body.angVel * dt;
+
+      // Horizontal kick/slide decaying with ground friction
+      if (body.slideVel > 0.01) {
+        body.slideDist += body.slideVel * dt;
+        body.slideVel *= Math.exp(-3.4 * dt);
+      }
+
+      if (body.angle >= body.targetAngle) {
+        body.angle = body.targetAngle;
+        if (!body.bounced && body.angVel > 1.1) {
+          body.bounced = true;
+          body.justHitGround = true;
+          body.angVel = -body.angVel * body.bounce;
+        } else {
+          body.angVel = 0;
+          body.settled = true;
+          if (!body.bounced) {
+            body.bounced = true;
+            body.justHitGround = true;
+          }
+        }
+      }
+    } else {
     // Partial rigid impact: shifts & tilts outward visibly, settles cleanly until auto-return
     if (body.slideVel > 0.01) {
       body.slideDist += body.slideVel * dt;
@@ -349,18 +402,24 @@ export function stepElementRestoreLifecycle(body, dtRaw, isSpotBlocked = false, 
  */
 export function shoveCollapseBody(body, dirX, dirZ, speed = 6.0) {
   if (!body || body.restored || body.returning) return body;
+  const isLight = body.type === 'crate' || body.type === 'barrel';
   const len = Math.hypot(dirX, dirZ) || 1;
   const nx = dirX / len;
   const nz = dirZ / len;
-  const kick = clamp(speed, 1.5, 14.0) * 0.42;
+  const kick = isLight ? clamp(Math.max(4.5, speed * 1.1), 4.5, 24.0) : clamp(speed, 1.5, 14.0) * 0.42;
   const curVx = body.nx * body.slideVel + nx * kick;
   const curVz = body.nz * body.slideVel + nz * kick;
   const outLen = Math.hypot(curVx, curVz) || 1;
   body.nx = curVx / outLen;
   body.nz = curVz / outLen;
-  body.slideVel = clamp(outLen, 1.2, 9.5);
-  body.angVel = Math.max(body.angVel, clamp(kick * 0.85, 0.8, 4.5));
-  body.targetAngle = Math.min(Math.PI * 0.49, Math.max(body.targetAngle, body.angle + 0.25));
+  body.slideVel = isLight ? clamp(outLen, 4.6, 26.0) : clamp(outLen, 1.2, 9.5);
+  body.angVel = Math.max(body.angVel, isLight ? clamp(kick * 0.75, 3.2, 12.0) : clamp(kick * 0.85, 0.8, 4.5));
+  if (isLight) {
+    body.targetAngle = Math.max(body.targetAngle, body.angle + Math.PI * 0.65);
+    body.dropVel = Math.max(body.dropVel || 0, clamp(2.4 + kick * 0.25, 2.4, 7.5));
+  } else {
+    body.targetAngle = Math.min(Math.PI * 0.49, Math.max(body.targetAngle, body.angle + 0.25));
+  }
   body.settled = false;
   // Reset part of the hold timer so the freshly shoved prop lingers naturally before returning
   body.displacedElapsed = Math.min(body.displacedElapsed, Math.max(0, body.restoreDelay - 4.0));
@@ -467,6 +526,20 @@ export function createHousePieceState({
       lift = 0.4 + rand * 0.5;
       spin = 0.8 + rand * 0.5;
       bounce = 0.06;
+      break;
+    case 'crate':
+      delay = 0;
+      speedMul = 1.15;
+      lift = 3.2 + rand * 2.8;
+      spin = 6.8 + rand * 5.0;
+      bounce = 0.26;
+      break;
+    case 'barrel':
+      delay = 0;
+      speedMul = 1.28;
+      lift = 3.6 + rand * 3.2;
+      spin = 8.0 + rand * 5.6;
+      bounce = 0.34;
       break;
   }
 
