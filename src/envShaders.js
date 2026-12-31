@@ -197,6 +197,41 @@ export function applyTerrainPbrEnhancement(
  *  - Eliminates grazing Fresnel white specular glare (no black <-> chalk-white flashing)
  *  - Applies soft underside shading for crisp, natural 3D depth with zero extra texture taps.
  */
+/**
+ * Ultra-fast vertex-lit MeshLambertMaterial DoubleSide foliage helper for mobile GPUs.
+ * Avoids per-pixel PBR/GGX/Fresnel/PMREM envMap lookups entirely (huge win on Adreno/Mali
+ * where alphaTest disables Early-Z). Backfaces inherit softened front vertex light so
+ * upward-normal pine boughs, ferns, and grass never flip to pitch black.
+ */
+export function applyStableLambertFoliageShader(
+  material,
+  { backDiffuse = 0.72, backIndirect = 0.82 } = {}
+) {
+  material.customProgramCacheKey = () =>
+    `kashmir-lambert-fol-${backDiffuse.toFixed(2)}-${backIndirect.toFixed(2)}`;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uFolBackDiff = { value: backDiffuse };
+    shader.uniforms.uFolBackInd = { value: backIndirect };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uFolBackDiff;
+        uniform float uFolBackInd;`
+      )
+      .replace(
+        '#include <lights_lambert_vertex>',
+        `#include <lights_lambert_vertex>
+        #ifdef DOUBLE_SIDED
+          vLightBack = vLightFront * uFolBackDiff;
+          vIndirectBack = vIndirectFront * uFolBackInd;
+        #endif`
+      );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
 export function applyStableFoliageShader(
   material,
   { backDiffuse = 0.66, backIndirect = 0.76 } = {}

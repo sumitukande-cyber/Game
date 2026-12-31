@@ -270,7 +270,7 @@ jobs:
           manifest_path.write_text(text, encoding="utf-8")
 
           # 3. Native MainActivity.java: hardware GPU layer, renderer thread priority,
-          #    sustained performance mode, immersive sticky fullscreen & cutout support
+          #    direct hardware-accelerated WebView compositing, immersive sticky fullscreen & cutout support
           java_candidates = list(Path("android/app/src/main/java").rglob("MainActivity.java"))
           if java_candidates:
               ma_path = java_candidates[0]
@@ -279,11 +279,10 @@ jobs:
               ma_code = textwrap.dedent(f"""\
               package {pkg};
 
-              import android.content.Context;
               import android.graphics.Rect;
               import android.os.Build;
               import android.os.Bundle;
-              import android.os.PowerManager;
+              import android.view.Display;
               import android.view.View;
               import android.view.Window;
               import android.view.WindowInsets;
@@ -308,14 +307,34 @@ jobs:
                                   WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                           window.setAttributes(lp);
                       }}
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {{
-                          PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                          if (pm != null && pm.isSustainedPerformanceModeSupported()) {{
-                              window.setSustainedPerformanceMode(true);
-                          }}
-                      }}
+                      enableHighRefreshRate(getWindow());
                       applyImmersiveMode();
                       configureGameWebView();
+                  }}
+
+                  private void enableHighRefreshRate(Window window) {{
+                      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || window == null) return;
+                      try {{
+                          Display display = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                                  ? getDisplay()
+                                  : window.getWindowManager().getDefaultDisplay();
+                          if (display == null) return;
+                          Display.Mode current = display.getMode();
+                          Display.Mode best = current;
+                          for (Display.Mode m : display.getSupportedModes()) {{
+                              if (m.getPhysicalWidth() == current.getPhysicalWidth()
+                                      && m.getPhysicalHeight() == current.getPhysicalHeight()
+                                      && m.getRefreshRate() > best.getRefreshRate()) {{
+                                  best = m;
+                              }}
+                          }}
+                          WindowManager.LayoutParams lp = window.getAttributes();
+                          lp.preferredDisplayModeId = best.getModeId();
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {{
+                              lp.preferredRefreshRate = best.getRefreshRate();
+                          }}
+                          window.setAttributes(lp);
+                      }} catch (Throwable ignored) {{}}
                   }}
 
                   private void configureGameWebView() {{
@@ -323,7 +342,6 @@ jobs:
                       if (capBridge == null) return;
                       WebView webView = capBridge.getWebView();
                       if (webView == null) return;
-                      webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                       webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
                           webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
@@ -371,6 +389,7 @@ jobs:
                   @Override
                   public void onResume() {{
                       super.onResume();
+                      enableHighRefreshRate(getWindow());
                       applyImmersiveMode();
                       configureGameWebView();
                       Bridge capBridge = getBridge();

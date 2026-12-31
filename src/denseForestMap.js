@@ -54,6 +54,7 @@ import {
 } from './levelCourse.js';
 import { buildObstacleGrid, WHEEL_OFFSETS } from './vehiclePhysics.js';
 import { createStaticEnvProps } from './staticEnvProps.js';
+import { createChunkedTerrain, bakeTreeShadowAOIntoGrid } from './terrainChunks.js';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
 
 const FOREST_WATER = -1.25;
@@ -426,9 +427,9 @@ export function createDenseForestMap(scene, opts) {
     envMapIntensity: 0.06,
   });
   applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.06, snowHeight: 25.0, snowBand: 4.5, compactNoise: isMobile || isLowEnd });
-  const land = new THREE.Mesh(tg, landMat);
-  land.receiveShadow = true;
-  group.add(land);
+  const forestTerrain = createChunkedTerrain(group, tg, landMat, {
+    N, S, tiles: 6, receiveShadow: true, maxDist: isLowEnd ? 310 : (isMobile ? 360 : 480),
+  });
 
   // ── 3. Photorealistic flowing jungle river & rapids water ──
   const forestFlowAt = (x, z) => {
@@ -452,8 +453,9 @@ export function createDenseForestMap(scene, opts) {
     fogDensity: FOREST_FOG_DENSITY,
     reflWidth: 192,
     reflHeight: 108,
-    segments: isLowEnd ? 52 : (isMobile ? 64 : 104),
+    segments: isLowEnd ? 32 : (isMobile ? 40 : 104),
     depthRes: isLowEnd ? 128 : 256,
+    mobileFast: isMobile || isLowEnd,
   });
 
   // ── 4. Standing glossy brown mud bog puddle planes inside every mud pit (flush on unified terrain) ──
@@ -778,32 +780,43 @@ export function createDenseForestMap(scene, opts) {
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
     skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 11.5 || Math.hypot(px + 10, pz + 42) < 14.5,
     densityScale: qScale,
-    pineStep: 5.1,
-    fernSmallStep: 1.75,
-    fernTallStep: 3.7,
+    pineStep: isLowEnd ? 6.2 : (isMobile ? 5.6 : 5.1),
+    fernSmallStep: isLowEnd ? 2.8 : (isMobile ? 2.4 : 1.75),
+    fernTallStep: isLowEnd ? 4.8 : (isMobile ? 4.3 : 3.7),
     rockStep: 11.5,
     logStep: 17.5,
-    maxPines: 5400,
-    maxFernsSmall: 20500,
-    maxFernsTall: 5200,
-    maxGrassTufts: isLowEnd ? 4000 : (isMobile ? 6600 : 10800),
-    maxRocks: 500,
-    maxLogs: 220,
+    maxPines: isLowEnd ? 2600 : (isMobile ? 3400 : 5400),
+    maxFernsSmall: isLowEnd ? 4600 : (isMobile ? 7200 : 20500),
+    maxFernsTall: isLowEnd ? 1700 : (isMobile ? 2500 : 5200),
+    maxGrassTufts: isLowEnd ? 2200 : (isMobile ? 3000 : 10800),
+    maxRocks: isLowEnd ? 340 : (isMobile ? 420 : 500),
+    maxLogs: isLowEnd ? 150 : (isMobile ? 190 : 220),
     roadsideDensity: 0.92,
     seed: 7801,
   });
+  // Bake directional canopy shadows + contact AO into terrain vertex colors (0 ms runtime GPU cost!)
+  bakeTreeShadowAOIntoGrid(col, {
+    N, S,
+    trees: [...forestDenseSpec.pines, ...solid.filter((o) => o.type === 'pine' || o.type === 'broadleaf')],
+    sunDir,
+    baseShadowRadius: 3.9,
+    shadowStrength: 0.34,
+    contactRadius: 1.8,
+    contactStrength: 0.26,
+  });
+  forestTerrain.applyBakedColors(col);
   const forestDenseField = mountDenseForestChunkedWorld(group, {
     denseAssets,
     spec: forestDenseSpec,
     hAt,
     solid,
     chunkSize: 72,
-    pineLodDist: isLowEnd ? 135 : (isMobile ? 168 : 185),
-    pineDist: isLowEnd ? 290 : (isMobile ? 350 : 385),
-    fernSmallDist: isLowEnd ? 92 : (isMobile ? 116 : 138),
-    fernTallDist: isLowEnd ? 130 : (isMobile ? 160 : 188),
-    grassDist: isLowEnd ? 68 : (isMobile ? 88 : 108),
-    propDist: isLowEnd ? 140 : (isMobile ? 170 : 195),
+    pineLodDist: isLowEnd ? 54 : (isMobile ? 72 : 185),
+    pineDist: isLowEnd ? 200 : (isMobile ? 245 : 385),
+    fernSmallDist: isLowEnd ? 44 : (isMobile ? 56 : 138),
+    fernTallDist: isLowEnd ? 62 : (isMobile ? 78 : 188),
+    grassDist: isLowEnd ? 36 : (isMobile ? 48 : 108),
+    propDist: isLowEnd ? 92 : (isMobile ? 115 : 195),
     registerSolidLogs: true,
     stoneModels,
     castSh: !isMobile && !isLowRam,
@@ -1141,6 +1154,7 @@ export function createDenseForestMap(scene, opts) {
     stoneModels,
     woodTex: { map: redwoodBarkTex, normalMap: null },
     isLowEnd,
+    isMobile,
     seed: 9419,
   });
 
@@ -1209,8 +1223,8 @@ export function createDenseForestMap(scene, opts) {
         cx: ch.cx, cz: ch.cz,
         camX: cam.position.x, camZ: cam.position.z,
         focusX: cam.position.x, focusZ: cam.position.z,
-        nearDist: isLowEnd ? 48 : (isMobile ? 62 : 76),
-        midDist: isLowEnd ? 280 : (isMobile ? 330 : 380),
+        nearDist: isLowEnd ? 36 : (isMobile ? 46 : 76),
+        midDist: isLowEnd ? 190 : (isMobile ? 225 : 380),
         prevLod: ch.lod, hysteresis: 20,
         distScale: curVegDistScale, inFrustum: inF,
       });
@@ -1231,6 +1245,7 @@ export function createDenseForestMap(scene, opts) {
       }
       ch.midMesh.visible = showMid;
     }
+    forestTerrain.update(cam, _frust, (isLowEnd ? 300 : (isMobile ? 345 : 480)) * Math.max(0.85, curVegDistScale));
     if (forestRiverStones && forestRiverStones.update) {
       forestRiverStones.update(cam, _frust, 220 * curVegDistScale);
     }

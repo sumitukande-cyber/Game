@@ -145,3 +145,12 @@ test('resetGpuScaler clears stale EMA and skip option ignores paused/lobby frame
   assert.equal(s.emaMs, 16.67);
   assert.equal(s.cooldownSec, 2.0);
 });
+
+
+test('resolveTargetFrameMs supports 60/90/120 FPS gameplay caps and falls back safely to 60', () => {
+  assert.ok(Math.abs(resolveTargetFrameMs({ maxFps: 60 }) - 1000 / 60) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ maxFps: 90 }) - 1000 / 90) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ maxFps: 120 }) - 1000 / 120) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ maxFps: 999 }) - 1000 / 60) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ inLobby: true, maxFps: 120 }) - 1000 / 30) < 0.01);
+});

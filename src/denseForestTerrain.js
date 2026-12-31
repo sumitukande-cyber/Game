@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
-import { applyFoliageTranslucencyShader, applyStableFoliageShader } from './envShaders.js';
+import { applyFoliageTranslucencyShader, applyStableFoliageShader, applyStableLambertFoliageShader } from './envShaders.js';
 
 // Warm natural forest color grade (~10% desaturated browns, neutral-cool shadows, slightly warmed highlights)
 export const FOREST_GRADE = {
@@ -139,6 +139,164 @@ export function buildDensePineGeometries() {
  * Lightweight 4-tier far-LOD pine crown (9 planes / 18 tris vs 54 planes / 108 tris)
  * keeping the tall layered silhouette intact at 120+ meters for 60-120 fps.
  */
+/**
+ * Mobile-optimized 5-tier dense pine crown (16 planes / 32 tris vs 38 planes / 76 tris).
+ * Cuts alphaTest overdraw & vertex throughput by ~58% on Adreno/Mali GPUs while
+ * keeping the lush layered Himalayan pine silhouette intact up close.
+ */
+export function buildDensePineMobileCrownGeometry() {
+  const parts = [];
+  const tiers = 5;
+  for (let k = 0; k < tiers; k++) {
+    const t = k / (tiers - 1);
+    const y = 7.6 + t * 15.6;
+    const len = 5.1 * (1 - t * 0.65);
+    for (let b = 0; b < 3; b++) {
+      const q = new THREE.PlaneGeometry(len * 1.12, len * 1.08);
+      q.translate(0, -len * 0.42, 0);
+      q.rotateX(-1.10);
+      q.rotateY(b * 2.0944 + k * 0.68);
+      q.translate(0, y, 0);
+      parts.push(forceUpNormals(q));
+    }
+  }
+  const apex = new THREE.PlaneGeometry(2.6, 4.8);
+  apex.translate(0, 24.6, 0);
+  parts.push(forceUpNormals(apex));
+  const geo = mergeTexturedGeos(parts);
+  parts.forEach((g) => g.dispose());
+  return geo;
+}
+
+/**
+ * BGMI / Free Fire-style OPAQUE low-poly far pine crown (3 stacked 7-sided cones = 21 tris).
+ * Uses ZERO alphaTest / discard / DoubleSide so Adreno & Mali tile-based GPUs keep 100%
+ * hardware Early-Z / Hidden Surface Removal active across the entire distant forest.
+ * Vertex colors bake rich deep-pine skirt shadows transitioning to sunlit alpine tips.
+ */
+export function buildOpaquePineFarLodGeometry() {
+  const tiers = [
+    { r: 4.55, h: 10.2, y: 11.4, baseCol: [0.24, 0.39, 0.20], tipCol: [0.44, 0.64, 0.32] },
+    { r: 3.45, h: 8.8,  y: 16.8, baseCol: [0.27, 0.44, 0.22], tipCol: [0.48, 0.68, 0.34] },
+    { r: 2.15, h: 8.0,  y: 22.0, baseCol: [0.30, 0.48, 0.24], tipCol: [0.54, 0.74, 0.37] },
+  ];
+  const segs = 7;
+  const totalVerts = tiers.length * segs * 3; // 3 * 7 * 3 = 63 verts (21 non-degenerate opaque tris)
+  const posArr = new Float32Array(totalVerts * 3);
+  const nrmArr = new Float32Array(totalVerts * 3);
+  const colArr = new Float32Array(totalVerts * 3);
+  let vi = 0;
+
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const tr = tiers[ti];
+    const baseY = tr.y - tr.h * 0.5;
+    const tipY = tr.y + tr.h * 0.5;
+    const yawOff = ti * 0.45;
+    for (let k = 0; k < segs; k++) {
+      const a0 = yawOff + (k / segs) * Math.PI * 2;
+      const a1 = yawOff + ((k + 1) / segs) * Math.PI * 2;
+      const x0 = Math.cos(a0) * tr.r;
+      const z0 = Math.sin(a0) * tr.r;
+      const x1 = Math.cos(a1) * tr.r;
+      const z1 = Math.sin(a1) * tr.r;
+      // Outward CCW winding when viewed from outside: (p0, tip, p1)
+      const ux = 0 - x0, uy = tipY - baseY, uz = 0 - z0;
+      const vx = x1 - x0, vy = 0, vz = z1 - z0;
+      // cross(u, v) points outward for CCW (x0, baseY, z0) -> (0, tipY, 0) -> (x1, baseY, z1)
+      let nx = vy * uz - vz * uy;
+      let ny = vz * ux - vx * uz;
+      let nz = vx * uy - vy * ux;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+
+      const midX = (x0 + x1) * 0.5;
+      const sunBoost = clamp(0.92 + (midX < 0 ? 0.12 : -0.06), 0.84, 1.08);
+      const bR = tr.baseCol[0] * sunBoost, bG = tr.baseCol[1] * sunBoost, bB = tr.baseCol[2] * sunBoost;
+      const tR = tr.tipCol[0] * sunBoost,  tG = tr.tipCol[1] * sunBoost,  tB = tr.tipCol[2] * sunBoost;
+
+      const o = vi * 3;
+      // Vertex 0: rim p0
+      posArr[o] = x0; posArr[o + 1] = baseY; posArr[o + 2] = z0;
+      nrmArr[o] = nx; nrmArr[o + 1] = ny;    nrmArr[o + 2] = nz;
+      colArr[o] = bR; colArr[o + 1] = bG;    colArr[o + 2] = bB;
+      // Vertex 1: apex tip
+      posArr[o + 3] = 0;  posArr[o + 4] = tipY; posArr[o + 5] = 0;
+      nrmArr[o + 3] = nx; nrmArr[o + 4] = ny;   nrmArr[o + 5] = nz;
+      colArr[o + 3] = tR; colArr[o + 4] = tG;   colArr[o + 5] = tB;
+      // Vertex 2: rim p1
+      posArr[o + 6] = x1; posArr[o + 7] = baseY; posArr[o + 8] = z1;
+      nrmArr[o + 6] = nx; nrmArr[o + 7] = ny;    nrmArr[o + 8] = nz;
+      colArr[o + 6] = bR; colArr[o + 7] = bG;    colArr[o + 8] = bB;
+      vi += 3;
+    }
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Remap a BufferGeometry's UVs (and optional UV2) into a sub-rectangle of a packed texture atlas.
+ */
+export function remapGeoUVsToAtlasRegion(geo, uMin, uMax, vMin, vMax) {
+  const remap = (attr) => {
+    if (!attr) return;
+    const uSpan = uMax - uMin;
+    const vSpan = vMax - vMin;
+    for (let i = 0; i < attr.count; i++) {
+      const u = clamp(attr.getX(i), 0, 1);
+      const v = clamp(attr.getY(i), 0, 1);
+      attr.setXY(i, uMin + u * uSpan, vMin + v * vSpan);
+    }
+    attr.needsUpdate = true;
+  };
+  remap(geo.attributes.uv);
+  remap(geo.attributes.uv2);
+  return geo;
+}
+
+/**
+ * Pack pine canopy + fern frond textures side-by-side into ONE shared GPU texture atlas
+ * with 4px bleed gutters so pine crowns, small ferns, and tall ferns share a single
+ * texture binding (zero rebind overhead per chunk on mobile GPUs).
+ */
+export function buildMobileFoliageAtlas(canopyTex, fernTex) {
+  if (typeof document === 'undefined' || !canopyTex?.image || !fernTex?.image) return null;
+  const tile = 256;
+  const pad = 4;
+  const inner = tile - pad * 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = tile * 2;
+  canvas.height = tile;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Left tile: pine canopy spray; Right tile: fern frond spray
+  ctx.drawImage(canopyTex.image, pad, pad, inner, inner);
+  ctx.drawImage(fernTex.image, tile + pad, pad, inner, inner);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.encoding = THREE.sRGBEncoding;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(2, Math.max(canopyTex.anisotropy || 1, fernTex.anisotropy || 1));
+  tex.needsUpdate = true;
+
+  const uPad = pad / (tile * 2);
+  const vPad = pad / tile;
+  return {
+    texture: tex,
+    canopyRegion: [uPad, 0.5 - uPad, vPad, 1 - vPad],
+    fernRegion: [0.5 + uPad, 1.0 - uPad, vPad, 1 - vPad],
+  };
+}
+
 export function buildDensePineLodCrownGeometry() {
   const parts = [];
   for (let k = 0; k < 4; k++) {
@@ -899,9 +1057,20 @@ export function mountDenseForestChunkedWorld(
     isMobile = false,
   }
 ) {
-  const { trunkGeo, crownGeo } = buildDensePineGeometries();
-  const crownLodGeo = buildDensePineLodCrownGeometry();
+  const { trunkGeo, crownGeo: desktopCrownGeo } = buildDensePineGeometries();
+  const crownGeo = isMobile ? buildDensePineMobileCrownGeometry() : desktopCrownGeo;
+  if (isMobile) desktopCrownGeo.dispose();
+  // Mobile uses opaque Early-Z conifer cones (zero alphaTest discard) for far pines!
+  const crownLodGeo = isMobile ? buildOpaquePineFarLodGeometry() : buildDensePineLodCrownGeometry();
   const fernGeo = buildCrossedFernGeometry();
+  // Pack canopy + fern textures into ONE shared atlas texture on mobile to minimize texture binds
+  const mobileAtlas = isMobile ? buildMobileFoliageAtlas(denseAssets.canopyTex, denseAssets.fernTex) : null;
+  if (mobileAtlas) {
+    remapGeoUVsToAtlasRegion(crownGeo, ...mobileAtlas.canopyRegion);
+    remapGeoUVsToAtlasRegion(fernGeo, ...mobileAtlas.fernRegion);
+  }
+  const canopyTexUse = mobileAtlas ? mobileAtlas.texture : denseAssets.canopyTex;
+  const fernTexUse = mobileAtlas ? mobileAtlas.texture : denseAssets.fernTex;
   const grassGeo = buildGrassTuftGeometry();
   const logGeo = buildFallenLogGeometry();
 
@@ -917,68 +1086,122 @@ export function mountDenseForestChunkedWorld(
   logBarkTex.repeat.set(2, 2);
   logBarkTex.needsUpdate = true;
 
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0xe8dcc8,
-    map: barkTex,
-    roughness: 0.96,
-    metalness: 0.0,
-    envMapIntensity: 0.06,
-  });
-  const crownMat = new THREE.MeshStandardMaterial({
-    map: denseAssets.canopyTex,
-    color: isMobile ? 0x7c9e62 : 0x82a666,
-    alphaTest: 0.40,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.0,
-    side: THREE.DoubleSide,
-  });
-  if (isMobile) applyStableFoliageShader(crownMat, { backDiffuse: 0.68, backIndirect: 0.78 });
-  else applyFoliageTranslucencyShader(crownMat, { wrap: 0.36, translucency: 0.20, underFill: 0.20 });
-  const fernSmallMat = new THREE.MeshStandardMaterial({
-    map: denseAssets.fernTex,
-    color: isMobile ? 0x7ba359 : 0x82ab5e,
-    alphaTest: 0.40,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.0,
-    side: THREE.DoubleSide,
-  });
-  if (isMobile) applyStableFoliageShader(fernSmallMat, { backDiffuse: 0.68, backIndirect: 0.78 });
-  else applyFoliageTranslucencyShader(fernSmallMat, { wrap: 0.38, translucency: 0.22, underFill: 0.20 });
-  const fernTallMat = new THREE.MeshStandardMaterial({
-    map: denseAssets.fernTex,
-    color: isMobile ? 0x678c47 : 0x6f964e,
-    alphaTest: 0.40,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.0,
-    side: THREE.DoubleSide,
-  });
-  if (isMobile) applyStableFoliageShader(fernTallMat, { backDiffuse: 0.66, backIndirect: 0.76 });
-  else applyFoliageTranslucencyShader(fernTallMat, { wrap: 0.36, translucency: 0.20, underFill: 0.18 });
-  const grassTuftMat = new THREE.MeshStandardMaterial({
-    color: isMobile ? 0xaab89b : 0xcbd6be,
-    vertexColors: true,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.0,
-    side: THREE.DoubleSide,
-  });
-  if (isMobile) applyStableFoliageShader(grassTuftMat, { backDiffuse: 0.70, backIndirect: 0.80 });
-  else applyFoliageTranslucencyShader(grassTuftMat, { wrap: 0.38, translucency: 0.20, underFill: 0.20 });
+  const trunkMat = isMobile
+    ? new THREE.MeshLambertMaterial({ color: 0xe8dcc8, map: barkTex })
+    : new THREE.MeshStandardMaterial({
+        color: 0xe8dcc8,
+        map: barkTex,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.06,
+      });
+  const crownLodMat = isMobile
+    ? new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        color: 0xffffff,
+        side: THREE.FrontSide, // opaque Early-Z friendly!
+      })
+    : null;
+  const crownMat = isMobile
+    ? applyStableLambertFoliageShader(
+        new THREE.MeshLambertMaterial({
+          map: canopyTexUse,
+          color: 0x82a468,
+          alphaTest: 0.40,
+          side: THREE.DoubleSide,
+        }),
+        { backDiffuse: 0.74, backIndirect: 0.84 }
+      )
+    : applyFoliageTranslucencyShader(
+        new THREE.MeshStandardMaterial({
+          map: denseAssets.canopyTex,
+          color: 0x82a666,
+          alphaTest: 0.40,
+          roughness: 1.0,
+          metalness: 0.0,
+          envMapIntensity: 0.0,
+          side: THREE.DoubleSide,
+        }),
+        { wrap: 0.36, translucency: 0.20, underFill: 0.20 }
+      );
+  const fernSmallMat = isMobile
+    ? applyStableLambertFoliageShader(
+        new THREE.MeshLambertMaterial({
+          map: fernTexUse,
+          color: 0x82aa5e,
+          alphaTest: 0.40,
+          side: THREE.DoubleSide,
+        }),
+        { backDiffuse: 0.74, backIndirect: 0.84 }
+      )
+    : applyFoliageTranslucencyShader(
+        new THREE.MeshStandardMaterial({
+          map: denseAssets.fernTex,
+          color: 0x82ab5e,
+          alphaTest: 0.40,
+          roughness: 1.0,
+          metalness: 0.0,
+          envMapIntensity: 0.0,
+          side: THREE.DoubleSide,
+        }),
+        { wrap: 0.38, translucency: 0.22, underFill: 0.20 }
+      );
+  const fernTallMat = isMobile
+    ? applyStableLambertFoliageShader(
+        new THREE.MeshLambertMaterial({
+          map: fernTexUse,
+          color: 0x6e944c,
+          alphaTest: 0.40,
+          side: THREE.DoubleSide,
+        }),
+        { backDiffuse: 0.72, backIndirect: 0.82 }
+      )
+    : applyFoliageTranslucencyShader(
+        new THREE.MeshStandardMaterial({
+          map: denseAssets.fernTex,
+          color: 0x6f964e,
+          alphaTest: 0.40,
+          roughness: 1.0,
+          metalness: 0.0,
+          envMapIntensity: 0.0,
+          side: THREE.DoubleSide,
+        }),
+        { wrap: 0.36, translucency: 0.20, underFill: 0.18 }
+      );
+  const grassTuftMat = isMobile
+    ? applyStableLambertFoliageShader(
+        new THREE.MeshLambertMaterial({
+          color: 0xb6c4a6,
+          vertexColors: true,
+          side: THREE.DoubleSide,
+        }),
+        { backDiffuse: 0.76, backIndirect: 0.86 }
+      )
+    : applyFoliageTranslucencyShader(
+        new THREE.MeshStandardMaterial({
+          color: 0xcbd6be,
+          vertexColors: true,
+          roughness: 1.0,
+          metalness: 0.0,
+          envMapIntensity: 0.0,
+          side: THREE.DoubleSide,
+        }),
+        { wrap: 0.38, translucency: 0.20, underFill: 0.20 }
+      );
   const crownDepthMat = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: denseAssets.canopyTex,
     alphaTest: 0.40,
   });
-  const logMat = new THREE.MeshStandardMaterial({
-    color: 0xe8dcc8,
-    map: logBarkTex,
-    roughness: 0.96,
-    metalness: 0.0,
-    envMapIntensity: 0.06,
-  });
+  const logMat = isMobile
+    ? new THREE.MeshLambertMaterial({ color: 0xe8dcc8, map: logBarkTex })
+    : new THREE.MeshStandardMaterial({
+        color: 0xe8dcc8,
+        map: logBarkTex,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.06,
+      });
 
   const chunkMap = new Map();
   const getBucket = (x, z) => {
@@ -1103,7 +1326,7 @@ export function mountDenseForestChunkedWorld(
       [
         [trunkGeo, trunkMat, 0, pineDist, true, null, true],
         [crownGeo, crownMat, 0, pineLodDist, true, crownDepthMat, false],
-        [crownLodGeo, crownMat, pineLodDist, pineDist, false, null, false],
+        [crownLodGeo, crownLodMat || crownMat, pineLodDist, pineDist, false, null, false],
       ],
       0.34,
       pineDist,
@@ -1185,7 +1408,9 @@ export function mountDenseForestChunkedWorld(
     const shX = shadowPos ? shadowPos.x : camX;
     const shZ = shadowPos ? shadowPos.z : camZ;
     const shLimit = shadowRange + chunkSize * 0.72;
-    const scale = Math.max(0.8, distScale);
+    const scale = Math.max(0.55, distScale);
+    const hystBase = isMobile ? 10 : 18;
+    const minHystBase = isMobile ? 8 : 14;
 
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
@@ -1201,8 +1426,8 @@ export function mountDenseForestChunkedWorld(
       for (let l = 0; l < ch.layers.length; l++) {
         const layer = ch.layers[l];
         const prevVis = layer._vis === true;
-        const hyst = prevVis ? 18 : 0;
-        const minD = layer.minDist > 0 ? Math.max(0, layer.minDist * scale - (prevVis ? 14 : 0)) : -1;
+        const hyst = prevVis ? hystBase : 0;
+        const minD = layer.minDist > 0 ? Math.max(0, layer.minDist * scale - (prevVis ? minHystBase : 0)) : -1;
         const maxD = layer.maxDist * scale + hyst;
         const vis = d > minD && d <= maxD;
         layer._vis = vis;

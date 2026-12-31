@@ -94,6 +94,7 @@ export function createReactiveWater(
     fogDensity = 0.0076,
     segments = 120,
     depthRes = 256,
+    mobileFast = false,
   }
 ) {
   const dSize = depthRes;
@@ -222,6 +223,86 @@ export function createReactiveWater(
       vec4 mvPosition = viewMatrix * wp;
       vFogDepth = -mvPosition.z;
       gl_Position = projectionMatrix * mvPosition;
+    }
+  `;
+
+  const mobileFragmentShader = /* glsl */ `
+    uniform float uTime;
+    uniform sampler2D uNoiseMap;
+    uniform vec3 uSunDir;
+    uniform vec3 uFogColor;
+    uniform float uFogNear;
+    uniform float uFogFar;
+    uniform float uFogDensity;
+    uniform vec2 uCarPos;
+    uniform vec2 uCarDir;
+    uniform float uCarSpeed;
+    uniform float uCarInWater;
+    varying vec3 vWorldPos;
+    varying float vDepth;
+    varying float vSlope;
+    varying vec2 vFlow;
+    varying float vWaveFoam;
+    varying float vFogDepth;
+
+    float vnoise(vec2 p) { return texture2D(uNoiseMap, p * 0.0625).r; }
+    float fbm2(vec2 p) { return texture2D(uNoiseMap, p * 0.0625).a; }
+
+    void main() {
+      vec2 p = vWorldPos.xz;
+      float t = uTime;
+      vec2 adv = p - vFlow * (t * 0.72);
+      float nA = vnoise(adv * 1.35 + vec2(t * 0.28, -t * 0.21));
+      float nB = vnoise(adv * 2.45 + vec2(-t * 0.34, t * 0.29));
+      vec2 grad = vec2((nA - 0.5) * 0.34 + cos(p.x * 0.28 + t * 1.55) * 0.08, (nB - 0.5) * 0.34 + cos(p.y * 0.34 - t * 1.38) * 0.08);
+      vec3 N = normalize(vec3(grad.x, 1.0, grad.y));
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      float NdotV = clamp(dot(N, V), 0.0, 1.0);
+      float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
+      float fresnelVis = clamp(fresnel * 1.02 + 0.08, 0.08, 0.92);
+
+      float depthT = clamp(vDepth / 2.4, 0.0, 1.0);
+      vec3 bedCol = mix(vec3(0.24, 0.23, 0.19), vec3(0.45, 0.43, 0.36), nA);
+      float cMask = fbm2(adv * 1.1 + vec2(0.0, t * 0.36));
+      bedCol += vec3(0.14, 0.18, 0.20) * cMask * (1.0 - depthT) * smoothstep(0.02, 0.22, vDepth);
+      vec3 deepScatter = mix(vec3(0.04, 0.27, 0.35), vec3(0.015, 0.12, 0.22), depthT);
+      vec3 waterCol = mix(deepScatter, bedCol, (1.0 - depthT * 0.85) * 0.70);
+
+      vec3 R = reflect(-V, N);
+      float elev = clamp(R.y, 0.0, 1.0);
+      vec3 sky = mix(uFogColor, vec3(0.16, 0.50, 0.82), smoothstep(0.0, 0.52, elev));
+      float cloudB = fbm2((R.xz / max(elev + 0.24, 0.24)) * 1.05);
+      sky = mix(sky, vec3(0.95, 0.97, 1.00), smoothstep(0.42, 0.78, cloudB) * smoothstep(0.02, 0.26, elev) * 0.54);
+      float sDot = max(dot(R, uSunDir), 0.0);
+      sky += vec3(1.00, 0.94, 0.80) * pow(sDot, 16.0) * 0.32;
+
+      if (uCarInWater > 0.01) {
+        vec2 rel = p - uCarPos;
+        float along = dot(rel, uCarDir);
+        float across = dot(rel, vec2(-uCarDir.y, uCarDir.x));
+        float hullAO = exp(-(along * along) * 0.19 - (across * across) * 0.72);
+        waterCol *= (1.0 - hullAO * 0.42 * uCarInWater);
+        sky = mix(sky, vec3(0.06, 0.09, 0.11), hullAO * 0.40 * uCarInWater);
+      }
+
+      vec3 H = normalize(uSunDir + V);
+      float spec = pow(max(dot(N, H), 0.0), 96.0) * 1.8;
+      vec3 col = mix(waterCol, sky, fresnelVis) + vec3(0.97, 0.99, 1.00) * spec;
+
+      float foamN = fbm2(p * 1.8 - vFlow * (t * 0.55));
+      float shoreBand = 1.0 - smoothstep(0.02, 0.52 + vSlope * 0.62, vDepth);
+      float shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamN + vSlope * 0.25 + sin(vDepth * 14.0 - t * 3.0) * 0.22) * 0.92;
+      float carFoam = clamp(vWaveFoam * (0.45 + foamN * 0.65), 0.0, 1.0);
+      float totalFoam = clamp(max(shoreFoam, carFoam), 0.0, 1.0);
+      col = mix(col, vec3(0.94, 0.97, 1.00), totalFoam * 0.90);
+
+      float edgeAlpha = smoothstep(0.0, 0.22, vDepth);
+      float alpha = clamp(mix(0.36, 0.90, depthT * 0.65 + fresnelVis * 0.35) + totalFoam * 0.34, 0.0, 0.98) * edgeAlpha;
+      float fogFactor = uFogDensity > 0.0
+        ? clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0)
+        : smoothstep(uFogNear, uFogFar, vFogDepth);
+      col = mix(col, uFogColor, fogFactor);
+      gl_FragColor = vec4(col, alpha);
     }
   `;
 
@@ -426,7 +507,7 @@ export function createReactiveWater(
   const mat = new THREE.ShaderMaterial({
     uniforms,
     vertexShader,
-    fragmentShader,
+    fragmentShader: mobileFast ? mobileFragmentShader : fragmentShader,
     transparent: true,
     depthWrite: false,
   });

@@ -241,7 +241,7 @@ body[data-state="loading"] #stage{
   white-space:nowrap;
   text-overflow:ellipsis;
 }
-#qualityBtn{
+#qualityBtn,#fpsBtn{
   display:inline-flex;
   align-items:center;
   justify-content:center;
@@ -259,8 +259,8 @@ body[data-state="loading"] #stage{
   flex-shrink:0;
   transition:border-color .12s ease,background .12s ease,transform .1s ease;
 }
-#qualityBtn:hover{border-color:var(--gold);background:rgba(255,255,255,0.1)}
-#qualityBtn:active{transform:scale(.95)}
+#qualityBtn:hover,#fpsBtn:hover{border-color:var(--gold);background:rgba(255,255,255,0.1)}
+#qualityBtn:active,#fpsBtn:active{transform:scale(.95)}
 #lobbyTierTag{
   padding:2px 6px;
   border-radius:6px;
@@ -1114,4 +1114,29 @@ body.cockpit-view #spd,body.cockpit-view #gear{opacity:.25}
   #dashGearVal{font-size:16px}
   .odoRow{font-size:9.5px}
   .dashLamp{font-size:8px;padding:1px 4px}
+}
+
+
+/* ── Android WebView Compositor Fast Path ── */
+/* Avoids per-frame WebGL readback blurs (backdrop-filter) & live SVG drop-shadow repaints */
+body.is-android #hudL,
+body.is-android #hudC,
+body.is-android #hudR,
+body.is-android #navCompass,
+body.is-android #missionHud,
+body.is-android .p,
+body.is-android #over,
+body.is-android #selfRightBar{
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+body.is-android #hudL,
+body.is-android #hudC,
+body.is-android #hudR,
+body.is-android #navCompass,
+body.is-android #missionHud{
+  background:rgba(13,16,23,0.88);
+}
+body.is-android #wheel{
+  filter:none;
 }

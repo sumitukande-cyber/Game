@@ -14,7 +14,7 @@ const GPU_TIERS = [
     bloomEnabled: false,
     postBypass: true,  // direct-to-screen render (skips heavy offscreen RT copy)
     waterReflEvery: 0, // 0 = skip offscreen planar pass; Fresnel + evening sky dome shine
-    vegDistScale: 0.80,
+    vegDistScale: 0.62,
     shadowRange: 12,
     shadowStep: 1,     // keep shadow cadence steady every frame to avoid half-rate shadow judder
   },
@@ -26,7 +26,7 @@ const GPU_TIERS = [
     bloomEnabled: true,
     postBypass: true,  // fast single-pass direct rendering on mobile
     waterReflEvery: 3, // planar water reflection every 3rd frame when close to water
-    vegDistScale: 0.94,
+    vegDistScale: 0.82,
     shadowRange: 16,
     shadowStep: 1,
   },
@@ -97,15 +97,23 @@ export function createGpuScalerState({
  *   desktop burn and 90/120 Hz mobile heat while avoiding uneven 45 FPS caps that
  *   halve 60 Hz screens down to 30 FPS.
  */
+export const FPS_CAPS = [60, 90, 120];
+
+export function normalizeFpsCap(fps) {
+  const n = Number(fps);
+  return FPS_CAPS.includes(n) ? n : 60;
+}
+
 export function resolveTargetFrameMs({
   isSoftwareGl = false,
   isMobile = false,
   inLobby = false,
+  maxFps = 60,
 } = {}) {
   void isMobile;
   if (isSoftwareGl) return 0;
   if (inLobby) return 1000 / 30;
-  return 1000 / 60;
+  return 1000 / normalizeFpsCap(maxFps);
 }
 
 /**

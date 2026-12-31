@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildMotoTreeGeometries } from './motoVegBuilder.js';
 import { buildDenseForestFallbackTextures } from './denseForestTerrain.js';
-import { applyFoliageTranslucencyShader } from './envShaders.js';
+import { applyFoliageTranslucencyShader, applyStableLambertFoliageShader } from './envShaders.js';
 
 const TREE_SPECS = [
   { id: 'pine', file: './models/tree_pine.glb', swayAmt: 0.42, speed: 1.05, heightBias: 0.35, flutter: 0.06, trunkR: 0.56, emb: 0x0f2013, embI: 0.14 },
@@ -398,31 +398,49 @@ export async function loadEnvironmentModels(renderer, { maxAniso = 2, isLowEnd =
       configureTex(srcBark.normalMap, maxAniso);
       configureTex(srcBark.roughnessMap, maxAniso);
       configureTex(srcBark.metalnessMap, maxAniso);
-      const barkMat = new THREE.MeshStandardMaterial({
-        color: (srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff)).multiplyScalar(0.80),
-        map: srcBark.map || null,
-        normalMap: srcBark.normalMap || null,
-        normalScale: new THREE.Vector2(1.0, 1.0),
-        roughness: 0.94,
-        metalness: 0.0,
-        envMapIntensity: 0.22,
-      });
+      const fastFol = isMobile || isLowEnd;
+      const barkMat = fastFol
+        ? new THREE.MeshLambertMaterial({
+            color: (srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff)).multiplyScalar(0.84),
+            map: srcBark.map || null,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: (srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff)).multiplyScalar(0.80),
+            map: srcBark.map || null,
+            normalMap: srcBark.normalMap || null,
+            normalScale: new THREE.Vector2(1.0, 1.0),
+            roughness: 0.94,
+            metalness: 0.0,
+            envMapIntensity: 0.22,
+          });
 
       let leafMat = null;
       let depthMat = null;
       if (leafMesh) {
         const srcLeaf = leafMesh.material;
         const cleanLeafMap = bleedTextureKeepFlip(srcLeaf.map, maxAniso);
-        leafMat = new THREE.MeshStandardMaterial({
-          color: 0xa4b894,
-          map: cleanLeafMap,
-          alphaTest: 0.32,
-          side: THREE.DoubleSide,
-          roughness: 0.64,
-          metalness: 0.0,
-          envMapIntensity: 0.56,
-        });
-        applyFoliageTranslucencyShader(leafMat, { wrap: 0.46, translucency: 0.34, underFill: 0.32 });
+        if (fastFol) {
+          leafMat = applyStableLambertFoliageShader(
+            new THREE.MeshLambertMaterial({
+              color: 0xb0c29f,
+              map: cleanLeafMap,
+              alphaTest: 0.32,
+              side: THREE.DoubleSide,
+            }),
+            { backDiffuse: 0.76, backIndirect: 0.86 }
+          );
+        } else {
+          leafMat = new THREE.MeshStandardMaterial({
+            color: 0xa4b894,
+            map: cleanLeafMap,
+            alphaTest: 0.32,
+            side: THREE.DoubleSide,
+            roughness: 0.64,
+            metalness: 0.0,
+            envMapIntensity: 0.56,
+          });
+          applyFoliageTranslucencyShader(leafMat, { wrap: 0.46, translucency: 0.34, underFill: 0.32 });
+        }
         depthMat = new THREE.MeshDepthMaterial({
           depthPacking: THREE.RGBADepthPacking,
           map: cleanLeafMap,
@@ -457,16 +475,28 @@ export async function loadEnvironmentModels(renderer, { maxAniso = 2, isLowEnd =
         maxAniso
       );
       const lodGeo = buildCrossedLodGeo(imp.width, imp.minY, imp.maxY, 2);
-      const lodMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: imp.tex,
-        alphaTest: 0.30,
-        side: THREE.DoubleSide,
-        roughness: 0.68,
-        metalness: 0.0,
-        envMapIntensity: 0.52,
-      });
-      applyFoliageTranslucencyShader(lodMat, { wrap: 0.42, translucency: 0.28, underFill: 0.28 });
+      const lodMat = fastFol
+        ? applyStableLambertFoliageShader(
+            new THREE.MeshLambertMaterial({
+              color: 0xffffff,
+              map: imp.tex,
+              alphaTest: 0.30,
+              side: THREE.DoubleSide,
+            }),
+            { backDiffuse: 0.78, backIndirect: 0.86 }
+          )
+        : applyFoliageTranslucencyShader(
+            new THREE.MeshStandardMaterial({
+              color: 0xffffff,
+              map: imp.tex,
+              alphaTest: 0.30,
+              side: THREE.DoubleSide,
+              roughness: 0.68,
+              metalness: 0.0,
+              envMapIntensity: 0.52,
+            }),
+            { wrap: 0.42, translucency: 0.28, underFill: 0.28 }
+          );
 
       trees[spec.id] = {
         id: spec.id,

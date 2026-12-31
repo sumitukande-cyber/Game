@@ -74,6 +74,7 @@ import {
   createWaterfallShaderMaterial,
 } from './envShaders.js';
 import { createStaticEnvProps } from './staticEnvProps.js';
+import { createChunkedTerrain, bakeTreeShadowAOIntoGrid } from './terrainChunks.js';
 import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
 import { createRoadParticleEmitterState, resetRoadParticleEmitterState, emitRoadParticles } from './roadParticles.js';
@@ -109,6 +110,8 @@ import {
   getGpuTierSettings,
   stepGpuScaler,
   resetGpuScaler,
+  FPS_CAPS,
+  normalizeFpsCap,
   resolveTargetFrameMs,
   checkFramePacing,
   computeRenderResolution,
@@ -208,7 +211,7 @@ const isSoftwareGl=(()=>{
   }catch(_){return false}
 })();
 
-const isAndroid=isAndroidRuntime();
+const isAndroid=isAndroidRuntime();if(isAndroid&&document.body)document.body.classList.add('is-android');
 const isMobile=isAndroid||/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'');
 const isLowRam=(typeof navigator!=='undefined'&&navigator.deviceMemory&&navigator.deviceMemory<=3);
 const isLowCpu=(typeof navigator!=='undefined'&&navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4);
@@ -220,7 +223,7 @@ const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new 
 const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?560:680);
 const ren=new T.WebGLRenderer({
   antialias:!isLowEnd&&!isMobile,
-  powerPreference:isMobile?'default':'high-performance',
+  powerPreference:'high-performance',
   preserveDrawingBuffer:false,
   stencil:false,
   depth:true,
@@ -317,7 +320,7 @@ const skyDomeMat=new T.MeshBasicMaterial({
   fog:false,
   depthWrite:false,
 });
-const skyDome=new T.Mesh(new T.SphereGeometry(430,32,20),skyDomeMat);
+const skyDome=new T.Mesh(new T.SphereGeometry(430,isMobile?24:32,isMobile?14:20),skyDomeMat);
 skyDome.renderOrder=-1;
 skyDome.frustumCulled=false;
 scene.add(skyDome);
@@ -394,6 +397,19 @@ sun.shadow.normalBias=0.055;
 sun.shadow.camera.updateProjectionMatrix();
 scene.add(sun);
 const qualityBtnEl=$('qualityBtn');
+const fpsBtnEl=$('fpsBtn');
+let fpsCap=60;
+try{
+  const savedFps=localStorage.getItem('kr_fps_cap');
+  if(savedFps)fpsCap=normalizeFpsCap(savedFps);
+}catch(_){}
+function applyFpsCap(nextFps,save=true){
+  fpsCap=normalizeFpsCap(nextFps);
+  nextFrameDueMs=0;
+  if(fpsBtnEl)fpsBtnEl.textContent=fpsCap+' FPS';
+  if(save){try{localStorage.setItem('kr_fps_cap',String(fpsCap))}catch(_){}}
+}
+applyFpsCap(fpsCap,false);
 const optVigEl=$('optVig');
 let _lastOptVig='';
 function applyQualityPreset(mode,save=true){
@@ -520,7 +536,7 @@ function H(x,z){const[rd,y]=near(x,z);let h=base(x,z);
  h=mix(h,-3.6,sm(1-Math.abs(z-riverZ(x))/18));h=mix(h,-3.2,sm(1-Math.abs(x-streamX(z))/14));
  for(const[a,b,r]of lakes)h=mix(h,-4,sm((r-Math.hypot(x-a,z-b))/14));
  return mix(h,y,sm((28-rd)/18))}
-const N=isLowEnd?148:228,S=840,G=[];for(let j=0;j<=N;j++)for(let i=0;i<=N;i++)G.push(H(i*S/N-S/2,j*S/N-S/2));
+const N=isLowEnd?144:(isMobile?168:228),S=840,G=[];for(let j=0;j<=N;j++)for(let i=0;i<=N;i++)G.push(H(i*S/N-S/2,j*S/N-S/2));
 // Exact Three.js PlaneGeometry triangle height interpolation (diagonal from (i,j+1) to (i+1,j))
 // Eliminates bilinear-vs-triangle mismatch across steep slopes and mountain ridges!
 function hAt(x,z){
@@ -556,7 +572,7 @@ for(let i=0;i<P.count;i++){
   const vr=mix(rGrass,0.89,snowVert),vg=mix(gGrass,0.92,snowVert),vb=mix(bGrass,0.96,snowVert);
   col.push(vr*shade,vg*shade,vb*shade);
 }
-tg.setAttribute('color',new T.Float32BufferAttribute(col,3));ensureUV2(tg);tg.computeVertexNormals();
+const valleyTerrainColArr=new Float32Array(col);tg.setAttribute('color',new T.BufferAttribute(valleyTerrainColArr,3));ensureUV2(tg);tg.computeVertexNormals();
 const valleySoilTex=(envModels.denseTerrain&&envModels.denseTerrain.soilTex)
   ?envModels.denseTerrain.soilTex.clone()
   :terrainTex.map;
@@ -578,8 +594,9 @@ const landMat=new T.MeshStandardMaterial({
   envMapIntensity:0.06,
 });
 applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.06,snowHeight:17.5,snowBand:5.0,compactNoise:isMobile||isLowEnd});
-const land=new T.Mesh(tg,landMat);
-land.receiveShadow=true;scene.add(land);
+const valleyTerrain=createChunkedTerrain(scene,tg,landMat,{
+  N,S,tiles:6,receiveShadow:true,maxDist:isLowEnd?330:(isMobile?380:520),
+});
 
 // Photorealistic real-time flowing GLSL water surface (river currents, lake swirls, shallow caustics, cloud reflections)
 const valleyFlowAt=(x,z)=>{
@@ -612,8 +629,9 @@ const reactiveWater=createReactiveWater(scene,{
   fogColor:FOG_COLOR,fogDensity:FOG_DENSITY,
   reflWidth:isLowEnd?128:192,
   reflHeight:isLowEnd?72:108,
-  segments:isLowEnd?52:(isMobile?64:96),
+  segments:isLowEnd?32:(isMobile?40:96),
   depthRes:isLowEnd?128:256,
+  mobileFast:isMobile||isLowEnd,
 });
 const waterFX=new WaterFX(scene,WATER);
 const _jeepVel=new T.Vector3();
@@ -1000,38 +1018,49 @@ const valleyDenseSpec=generateDenseForestScatterSpecs({
   roadDistAt:(x,z)=>near(x,z)[0],
   skipPoint:(x,z)=>Math.hypot(x,z-124)<11.5,
   densityScale:isLowEnd?0.72:(isMobile?0.88:1.0),
-  pineStep:5.2,
-  fernSmallStep:1.80,
-  fernTallStep:3.8,
+  pineStep:isLowEnd?6.2:(isMobile?5.7:5.2),
+  fernSmallStep:isLowEnd?2.8:(isMobile?2.4:1.80),
+  fernTallStep:isLowEnd?4.8:(isMobile?4.3:3.8),
   rockStep:12.0,
   logStep:18.0,
-  maxPines:6000,
-  maxFernsSmall:22000,
-  maxFernsTall:5600,
-  maxGrassTufts:isLowEnd?4200:(isMobile?6800:11500),
-  maxRocks:540,
-  maxLogs:240,
-  roadsideDensity:0.90,
+  maxPines:isLowEnd?2800:(isMobile?3600:6000),
+  maxFernsSmall:isLowEnd?4800:(isMobile?7500:22000),
+  maxFernsTall:isLowEnd?1800:(isMobile?2600:5600),
+  maxGrassTufts:isLowEnd?2200:(isMobile?3200:11500),
+  maxRocks:isLowEnd?360:(isMobile?440:540),
+  maxLogs:isLowEnd?160:(isMobile?200:240),
+  roadsideDensity:0.92,
   seed:7103,
 });
+// Bake directional tree canopy shadows + contact AO directly into terrain vertex colors (0 ms runtime GPU cost!)
+bakeTreeShadowAOIntoGrid(valleyTerrainColArr,{
+  N,S,
+  trees:[...valleyDenseSpec.pines,...solid.filter(o=>o.type==='pine'||o.type==='broadleaf')],
+  sunDir,
+  baseShadowRadius:3.8,
+  shadowStrength:0.32,
+  contactRadius:1.75,
+  contactStrength:0.24,
+});
+valleyTerrain.applyBakedColors(valleyTerrainColArr);
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   denseAssets:envModels.denseTerrain,
   spec:valleyDenseSpec,
   hAt,
   solid,
   chunkSize:72,
-  pineLodDist:isLowEnd?135:(isMobile?168:185),
-  pineDist:isLowEnd?290:(isMobile?350:385),
-  fernSmallDist:isLowEnd?92:(isMobile?116:138),
-  fernTallDist:isLowEnd?130:(isMobile?160:188),
-  grassDist:isLowEnd?68:(isMobile?88:108),
-  propDist:isLowEnd?140:(isMobile?170:195),
+  pineLodDist:isLowEnd?54:(isMobile?72:185),
+  pineDist:isLowEnd?200:(isMobile?245:385),
+  fernSmallDist:isLowEnd?44:(isMobile?56:138),
+  fernTallDist:isLowEnd?62:(isMobile?78:188),
+  grassDist:isLowEnd?36:(isMobile?48:108),
+  propDist:isLowEnd?92:(isMobile?115:195),
   registerSolidLogs:true,
   stoneModels,
   castSh:!isMobile&&!isLowEnd,
   isMobile:isMobile||isLowEnd,
 });
-scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?85:(isMobile?110:155),0.0,0.01,96,853);
+scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?58:(isMobile?72:155),0.0,0.01,96,853);
 // Ultra-lightweight static instanced PBR props (pebbles, boulders, bollards, logs, river/pond plants & wet rocks)
 const valleyProps=createStaticEnvProps(scene,{
   curves,
@@ -1048,6 +1077,7 @@ const valleyProps=createStaticEnvProps(scene,{
   solid,
   woodTex,
   isLowEnd,
+  isMobile,
   seed:9013,
 });
 const rockSlots=computeCuratedPlacements({
@@ -1486,6 +1516,15 @@ if(qualityBtnEl){
     const order=['low','medium','high'];
     const next=order[(order.indexOf(qualityPreset)+1)%order.length];
     applyQualityPreset(next,true);
+  };
+}
+if(fpsBtnEl){
+  fpsBtnEl.onclick=e=>{
+    e.stopPropagation();
+    audio.unlock();
+    audio.playSwitchClick();
+    const next=FPS_CAPS[(FPS_CAPS.indexOf(fpsCap)+1)%FPS_CAPS.length];
+    applyFpsCap(next,true);
   };
 }
 document.addEventListener('visibilitychange',()=>{
@@ -2756,7 +2795,7 @@ function afterDraw(cb){
 function loop(now=performance.now()){
  if(document.hidden){frameId=0;return}
  const rawMs=now-last;
- const targetFrameMs=resolveTargetFrameMs({isSoftwareGl,isMobile,inLobby});
+ const targetFrameMs=resolveTargetFrameMs({isSoftwareGl,isMobile,inLobby,maxFps:fpsCap});
  const pace=checkFramePacing(now,nextFrameDueMs,targetFrameMs,1.5);
  if(!pace.render){
    frameId=requestAnimationFrame(loop);
@@ -3481,8 +3520,8 @@ function loop(now=performance.now()){
      const lod=classifyChunkLod({
        cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
        focusX:cam.position.x,focusZ:cam.position.z,
-       nearDist:isLowEnd?48:(isMobile?62:76),
-       midDist:isLowEnd?290:(isMobile?340:395),
+       nearDist:isLowEnd?36:(isMobile?46:76),
+       midDist:isLowEnd?190:(isMobile?225:395),
        prevLod:ch.lod,hysteresis:20,distScale:curVegDistScale,inFrustum:inF,
      });
      const dist=Math.hypot(ch.cx-cam.position.x,ch.cz-cam.position.z);
@@ -3508,6 +3547,7 @@ function loop(now=performance.now()){
      const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
      ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
    }
+   valleyTerrain.update(cam,_lodFrustum,(isLowEnd?320:(isMobile?360:520))*Math.max(0.85,curVegDistScale));
    if(valleyFixedStones&&valleyFixedStones.update)valleyFixedStones.update(cam,_lodFrustum,220*curVegDistScale);
    valleyDenseField.update(cam,_lodFrustum,null,curVegDistScale,vs,curShadowRange);
    valleyProps.update(cam,_lodFrustum,curVegDistScale);
