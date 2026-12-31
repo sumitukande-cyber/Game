@@ -15,7 +15,6 @@ import {
   createFoliageTextures,
   createWoodTextures,
   createRoofTextures,
-  createHDRISkyTexture,
   createParticleTexture,
   createMetalMaps,
   createTireMaps,
@@ -72,6 +71,7 @@ import {
   applyTerrainPbrEnhancement,
   createWaterfallShaderMaterial,
 } from './envShaders.js';
+import { createStaticEnvProps } from './staticEnvProps.js';
 import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
 import {
@@ -82,9 +82,18 @@ import {
   loadEnvironmentModels,
   groundTreeTransform,
 } from './modelLibrary.js';
-import { createMotoGrassField } from './motoGrassSystem.js';
-import { createCinematicAtmosphere } from './atmosphere.js';
-import { createMotionBlurPost, computeMotionBlurParams } from './motionBlur.js';
+import {
+  FOG_HAZE_COLOR,
+  FOG_HAZE_DENSITY,
+  DENSE_HEMI_SKY,
+  DENSE_HEMI_GROUND,
+  DENSE_SUN_COLOR,
+  DENSE_SUN_POS,
+  computeTerrainTrailColor,
+  generateDenseForestScatterSpecs,
+  mountDenseForestChunkedWorld,
+  createMistyEnvTexture,
+} from './denseForestTerrain.js';
 import { createAudioEngine } from './audioEngine.js';
 import {
   createGpuScalerState,
@@ -179,10 +188,10 @@ const isLowRam=(typeof navigator!=='undefined'&&navigator.deviceMemory&&navigato
 const isLowCpu=(typeof navigator!=='undefined'&&navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4);
 const isLowEnd=isSoftwareGl||isLowRam||isLowCpu;
 const baseDpr=1;
-// Crisp permanent bright blue daylight horizon haze (matches cerulean skybox & cloud backdrop)
-const FOG_COLOR=0xa8d8f5,FOG_NEAR=isLowEnd?66:80,FOG_FAR=isLowEnd?270:335;
-const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.Fog(FOG_COLOR,FOG_NEAR,FOG_FAR);
-const cam=new T.PerspectiveCamera(62,1,.5,isLowEnd?330:400);
+// Misty sage-forest exponential fog atmosphere (matching dense-forest-terrain.glb / .html)
+const FOG_COLOR=FOG_HAZE_COLOR,FOG_DENSITY=FOG_HAZE_DENSITY;
+const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.FogExp2(FOG_COLOR,FOG_DENSITY);
+const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?460:580);
 const ren=new T.WebGLRenderer({
   antialias:!isLowEnd&&!isMobile,
   powerPreference:'high-performance',
@@ -191,19 +200,18 @@ const ren=new T.WebGLRenderer({
   depth:true,
 });
 ren.setPixelRatio(1);
-ren.shadowMap.enabled=true;
-ren.shadowMap.type=T.PCFShadowMap;
+ren.shadowMap.enabled=false;
 ren.shadowMap.autoUpdate=false;
-ren.shadowMap.needsUpdate=true;
+ren.outputEncoding=T.sRGBEncoding;
 ren.toneMapping=T.ACESFilmicToneMapping;
-ren.toneMappingExposure=1.04;
+ren.toneMappingExposure=1.15;
 $('stage').prepend(ren.domElement);
 const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isMobile?2:4);
 const sharedWindTime={value:0};
 
 (async function boot(){
-// Procedural noise texture library + photorealistic GLB vegetation loader
-setLoadProgress(22,'Loading photorealistic trees & grasses…');
+// Procedural noise texture library + photorealistic GLB terrain/tree loader
+setLoadProgress(22,'Loading forest terrain & trees…');
 const envModels=await loadEnvironmentModels(ren,sharedWindTime,{
   maxAniso,isLowEnd,
   onProgress:(p,label)=>setLoadProgress(22+p*20,label),
@@ -216,10 +224,9 @@ const mossyRockTex=createMossyRockTextures(maxAniso);
 const foliageTex=createFoliageTextures(maxAniso);
 const woodTex=createWoodTextures(maxAniso);
 const roofTex=createRoofTextures(maxAniso);
-// Crisp permanent daylight sun (~34 deg elevation) for clean bright blue sky & sharp ground shadows
-const sunVec=new T.Vector3(-26,18.5,-14);
+// Warm sunlit key matching dense-forest-terrain.html: (40, 70, 20)
+const sunVec=new T.Vector3(...DENSE_SUN_POS);
 const sunDir=sunVec.clone().normalize();
-const hdriSkyMap=createHDRISkyTexture(sunDir,maxAniso);
 const particleTex=createParticleTexture();
 const metalTex=createMetalMaps(maxAniso);
 const tireTex=createTireMaps(maxAniso);
@@ -230,12 +237,12 @@ const puddleMap=createPuddleTexture();
 const clothTex=createClothMaps(maxAniso);
 const furrowTex=createFurrowMaps(maxAniso);
 const contactAOMap=createContactAOTexture();
-setLoadProgress(50,'Sculpting Himalayan valley & riverbeds…');
+setLoadProgress(50,'Sculpting misty forest terrain & riverbeds…');
 const contactAOMat=new T.MeshBasicMaterial({
   map:contactAOMap,
   transparent:true,
   depthWrite:false,
-  opacity:0.48,
+  opacity:0.24,
   polygonOffset:true,
   polygonOffsetFactor:-2,
   polygonOffsetUnits:-2,
@@ -243,13 +250,15 @@ const contactAOMat=new T.MeshBasicMaterial({
 const contactAOGeo=new T.PlaneGeometry(1,1);contactAOGeo.rotateX(-Math.PI/2);
 const ensureUV2=geo=>{if(geo&&geo.attributes.uv&&!geo.attributes.uv2)geo.setAttribute('uv2',geo.attributes.uv);return geo};
 
-// HDRI equirectangular sky background & PMREM environment reflections
-scene.background=hdriSkyMap;
+// Misty sage-forest PMREM environment ONLY for metallic/glass vehicle reflections (background stays clean fog)
+scene.background=new T.Color(FOG_COLOR);
 try{
+  const mistyEnvTex=createMistyEnvTexture();
   const pmrem=new T.PMREMGenerator(ren);
   pmrem.compileEquirectangularShader();
-  const envRT=pmrem.fromEquirectangular(hdriSkyMap);
+  const envRT=pmrem.fromEquirectangular(mistyEnvTex);
   scene.environment=envRT.texture;
+  mistyEnvTex.dispose();
   pmrem.dispose();
 }catch(_){
   // Safe fallback if PMREM shader compilation fails on restricted software WebGL
@@ -264,8 +273,6 @@ const gpuScaler=createGpuScalerState({
 const initGpuCfg=getGpuTierSettings(gpuScaler);
 let curTargetHeight=initGpuCfg.targetHeight||720;
 let curVegDistScale=initGpuCfg.vegDistScale||1.0;
-const motionBlur=createMotionBlurPost(ren,1280,720,{maxPixelRatio:1});
-motionBlur.setQuality(initGpuCfg);
 let tall=false;
 let cachedGasRect=null,cachedBrkRect=null,cachedWhRect=null;
 const clamp0=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -278,23 +285,18 @@ function fit(){
   const res=computeRenderResolution(W,H,{dpr:1,maxHeight:effTargetH,minHeight:360});
   ren.setPixelRatio(1);
   ren.setSize(res.w,res.h,false);
-  motionBlur.setSize(res.w,res.h,1);
   $('wheel').style.width=Math.round(clamp0(H*.44,130,210))+'px';
   cam.aspect=W/H;cam.fov=55;cam.updateProjectionMatrix();
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
 }
 onresize=fit;fit();
 
-// Crisp permanent daylight lighting (bright cerulean sky fill + neutral pure-white sun + cool rim separation)
-const hemiLight=new T.HemisphereLight(0x94d6ff,0x365232,1.02);
+// Hazy misty-forest lighting matching dense-forest-terrain.html
+const hemiLight=new T.HemisphereLight(DENSE_HEMI_SKY,DENSE_HEMI_GROUND,0.95);
 scene.add(hemiLight);
-const sun=new T.DirectionalLight(0xfffdf8,1.42);sun.position.copy(sunVec);sun.castShadow=true;
-Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:2,far:88});
-const shSize=isLowEnd?512:(isMobile?768:1024);
-sun.shadow.mapSize.set(shSize,shSize);sun.shadow.bias=-0.00035;sun.shadow.normalBias=0.025;sun.shadow.radius=1.8;scene.add(sun);
-// Zero-shadow sky rim light separating sunlit trees, rock ridges & SUV silhouette from shaded slopes
-const rimLight=new T.DirectionalLight(0xaad8ff,0.34);rimLight.position.set(28,16,22);scene.add(rimLight);
-const carGlint=new T.PointLight(0xf4faff,0.68,17,1.5);scene.add(carGlint);
+const sun=new T.DirectionalLight(DENSE_SUN_COLOR,1.5);sun.position.copy(sunVec);sun.castShadow=false;
+scene.add(sun);
+const carGlint=new T.PointLight(0xf2f7f0,0.42,16,1.5);scene.add(carGlint);
 
 const M=c=>new T.MeshLambertMaterial({color:c});
 const woodMatCache=new Map();
@@ -304,12 +306,12 @@ const roofMat=c=>{if(!roofMatCache.has(c))roofMatCache.set(c,new T.MeshStandardM
 const rockMatCache=new Map();
 const rockMat=c=>{if(!rockMatCache.has(c))rockMatCache.set(c,new T.MeshStandardMaterial({color:c,map:rockTex.map,normalMap:rockTex.normalMap,normalScale:new T.Vector2(1.25,1.25),roughnessMap:rockTex.roughnessMap,aoMap:rockTex.aoMap,aoMapIntensity:.95,roughness:1.0,metalness:.04,envMapIntensity:.32}));return rockMatCache.get(c)};
 const furrowMatCache=new Map();
-const furrowMat=c=>{if(!furrowMatCache.has(c))furrowMatCache.set(c,new T.MeshStandardMaterial({color:c,map:foliageTex.map,normalMap:furrowTex.normalMap,normalScale:new T.Vector2(.85,.85),roughnessMap:furrowTex.roughnessMap,aoMap:furrowTex.aoMap,aoMapIntensity:.85,roughness:1.0,metalness:0,envMapIntensity:.24}));return furrowMatCache.get(c)};
+const furrowMat=c=>{if(!furrowMatCache.has(c))furrowMatCache.set(c,new T.MeshStandardMaterial({color:c,map:terrainTex.map,normalMap:furrowTex.normalMap,normalScale:new T.Vector2(.75,.75),roughnessMap:furrowTex.roughnessMap,aoMap:furrowTex.aoMap,aoMapIntensity:.78,roughness:1.0,metalness:0,envMapIntensity:.18}));return furrowMatCache.get(c)};
 const clothMatCache=new Map();
 const clothMat=c=>{if(!clothMatCache.has(c))clothMatCache.set(c,new T.MeshStandardMaterial({color:c,normalMap:clothTex.normalMap,normalScale:new T.Vector2(.55,.55),roughnessMap:clothTex.roughnessMap,roughness:1.0,metalness:0,envMapIntensity:.25,side:T.DoubleSide}));return clothMatCache.get(c)};
 const brassRoofMat=new T.MeshStandardMaterial({color:0xd59a2b,normalMap:metalTex.normalMap,normalScale:new T.Vector2(.45,.45),roughnessMap:metalTex.brassRoughnessMap,aoMap:metalTex.aoMap,aoMapIntensity:.75,roughness:1.0,metalness:.72,envMapIntensity:1.15});
 
-function add(p,geo,c,x,y,z){ensureUV2(geo);const m=new T.Mesh(geo,c.isMaterial?c:M(c));m.position.set(x,y,z);m.castShadow=true;p.add(m);return m}
+function add(p,geo,c,x,y,z){ensureUV2(geo);const m=new T.Mesh(geo,c.isMaterial?c:M(c));m.position.set(x,y,z);m.castShadow=false;m.receiveShadow=false;p.add(m);return m}
 const box=(p,w,h,d,c,x,y,z)=>add(p,new T.BoxGeometry(w,h,d),c,x,y,z);
 function sign(text,bg,fg,w,h){const c=document.createElement('canvas');c.width=512;c.height=Math.round(512*h/w);const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,512,c.height);g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font='900 '+Math.min(c.height*.65,860/text.length*1.1)+'px system-ui';g.fillText(text,256,c.height/2);return new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map:new T.CanvasTexture(c)}))}
 
@@ -340,21 +342,20 @@ const lakes=[[75,-48,34],[200,170,45],[-60,230,30]];
 const hill=(x,z,cx,cz,h,r)=>h*Math.exp(-((x-cx)**2+(z-cz)**2)/r);
 const rocky=(x,z)=>sm(1-Math.hypot(x-190,z+150)/90);
 
-// Domain-warped fBm + ridged multifractal terrain (replaces repetitive sine grid)
+// Smooth domain-warped Himalayan valley terrain (reduced harsh bumps & steep off-road ruts)
 const base=(x,z)=>{
-  const rolling=warpedFbm2D(x*0.0085,z*0.0085,{octaves:4,lacunarity:2.05,gain:0.5,warpStrength:0.75,warpFreq:0.9,seed:13});
-  const detail=fbm2D(x*0.028,z*0.028,{octaves:3,lacunarity:2.1,gain:0.48,seed:71});
-  const ridge=ridgedNoise2D(x*0.011,z*0.011,{octaves:3,lacunarity:2.0,gain:0.5,seed:149});
+  const rolling=warpedFbm2D(x*0.0075,z*0.0075,{octaves:3,lacunarity:2.0,gain:0.46,warpStrength:0.52,warpFreq:0.85,seed:13});
+  const detail=fbm2D(x*0.020,z*0.020,{octaves:2,lacunarity:2.0,gain:0.42,seed:71});
+  const ridge=ridgedNoise2D(x*0.010,z*0.010,{octaves:2,lacunarity:2.0,gain:0.45,seed:149});
   const hills=
-    hill(x,z,-110,-120,28,3100)+
-    hill(x,z,120,-260,55,6000)+
-    hill(x,z,-335,35,36,4200)+
-    hill(x,z,40,-190,22,1800);
-  // Sculpt alpine peaks with ridged noise proportional to elevation
-  const peakSculpt=Math.max(0,hills-6)*(ridge-0.38)*0.42;
+    hill(x,z,-110,-120,26,3400)+
+    hill(x,z,120,-260,52,6400)+
+    hill(x,z,-335,35,34,4600)+
+    hill(x,z,40,-190,20,2100);
+  const peakSculpt=Math.max(0,hills-8)*(ridge-0.42)*0.26;
   const dist=Math.hypot(x,z);
-  const rim=Math.max(0,dist-330)*(0.26+ridge*0.14);
-  return 5+rolling*9.2+detail*2.4+hills+peakSculpt+rim;
+  const rim=Math.max(0,dist-330)*(0.25+ridge*0.12);
+  return 5+rolling*6.2+detail*0.72+hills+peakSculpt+rim;
 };
 
 const roadY=(x,z)=>{
@@ -386,7 +387,7 @@ function near(x,z){let best=576,y=0;const i=Math.floor(x/24),j=Math.floor(z/24);
 function H(x,z){const[rd,y]=near(x,z);let h=base(x,z);
  h=mix(h,-3.6,sm(1-Math.abs(z-riverZ(x))/18));h=mix(h,-3.2,sm(1-Math.abs(x-streamX(z))/14));
  for(const[a,b,r]of lakes)h=mix(h,-4,sm((r-Math.hypot(x-a,z-b))/14));
- return mix(h,y,sm((18-rd)/12))}
+ return mix(h,y,sm((28-rd)/18))}
 const N=isLowEnd?148:228,S=840,G=[];for(let j=0;j<=N;j++)for(let i=0;i<=N;i++)G.push(H(i*S/N-S/2,j*S/N-S/2));
 // Exact Three.js PlaneGeometry triangle height interpolation (diagonal from (i,j+1) to (i+1,j))
 // Eliminates bilinear-vs-triangle mismatch across steep slopes and mountain ridges!
@@ -398,67 +399,46 @@ function hAt(x,z){
   return hD+(hC-hD)*(1-fx)+(hB-hD)*(1-fz);
 }
 
-// Natural Kashmir Himalayan biome palette (muted alpine moss, dry straw grass, rich loam, granite & crisp snowline)
+const ROAD_HALF_W=5.6;
+// Dense forest speckled soil terrain smoothly blended into warm packed dirt trails (matching dense-forest-terrain.glb)
 const tg=new T.PlaneGeometry(S,S,N,N);tg.rotateX(-Math.PI/2);
 const P=tg.attributes.position,col=[];
-const cSand=new T.Color(0x7c6d5c),cMud=new T.Color(0x4f4236),cMeadow=new T.Color(0x44753a),
-      cDryGrass=new T.Color(0x6d7c46),cForest=new T.Color(0x2d5832),cAlpine=new T.Color(0x52644e),
-      cRock=new T.Color(0x646268),cSlate=new T.Color(0x464a56),cSnow=new T.Color(0xf4eef2),cTmp=new T.Color(),C=new T.Color();
 const terrainAO=computeHeightFieldAO(G,N,S/N,1.05,0.48);
 for(let i=0;i<P.count;i++){
   const x=P.getX(i),z=P.getZ(i),h=G[i];
   P.setY(i,h);
   const slope=Math.hypot(hAt(x+3,z)-hAt(x-3,z),hAt(x,z+3)-hAt(x,z-3))/6;
-  const biomeWarp=warpedFbm2D(x*0.014,z*0.014,{octaves:3,warpStrength:0.8,seed:307});
-  const micro=fbm2D(x*0.085,z*0.085,{octaves:3,seed:419});
-  const strata=ridgedNoise2D(x*0.032,z*0.032+h*0.08,{octaves:2,seed:503});
-
-  // Natural dry-grass patches breaking up olive meadow -> deep deodar forest -> muted alpine tundra
-  const hWarp=h+biomeWarp*3.2+micro*1.1;
-  C.copy(cMeadow);
-  C.lerp(cDryGrass,nSmooth((biomeWarp+0.12)*1.35)*0.62);
-  C.lerp(cForest,nSmooth((hWarp-5.2)/6.5));
-  C.lerp(cAlpine,nSmooth((hWarp-14.5)/7.5));
-
-  // Damp earthy dirt shoulder beside roads for grounded real-world transition
+  const micro=fbm2D(x*0.07,z*0.07,{octaves:2,seed:419});
   const rdDist=near(x,z)[0];
-  C.lerp(cMud,nSmooth((7.2-rdDist)/4.0)*0.48);
-
-  // Rocky outcrops & steep weathered slate cliffs
-  const rockMix=nClamp(nSmooth((slope-0.34+strata*0.18-0.08)/0.34)+rocky(x,z)*nSmooth((strata-0.35)/0.4)*0.68,0,1);
-  cTmp.copy(cRock).lerp(cSlate,nSmooth((strata-0.35)/0.5)*0.65);
-  C.lerp(cTmp,rockMix);
-
-  // Wet riverbank silt/sand near WATER
-  const shoreMix=1-nSmooth((h-WATER-0.15+micro*0.45)/1.7);
-  cTmp.copy(cSand).lerp(cMud,nSmooth((WATER+0.1-h)/1.0));
-  C.lerp(cTmp,shoreMix);
-
-  // Natural warm-tinted evening snowline
-  const snowMix=nSmooth((hWarp-25.5-slope*8.5)/5.5);
-  C.lerp(cSnow,snowMix);
-
-  // Subtle organic brightness variation + horizon-based macro terrain AO
-  C.offsetHSL(biomeWarp*0.015,micro*0.04,micro*0.048+(strata-0.5)*0.035);
-  const aoFactor=terrainAO[i];
-  col.push(C.r*aoFactor,C.g*aoFactor,C.b*aoFactor);
+  const trail=computeTerrainTrailColor(rdDist,ROAD_HALF_W);
+  const shoreDark=1-nSmooth((h-WATER-0.1+micro*0.35)/1.5);
+  const slopeDark=nSmooth((slope-0.55)/0.38)*0.22;
+  const shade=(1+micro*0.08)*(1-shoreDark*0.32)*(1-slopeDark)*terrainAO[i];
+  col.push(trail.r*shade,trail.g*shade,trail.b*shade);
 }
 tg.setAttribute('color',new T.Float32BufferAttribute(col,3));ensureUV2(tg);tg.computeVertexNormals();
+const valleySoilTex=(envModels.denseTerrain&&envModels.denseTerrain.soilTex)
+  ?envModels.denseTerrain.soilTex.clone()
+  :terrainTex.map;
+if(valleySoilTex){
+  valleySoilTex.wrapS=T.RepeatWrapping;
+  valleySoilTex.wrapT=T.RepeatWrapping;
+  valleySoilTex.repeat.set(94,94);
+  valleySoilTex.needsUpdate=true;
+}
 const landMat=new T.MeshStandardMaterial({
   vertexColors:true,
-  map:terrainTex.map,
+  map:valleySoilTex,
   normalMap:terrainTex.normalMap,
-  normalScale:new T.Vector2(.92,.92),
+  normalScale:new T.Vector2(0.42,0.42),
   roughnessMap:terrainTex.roughnessMap,
-  aoMap:terrainTex.aoMap,
-  aoMapIntensity:.86,
   roughness:1.0,
   metalness:0.0,
-  envMapIntensity:.30,
+  envMapIntensity:0.14,
 });
-applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.25,breakupStrength:0.085});
+applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.055});
 const land=new T.Mesh(tg,landMat);
-land.receiveShadow=true;scene.add(land);
+land.receiveShadow=false;scene.add(land);
 
 // Photorealistic real-time flowing GLSL water surface (river currents, lake swirls, shallow caustics, cloud reflections)
 const valleyFlowAt=(x,z)=>{
@@ -488,32 +468,30 @@ const valleyFlowAt=(x,z)=>{
 };
 const reactiveWater=createReactiveWater(scene,{
   size:S,waterLevel:WATER,heightAt:hAt,flowAt:valleyFlowAt,sunDir,
-  fogColor:FOG_COLOR,fogNear:FOG_NEAR,fogFar:FOG_FAR,
-  reflWidth:isLowEnd?192:(isMobile?256:640),
-  reflHeight:isLowEnd?108:(isMobile?144:360),
-  segments:isLowEnd?52:(isMobile?64:128),
+  fogColor:FOG_COLOR,fogDensity:FOG_DENSITY,
+  reflWidth:isLowEnd?128:192,
+  reflHeight:isLowEnd?72:108,
+  segments:isLowEnd?52:(isMobile?64:96),
   depthRes:isLowEnd?128:256,
 });
-if(isMobile&&reactiveWater.uniforms&&reactiveWater.uniforms.uHasReflection){
+if(reactiveWater.uniforms&&reactiveWater.uniforms.uHasReflection){
   reactiveWater.uniforms.uHasReflection.value=0.0;
 }
 const waterFX=new WaterFX(scene,WATER);
 const _jeepVel=new T.Vector3();
-// Cinematic volumetric 5:30 PM sun shafts, drifting valley mist banks & low sun corona halo
-const atmosphere=createCinematicAtmosphere(scene,{sunDir,heightAt:hAt,waterLevel:WATER});
 
-// Uploaded muddy_road_tile.glb PBR material + authentic rutted cross-section profile
-const ROAD_HALF_W=3.2;
-const ROAD_COLS=(mudRoadModel&&mudRoadModel.crossProfile)||[[-1.0,0.04],[-0.5,0.12],[0.0,0.18],[0.5,0.12],[1.0,0.04]];
+// Widened smooth rally road network to reduce off-road bumps
+const ROAD_COLS=(mudRoadModel&&mudRoadModel.crossProfile)||[[-1.0,0.03],[-0.5,0.09],[0.0,0.13],[0.5,0.09],[1.0,0.03]];
 const roadMat=new T.MeshStandardMaterial({
+  color:0xdfc49e,
   map:mudRoadModel?mudRoadModel.map:null,
   normalMap:mudRoadModel?mudRoadModel.normalMap:null,
-  normalScale:new T.Vector2(1.25,1.25),
+  normalScale:new T.Vector2(0.24,0.24),
   roughnessMap:mudRoadModel?mudRoadModel.roughnessMap:null,
   alphaMap:mudRoadModel?mudRoadModel.alphaMap:null,
   roughness:1.0,
   metalness:0.0,
-  envMapIntensity:0.55,
+  envMapIntensity:0.12,
   transparent:true,
   depthWrite:false,
   alphaTest:0.03,
@@ -543,7 +521,7 @@ curves.forEach((c,n)=>{
     }
   });
   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));ensureUV2(g);g.setIndex(ix);g.computeVertexNormals();
-  const m=new T.Mesh(g,roadMat);m.receiveShadow=true;m.frustumCulled=false;m.renderOrder=1;scene.add(m);
+  const m=new T.Mesh(g,roadMat);m.receiveShadow=false;m.castShadow=false;m.frustumCulled=false;m.renderOrder=1;scene.add(m);
 });
 const postMat=woodMat(0x6b4b32);
 const solid=[],bendCells=new Map(),activeBent=[],prayerFlags=[],dm=new T.Object3D(),aoM=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
@@ -665,7 +643,7 @@ function startObstacleCollapse(o,dirX,dirZ,impactSpeed,broken){
   if(activeCollapses.indexOf(o)===-1)activeCollapses.push(o);
 }
 function restoreSingleObstacle(o){
-  o.hp=1;o.broken=false;o.hitCooldown=0;o.cBody=null;o.capV=null;o.capRet=null;
+  o.hp=1;o.broken=false;o.hitCooldown=0;o.branchesBroken=0;o.branchCooldown=0;o.leafCooldown=0;o.cBody=null;o.capV=null;o.capRet=null;
   o.curX=undefined;o.curZ=undefined;o.curGroundY=undefined;
   if(o.struct)return;
   if(o.mesh){
@@ -818,13 +796,13 @@ function scatter(n,layers,r,lo,hi,where,tintAmt=0,aoScale=0,bendable=false,castS
    m.setMatrixAt(i,dm.matrix);
    if(tintAmt||autumnChance){tintC.setRGB(li===0?1+nTint*0.28:tR,li===0?1+nTint*0.25:tG,li===0?1+nTint*0.22:tB);m.setColorAt(i,tintC)}
  });
- if(aoMesh){aoM.position.set(x,h+0.07,z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));aoM.scale.set(sW*aoScale,1,sW*aoScale);aoM.updateMatrix();aoMesh.setMatrixAt(i,aoM.matrix)}
+ if(aoMesh){if(clear(x,z,ROAD_HALF_W+2.4)){aoM.position.set(x,h+0.07,z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));aoM.scale.set(sW*aoScale,1,sW*aoScale);aoM.updateMatrix()}else{aoM.position.set(x,h-5,z);aoM.scale.set(0,0,0);aoM.updateMatrix()}aoMesh.setMatrixAt(i,aoM.matrix)}
  if(bendable){
    const k=Math.floor(x/12)+','+Math.floor(z/12);
    let arr=bendCells.get(k);if(!arr){arr=[];bendCells.set(k,arr)}
    arr.push({x,z,h,s:sW,sH,rotY,rx:0,rz:0,rvx:0,rvz:0,active:false,crushed:false,ms,idx:i});
  }
- if(r*sW>.55){const isTree=matType==='pine'||matType==='spruce'||matType==='broadleaf';solid.push({x,z,r:isTree?Math.min(1.8,r*sW):r*sW,type:matType,permanent:isTree,hp:1,broken:false,ms,idx:i,h:h+yOffset,s:sW,sW,sH,rotY,origTint:[tR,tG,tB]})}i++;count=i}
+ if(r*sW>(matType==='rock'?.30:.55)){const isTree=matType==='pine'||matType==='spruce'||matType==='broadleaf';const oH=isTree?undefined:(matType==='rock'?Math.max(0.18,sH*0.78+yOffset):undefined);solid.push({x,z,r:isTree?Math.min(1.8,r*sW):r*sW,height:oH,canopyBaseY:isTree?h+yOffset+Math.max(2.4,sH*2.8):undefined,maxBranches:isTree?2:undefined,branchesBroken:0,type:matType,permanent:isTree,hp:1,broken:false,ms,idx:i,h:h+yOffset,s:sW,sW,sH,rotY,origTint:[tR,tG,tB]})}i++;count=i}
  ms.forEach(m=>{m.count=count;m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true});
  if(aoMesh){aoMesh.count=count;aoMesh.instanceMatrix.needsUpdate=true}}
 
@@ -896,14 +874,13 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
    i++;
  }
  const rawChunks=groupItemsIntoChunks(items,gridSize);
- const layerList=[[treeAsset.barkGeo,treeAsset.barkMat,null]];
- if(treeAsset.leafGeo&&treeAsset.leafMat)layerList.push([treeAsset.leafGeo,treeAsset.leafMat,treeAsset.depthMat]);
+ const layerList=[[treeAsset.barkGeo,treeAsset.barkMat]];
+ if(treeAsset.leafGeo&&treeAsset.leafMat)layerList.push([treeAsset.leafGeo,treeAsset.leafMat]);
  rawChunks.forEach(rc=>{
    const cnt=rc.items.length;if(!cnt)return;
-   const ms=layerList.map(([geo,mat,depthMat])=>{
+   const ms=layerList.map(([geo,mat])=>{
      const m=new T.InstancedMesh(geo,mat,cnt);
-     m.castShadow=false;m.receiveShadow=true;
-     if(depthMat)m.customDepthMaterial=depthMat;
+     m.castShadow=false;m.receiveShadow=false;
      m.frustumCulled=false;
      m.visible=false;
      scene.add(m);
@@ -913,8 +890,6 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
    midMesh.castShadow=false;midMesh.receiveShadow=false;midMesh.frustumCulled=false;
    midMesh.visible=true;
    scene.add(midMesh);
-   const aoMesh=aoScale>0&&!isLowEnd?new T.InstancedMesh(contactAOGeo,contactAOMat,cnt):null;
-   if(aoMesh){aoMesh.frustumCulled=false;scene.add(aoMesh)}
    for(let i=0;i<cnt;i++){
      const it=rc.items[i];
      // Compulsory downhill-safe trunk grounding so trees never float on slopes
@@ -928,22 +903,17 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
      midMesh.setMatrixAt(i,dm.matrix);
      tintC.setRGB(it.tR,it.tG,it.tB);
      midMesh.setColorAt(i,tintC);
-     if(aoMesh){
-       aoM.position.set(it.x,hAt(it.x,it.z)+0.06,it.z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(it.x,it.z));
-       aoM.scale.set(it.sW*aoScale,1,it.sW*aoScale);aoM.updateMatrix();aoMesh.setMatrixAt(i,aoM.matrix);
-     }
      if(r*it.sW>.46){
-       solid.push({x:it.x,z:it.z,r:Math.min(1.85,r*it.sW),type:matType,permanent:true,hp:1,broken:false,ms,midMesh,idx:i,h:it.h,s:it.sW,sW:it.sW,sH:it.sH,rotY:it.rotY,origTint:[it.tR,it.tG,it.tB]});
+       solid.push({x:it.x,z:it.z,r:Math.min(1.85,r*it.sW),canopyBaseY:it.h+Math.max(2.6,it.sH*2.9),maxBranches:2,branchesBroken:0,type:matType,permanent:true,hp:1,broken:false,ms,midMesh,idx:i,h:it.h,s:it.sW,sW:it.sW,sH:it.sH,rotY:it.rotY,origTint:[it.tR,it.tG,it.tB]});
      }
    }
    ms.forEach(m=>{m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true});
    midMesh.instanceMatrix.needsUpdate=true;if(midMesh.instanceColor)midMesh.instanceColor.needsUpdate=true;
-   if(aoMesh)aoMesh.instanceMatrix.needsUpdate=true;
    const cy=(rc.minY+rc.maxY)*0.5+8.0;
    const rad=Math.hypot(gridSize*0.74,(rc.maxY-rc.minY)*0.5)+18.0;
    const sphere=new T.Sphere(new T.Vector3(rc.cx,cy,rc.cz),rad);
-    streamChunks.push({cx:rc.cx,cz:rc.cz,sphere,nearMeshes:aoMesh?[...ms,aoMesh]:ms,shadowMeshes:!isLowEnd&&!isMobile?[ms[0]]:[],midMesh,lod:LOD_MID,alwaysMid:false});
-  });
+   streamChunks.push({cx:rc.cx,cz:rc.cz,sphere,nearMeshes:ms,shadowMeshes:[],midMesh,lod:LOD_MID,alwaysMid:false});
+ });
 }
 
 const mossyRockMat=new T.MeshStandardMaterial({
@@ -955,115 +925,59 @@ const mossyRockMat=new T.MeshStandardMaterial({
 const qScale=isLowEnd?0.56:(isMobile?0.84:1.0);
 const roadsideStoneGeo=buildRoadsideStoneGeo();
 const mossyBoulderGeo=buildMossyBoulderGeo();
-const {trees:T_GLB,grasses:G_GLB}=envModels;
+const {trees:T_GLB}=envModels;
 
-// Hyper-dense permanent photorealistic 5-species forest (multiplied across all open valley areas!)
+// Greatly reduced legacy 5-species accent trees (~10% of old count) so tall dense pines dominate the forest!
 const pineSlots=computeCuratedPlacements({
-  count:Math.round(2850*qScale),seed:1409,bounds:[-345,345,-335,335],
+  count:Math.round(240*qScale),seed:1409,bounds:[-335,335,-325,325],
   clusters:[
     {x:-62,z:42,r:56},{x:58,z:-22,r:58},{x:126,z:24,r:54},{x:-110,z:-36,r:56},
     {x:-56,z:192,r:54},{x:72,z:198,r:52},{x:210,z:-28,r:56},{x:-210,z:168,r:56},
-    {x:-15,z:245,r:52},{x:175,z:220,r:54},{x:-245,z:-95,r:56},{x:245,z:-125,r:56},
-    {x:18,z:95,r:48},{x:-18,z:-82,r:48},{x:95,z:85,r:48},{x:-95,z:92,r:48},
   ],
   clusterShare:0.24,lo:1.05,hi:1.72,aspectSpread:0.12,
 });
 const oakSlots=computeCuratedPlacements({
-  count:Math.round(1450*qScale),seed:1523,bounds:[-338,338,-335,325],
+  count:Math.round(160*qScale),seed:1523,bounds:[-325,325,-325,315],
   clusters:[
     {x:-110,z:-120,r:62},{x:115,z:-195,r:64},{x:42,z:-180,r:58},{x:-188,z:-145,r:58},
-    {x:0,z:-245,r:56},{x:-255,z:-185,r:54},{x:255,z:-195,r:54},{x:-25,z:15,r:48},{x:155,z:65,r:48},
   ],
   clusterShare:0.24,lo:1.02,hi:1.68,aspectSpread:0.12,
 });
 const birchSlots=computeCuratedPlacements({
-  count:Math.round(1450*qScale),seed:1637,bounds:[-338,338,-280,335],
+  count:Math.round(150*qScale),seed:1637,bounds:[-325,325,-280,325],
   clusters:[
     {x:-145,z:172,r:54},{x:-175,z:225,r:52},{x:-72,z:155,r:48},{x:46,z:115,r:46},
-    {x:165,z:125,r:52},{x:255,z:145,r:52},{x:-245,z:42,r:50},{x:24,z:185,r:48},{x:-125,z:25,r:46},
   ],
   clusterShare:0.24,lo:1.02,hi:1.65,aspectSpread:0.12,
 });
 const ashSlots=computeCuratedPlacements({
-  count:Math.round(1350*qScale),seed:1741,bounds:[-338,338,-335,335],
+  count:Math.round(140*qScale),seed:1741,bounds:[-325,325,-325,325],
   clusters:[
-    {x:18,z:82,r:44},{x:-110,z:145,r:48},{x:148,z:118,r:48},{x:-180,z:15,r:48},{x:135,z:-110,r:48},
-    {x:-48,z:-28,r:46},{x:72,z:-48,r:46},
+    {x:18,z:82,r:44},{x:-110,z:145,r:48},{x:148,z:118,r:48},{x:-180,z:15,r:48},
   ],
   clusterShare:0.24,lo:1.05,hi:1.70,aspectSpread:0.12,
 });
-// Lush weeping willows gathered right along riverbanks & alpine streams
+// Sparse riverbank willows framing streams & ponds
 const willowRng=createRng(1799);
 const wr=(a,b)=>a+willowRng()*(b-a);
-scatterStreamedTrees(0,T_GLB.pine,.56,1.05,1.72,null,.14,3.8,'pine',{slots:pineSlots,aspectSpread:0.12,autumnChance:0.04,tallMult:1.12,minRoadDist:4.9,gridSize:48});
-scatterStreamedTrees(0,T_GLB.oak,.62,1.02,1.68,null,.16,4.2,'broadleaf',{slots:oakSlots,aspectSpread:0.12,autumnChance:0.18,tallMult:1.06,minRoadDist:5.2,gridSize:48});
-scatterStreamedTrees(0,T_GLB.birch,.38,1.02,1.65,null,.14,3.2,'broadleaf',{slots:birchSlots,aspectSpread:0.12,autumnChance:0.22,tallMult:1.12,minRoadDist:4.9,gridSize:48});
-scatterStreamedTrees(0,T_GLB.ash,.54,1.05,1.70,null,.15,3.8,'broadleaf',{slots:ashSlots,aspectSpread:0.12,autumnChance:0.12,tallMult:1.10,minRoadDist:5.0,gridSize:48});
-scatterStreamedTrees(Math.round(440*qScale),T_GLB.willow,.56,0.98,1.52,()=>{
-  if(willowRng()<0.70){const x=wr(-320,320);return[x,riverZ(x)+(willowRng()<0.5?-1:1)*wr(9.5,24)]}
-  const z=wr(-290,290);return[streamX(z)+(willowRng()<0.5?-1:1)*wr(8.5,20),z];
-},.14,4.2,'broadleaf',{aspectSpread:0.10,autumnChance:0.06,tallMult:1.02,minRoadDist:5.2,gridSize:48,seed:1801});
+scatterStreamedTrees(0,T_GLB.pine,.56,1.05,1.72,null,.14,0,'pine',{slots:pineSlots,aspectSpread:0.12,autumnChance:0.03,tallMult:1.12,minRoadDist:5.2,gridSize:64});
+scatterStreamedTrees(0,T_GLB.oak,.62,1.02,1.68,null,.16,0,'broadleaf',{slots:oakSlots,aspectSpread:0.12,autumnChance:0.12,tallMult:1.06,minRoadDist:5.5,gridSize:64});
+scatterStreamedTrees(0,T_GLB.birch,.38,1.02,1.65,null,.14,0,'broadleaf',{slots:birchSlots,aspectSpread:0.12,autumnChance:0.14,tallMult:1.12,minRoadDist:5.2,gridSize:64});
+scatterStreamedTrees(0,T_GLB.ash,.54,1.05,1.70,null,.15,0,'broadleaf',{slots:ashSlots,aspectSpread:0.12,autumnChance:0.08,tallMult:1.10,minRoadDist:5.4,gridSize:64});
+scatterStreamedTrees(Math.round(90*qScale),T_GLB.willow,.56,0.98,1.52,()=>{
+  if(willowRng()<0.70){const x=wr(-310,310);return[x,riverZ(x)+(willowRng()<0.5?-1:1)*wr(9.5,24)]}
+  const z=wr(-280,280);return[streamX(z)+(willowRng()<0.5?-1:1)*wr(8.5,20),z];
+},.14,0,'broadleaf',{aspectSpread:0.10,autumnChance:0.04,tallMult:1.02,minRoadDist:5.5,gridSize:64,seed:1801});
 
-// Ultra-dense 90%-filled towering boundary forest wall using exact uploaded GLB impostors!
-{
-  const bRng=createRng(8841);
-  const br=(a,b)=>a+bRng()*(b-a);
-  const bStep=isLowEnd?13.5:(isMobile?10.5:8.8);
-  const bList=[T_GLB.pine,T_GLB.oak,T_GLB.birch,T_GLB.ash,T_GLB.willow];
-  const bBuckets=bList.map(()=>[]);
-  const pushB=(x,z)=>{
-    if(Math.max(Math.abs(x),Math.abs(z))<298)return;
-    const bh=hAt(x,z);
-    if(bh<WATER+0.15)return;
-    if(Math.abs(x)<344&&Math.abs(z)<344&&!clear(x,z,5.6))return;
-    const edgeD=Math.max(Math.abs(x),Math.abs(z));
-    const outerBoost=clamp((edgeD-310)/100,0,1);
-    const sW=br(1.45,2.35)+outerBoost*0.68;
-    const sH=br(1.75,2.95)+outerBoost*0.95;
-    const roll=bRng();
-    const pick=roll<0.40?0:(roll<0.60?1:(roll<0.76?2:(roll<0.90?3:4)));
-    bBuckets[pick].push({x,z,h:bh-0.5,sW,sH,rotY:br(0,6.283),sh:br(0.86,1.12)});
-  };
-  for(let gx=-414;gx<=414;gx+=bStep){
-    for(let gz=-414;gz<=414;gz+=bStep){
-      const x=gx+(bRng()-0.5)*bStep*0.78;
-      const z=gz+(bRng()-0.5)*bStep*0.78;
-      if(Math.max(Math.abs(x),Math.abs(z))<298)continue;
-      if(bRng()<0.92)pushB(x,z);
-    }
-  }
-  for(let k=0;k<Math.round(420*qScale);k++){
-    const ang=bRng()*Math.PI*2;
-    const rad=br(292,412);
-    const x=Math.cos(ang)*rad,z=Math.sin(ang)*rad;
-    if(Math.abs(x)<416&&Math.abs(z)<416)pushB(x,z);
-  }
-  bBuckets.forEach((arr,bi)=>{
-    if(!arr.length)return;
-    const asset=bList[bi];
-    const m=new T.InstancedMesh(asset.lodGeo,asset.lodMat,arr.length);
-    m.castShadow=false;m.receiveShadow=false;m.frustumCulled=false;
-    for(let i=0;i<arr.length;i++){
-      const it=arr[i];
-      groundTreeTransform(dm,it.x,it.z,hAt,asset.trunkR,it.sW,it.sH,it.rotY,0.38);
-      m.setMatrixAt(i,dm.matrix);
-      tintC.setRGB(it.sh*0.95,it.sh*1.02,it.sh*0.94);
-      m.setColorAt(i,tintC);
-    }
-    m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true;
-    scene.add(m);
-  });
-}
-
-// ── Motorola G57 Power 20x strictly grounded still grass blanketing ALL off-road terrain (zero alphaTest!) ──
+// ── Dense-forest tall layered pines, crossed low & 3/4-car-height ferns, rocks & fallen logs ──
 const stonePts=[];
 const edgeRng=createRng(2107);
 const er=(a,b)=>a+edgeRng()*(b-a);
 const puddleMat=new T.MeshStandardMaterial({
-  map:puddleMap,transparent:true,opacity:0.78,roughness:0.06,metalness:0.35,
-  envMapIntensity:1.75,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
+  map:puddleMap,color:0x584d3b,transparent:true,opacity:0.54,roughness:0.16,metalness:0.12,
+  envMapIntensity:0.60,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
 });
-const puddleGeo=new T.PlaneGeometry(1,1);puddleGeo.rotateX(-Math.PI/2);
+const puddleGeo=new T.CircleGeometry(0.5,18);puddleGeo.rotateX(-Math.PI/2);
 const puddlePts=[];
 curves.forEach(c=>{
   const step=isLowEnd?4:2;
@@ -1081,48 +995,80 @@ curves.forEach(c=>{
     }
   }
 });
-const valleyGrassField=createMotoGrassField(scene,{
-  grassModels:G_GLB,
-  bounds:[-344,344,-338,338],
-  gridStep:1.18,
-  chunkSize:36,
+const valleyDenseSpec=generateDenseForestScatterSpecs({
+  bounds:[-385,385,-385,385],
   waterLevel:WATER,
-  minAboveWater:0.08,
-  maxAlt:36,
+  minAboveWater:0.12,
+  maxAlt:48,
   roadHalfW:ROAD_HALF_W,
+  hAt,
+  roadDistAt:(x,z)=>near(x,z)[0],
+  skipPoint:(x,z)=>Math.hypot(x,z-124)<11.5,
+  densityScale:isLowEnd?0.72:(isMobile?0.88:1.0),
+  pineStep:6.2,
+  fernSmallStep:2.5,
+  fernTallStep:5.4,
+  rockStep:13.0,
+  logStep:26.0,
+  maxPines:5200,
+  maxFernsSmall:16500,
+  maxFernsTall:3800,
+  maxRocks:520,
+  maxLogs:180,
+  seed:7103,
+});
+const valleyDenseField=mountDenseForestChunkedWorld(scene,{
+  denseAssets:envModels.denseTerrain,
+  spec:valleyDenseSpec,
+  hAt,
+  solid,
+  chunkSize:72,
+  pineDist:isLowEnd?290:(isMobile?340:395),
+  fernSmallDist:isLowEnd?88:(isMobile?108:128),
+  fernTallDist:isLowEnd?135:(isMobile?160:185),
+  propDist:isLowEnd?145:(isMobile?175:205),
+  registerSolidLogs:true,
+});
+scatterLodChunks(stonePts,roadsideStoneGeo,rockMat(0x6d6a64),0.5,1.4,isLowEnd?85:(isMobile?110:155),0.16,-0.02,88,839);
+scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?85:(isMobile?110:155),0.0,0.01,96,853);
+// Ultra-lightweight static instanced PBR props (pebbles, boulders, bollards, logs, river/pond plants & wet rocks)
+createStaticEnvProps(scene,{
   curves,
   hAt,
   roadDistAt:(x,z)=>near(x,z)[0],
-  skipPoint:(x,z)=>Math.hypot(x,z-124)<7.5,
-  nearDist:isLowEnd?36:(isMobile?48:60),
-  midDist:isLowEnd?88:(isMobile?112:142),
-  seed:1849,
-  densityScale:isSoftwareGl?0.72:(isLowRam?0.85:1.0),
+  roadHalfW:ROAD_HALF_W,
+  waterLevel:WATER,
+  waterDistAt:(x,z)=>Math.min(Math.abs(z-riverZ(x)),Math.abs(x-streamX(z)),...lakes.map(([a,b,r])=>Math.max(0,Math.hypot(x-a,z-b)-r))),
+  waterCenters:lakes,
+  worldHalf:330,
+  rockTex,
+  mossyRockTex,
+  woodTex,
+  isLowEnd,
+  seed:9013,
 });
-scatterLodChunks(stonePts,roadsideStoneGeo,rockMat(0x6d6a64),0.5,1.4,isLowEnd?56:(isMobile?72:102),0.16,-0.02,88,839);
-scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?62:(isMobile?75:110),0.0,0.01,96,853);
 const valleySmallStones=stonePts
   .filter(st=>st.s*0.58<LARGE_ROCK_MIN_RADIUS)
-  .map(st=>({x:st.x,z:st.z,r:Math.max(0.24,st.s*0.52)}));
+  .map(st=>({x:st.x,z:st.z,r:Math.max(0.24,st.s*0.52),h:Math.min(0.48,Math.max(0.14,st.sY*0.42))}));
 const rockSlots=computeCuratedPlacements({
   count:Math.round(420*qScale),seed:2213,bounds:[-330,330,-330,330],
   clusters:[{x:-125,z:-115,r:48},{x:165,z:-145,r:52},{x:-240,z:25,r:45},{x:215,z:95,r:42}],
   clusterShare:0.62,lo:0.42,hi:2.4,aspectSpread:0.15,
 });
-scatter(0,[[noisyGeometry(new T.DodecahedronGeometry(1,1),.24,1.3,701,true).translate(0,.22,0),rockMat(0x66615b)]],.9,.4,2.5,null,.16,3.1,false,true,'rock',{slots:rockSlots,yOffset:-0.12,seed:2214});
+scatter(0,[[noisyGeometry(new T.DodecahedronGeometry(1,1),.24,1.3,701,true).translate(0,.22,0),rockMat(0x66615b)]],.9,.4,2.5,null,.16,1.55,false,true,'rock',{slots:rockSlots,yOffset:-0.12,seed:2214});
 const rgSlots=computeCuratedPlacements({
   count:Math.round(280*qScale),seed:2287,bounds:[105,275,-245,-75],
   clusters:[{x:186,z:-150,r:56},{x:148,z:-215,r:44}],
   clusterShare:0.78,lo:0.5,hi:2.6,aspectSpread:0.18,
 });
-scatter(0,[[noisyGeometry(new T.DodecahedronGeometry(1,1),.28,1.5,733,true).translate(0,.22,0),rockMat(0x746f6a)]],.9,.5,2.7,null,.16,3.2,false,true,'rock',{slots:rgSlots,yOffset:-0.14,seed:2288});
+scatter(0,[[noisyGeometry(new T.DodecahedronGeometry(1,1),.28,1.5,733,true).translate(0,.22,0),rockMat(0x746f6a)]],.9,.5,2.7,null,.16,1.60,false,true,'rock',{slots:rgSlots,yOffset:-0.14,seed:2288});
 // Wet mossy river boulders framing riverbanks & alpine streams cleanly
 const riverBoulderRng=createRng(2347);
 const rbr=(a,b)=>a+riverBoulderRng()*(b-a);
 scatter(Math.round(330*qScale),[[mossyBoulderGeo,mossyRockMat]],.82,.38,1.48,()=>{
   if(riverBoulderRng()<0.72){const x=rbr(-335,335);return[x,riverZ(x)+rbr(-20,20)]}
   const z=rbr(-315,315);return[streamX(z)+rbr(-15,15),z];
-},.14,2.9,false,true,'rock',{yOffset:-0.18,minRoadDist:4.8,seed:2349});
+},.14,1.50,false,true,'rock',{yOffset:-0.18,minRoadDist:4.8,seed:2349});
 
 // Realistic Kashmir timber-and-stone alpine chalet cottages
 const winLitMat=new T.MeshStandardMaterial({color:0xffe4b3,emissive:0xffb85c,emissiveIntensity:0.62,roughness:0.30,metalness:0.0});
@@ -1162,11 +1108,11 @@ function closestRoadFrame(tx,tz){
 const terraceStoneMat=rockMat(0x6e665c);
 for(let i=0;i<5;i++){
   const z=108+i*7;
-  const fMat=furrowMat(i%2?0x9dbb45:0xc7b450);
-  const segH=1+i*0.65;
+  const fMat=furrowMat(i%2?0x594530:0x4b3b29);
+  const segH=0.68+i*0.34;
   for(let k=-12.5;k<=12.5;k+=5.0){
     const sx=98+k,sy=hAt(sx,z);
-    if(near(sx,z)[0]<9.5)continue;
+    if(near(sx,z)[0]<11.5)continue;
     const ts=buildDestructibleTerraceSegment(scene,sx,z,sy,segH,fMat,terraceStoneMat,!isLowRam&&i===0);
     ts.record.struct=ts;
     destructibleStructures.push(ts);
@@ -1230,7 +1176,7 @@ const rgRockMat=rockMat(0x6e6962);
   const ry=hAt(rx,rz);if(ry<WATER+0.2)return;
   const rm=add(scene,noisyGeometry(new T.DodecahedronGeometry(rs,1),0.26,0.16,Math.abs(rx+rz)|0,true),rgRockMat,rx,ry+rs*0.28,rz);
   rm.castShadow=!isLowRam;rm.receiveShadow=true;
-  solid.push({x:rx,z:rz,r:rs*0.82,type:'rock',hp:1,broken:false,mesh:rm,py:ry+rs*0.28});
+  solid.push({x:rx,z:rz,r:rs*0.82,height:rs*1.15,type:'rock',hp:1,broken:false,mesh:rm,py:ry+rs*0.28});
 });
 
 // multi-tier destructible mountain temple flanking the Snow Temple crest on R3
@@ -1261,7 +1207,7 @@ for(const[ax,az]of[[0,128],[0,-138],[132,-248],[-124,-148]]){
 const fall=new T.BufferGeometry(),fw=[];for(let i=0;i<(isLowEnd?180:360);i++)fw.push(rnd(-3.6,3.6),rnd(0,1),rnd(-1.6,1.6));fall.setAttribute('position',new T.Float32BufferAttribute(fw,3));
 const fx0=streamX(40)-11,cliffGeo=noisyGeometry(new T.DodecahedronGeometry(11,1),.22,0.16,857,true);
 const cliff=add(scene,cliffGeo,mossyRockMat,fx0-9,hAt(fx0,40)+6,40);solid.push({x:fx0-9,z:40,r:11,type:'cliff',hp:1,broken:false,mesh:cliff,py:cliff.position.y});
-const valleyWfMat=createWaterfallShaderMaterial({fogColor:FOG_COLOR,fogNear:FOG_NEAR,fogFar:FOG_FAR,speed:3.8});
+const valleyWfMat=createWaterfallShaderMaterial({fogColor:FOG_COLOR,fogDensity:FOG_DENSITY,speed:3.8});
 const wfHeight=Math.max(12,cliff.position.y+6-WATER);
 for(let wi=0;wi<3;wi++){
   const wSheet=new T.Mesh(new T.PlaneGeometry(5.6+wi*1.6,wfHeight),valleyWfMat);
@@ -1329,39 +1275,33 @@ function configureValleyCourse(level){
   return spec;
 }
 
-const flakeGeo=new T.BufferGeometry(),fp=[];for(let i=0;i<(isLowEnd?220:540);i++)fp.push(rnd(-25,25),rnd(0,16),rnd(-25,25));
-flakeGeo.setAttribute('position',new T.Float32BufferAttribute(fp,3));const flakes=new T.Points(flakeGeo,new T.PointsMaterial({color:0xffffff,size:.12}));scene.add(flakes);
-
 // Exact surface height query matching rendered PlaneGeometry triangles, piecewise-linear road crown & non-negative bumps
 const waterDepthAt=(px,pz)=>Math.max(0,WATER-Math.max(hAt(px,pz),WATER-1.25));
 function surfaceAt(px,pz,py){
   if(py>20)return'snow';
   const th=hAt(px,pz);
   const rd=near(px,pz)[0];
-  if(rd<=ROAD_HALF_W+0.55)return'road';
+  if(rd<=ROAD_HALF_W+1.2)return'road';
   if(th<WATER+0.82&&th>=WATER-0.25)return'mud';
-  if(rd<=ROAD_HALF_W+2.8)return'gravel';
-  if(rocky(px,pz)>0.38)return'rocky';
+  if(rd<=ROAD_HALF_W+6.5)return'gravel';
+  if(rocky(px,pz)>0.62)return'rocky';
   return'grass';
 }
 function roadCrownLift(rd){
   const lat=clamp(rd/ROAD_HALF_W,0,1);
-  // Matches ROAD_COLS: [0.0 -> 0.21], [0.5 -> 0.16], [1.0 -> 0.05] piecewise linearly
-  if(lat<=0.5)return mix(0.21,0.16,lat/0.5);
-  return mix(0.16,0.05,(lat-0.5)/0.5);
+  if(lat<=0.5)return mix(0.14,0.10,lat/0.5);
+  return mix(0.10,0.04,(lat-0.5)/0.5);
 }
 const gnd=(px,pz)=>{
   const th=Math.max(hAt(px,pz),WATER-1.15);
   const rd=near(px,pz)[0];
   const rough=rocky(px,pz);
-  const bump=Math.max(0,fbm2D(px*0.38,pz*0.38,{octaves:3,lacunarity:2.1,gain:0.5,seed:404}));
-  const grit=Math.max(0,ridgedNoise2D(px*0.75,pz*0.75,{octaves:2,seed:509})-0.45);
-  // Non-negative off-road micro bumps guarantee tires NEVER sink below the visible terrain mesh!
-  const offRoadBump=(bump*0.65+grit*0.35)*(.02+.09*rough);
-  if(rd<=ROAD_HALF_W+0.65){
-    // Smoothly taper road crown + layer offset across the outer shoulder to eliminate any edge step cliff
-    const shoulderBlend=rd<=ROAD_HALF_W?1:1-sm((rd-ROAD_HALF_W)/0.65);
-    const roadLift=(roadCrownLift(rd)+0.028)*shoulderBlend;
+  const bump=Math.max(0,fbm2D(px*0.32,pz*0.32,{octaves:2,lacunarity:2.0,gain:0.45,seed:404}));
+  // Smooth micro-relief so driving anywhere feels planted & silky smooth with zero jitter
+  const offRoadBump=bump*(.004+.016*rough);
+  if(rd<=ROAD_HALF_W+1.2){
+    const shoulderBlend=rd<=ROAD_HALF_W?1:1-sm((rd-ROAD_HALF_W)/1.2);
+    const roadLift=(roadCrownLift(rd)+0.022)*shoulderBlend;
     return th+Math.max(roadLift,offRoadBump*(1-shoulderBlend));
   }
   return th+offRoadBump;
@@ -1369,19 +1309,18 @@ const gnd=(px,pz)=>{
 
 // Isolate Era 1 Himalayan Valley objects into valleyGroup so Era 2 Dense Forest toggles cleanly in 1 draw-call check!
 const valleyGroup=new T.Group();
-const _sharedSceneSet=new Set([hemiLight,sun,rimLight,carGlint,flakes,...debrisPool.map(d=>d.m),...branchPool.map(b=>b.m)]);
+const _sharedSceneSet=new Set([hemiLight,sun,carGlint,...debrisPool.map(d=>d.m),...branchPool.map(b=>b.m)]);
 scene.children.slice().forEach(obj=>{
   if(!_sharedSceneSet.has(obj))valleyGroup.add(obj);
 });
 scene.add(valleyGroup);
 
-setLoadProgress(68,'Growing Dense Forest redwoods & waterfall arch…');
+setLoadProgress(68,'Growing Dense Forest pines & waterfall arch…');
 const forestMap=createDenseForestMap(scene,{
   isMobile,isLowRam,isSoftwareGl,maxAniso,sunDir,
   terrainTex,rockTex,mossyRockTex,puddleMap,mossyBoulderGeo,
   envModels,sharedWindTime,
-  contactAOGeo,contactAOMat,
-  fogNear:FOG_NEAR,fogFar:FOG_FAR,ensureUV2,
+  fogDensity:FOG_DENSITY,ensureUV2,
 });
 forestMap.physQuery.activeCollapses=activeCollapses;
 
@@ -1474,11 +1413,12 @@ let _lastRollSfxAt=0,_lastDashKmh=-1,_lastDashGear='',_lastDashRpm='',_lastDashO
 let _wasFlippedPrompt=false;
 
 const jeepAOMat=contactAOMat.clone();
-const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.scale.set(4.1,1,5.6);scene.add(jeepAO);
+const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.visible=false;jeepAO.scale.set(0,0,0);scene.add(jeepAO);
 
 // Persistent 4-wheel surface-scratching tire tracks / skid marks & motion-reactive soft GLSL particles
 const tracks=createTireTrackSystem(scene,{wheelOffsets:WHEEL_OFFSETS,maxSegments:isLowRam?950:2200});
 const fxParticles=createMotionParticles(scene,particleTex,{maxParticles:isLowRam?260:640});
+fxParticles.spawn=()=>{};
 const audio=createAudioEngine();
 const sndBtn=$('snd'),lobbySndBtn=$('lobbySndBtn'),hornBtn=$('hornBtn');
 const toggleSound=e=>{
@@ -1595,41 +1535,28 @@ const applyActiveMap=lv=>{
   waterFX.waterY=isForest?forestMap.waterLevel:WATER;
   valleyGroup.visible=!isForest;
   forestMap.group.visible=isForest;
-  scene.background=isForest?forestMap.skyMap:hdriSkyMap;
-  if(isForest){
-    hemiLight.color.setHex(0x88ccf8);
-    hemiLight.groundColor.setHex(0x2f4d36);
-    hemiLight.intensity=0.96;
-    sun.intensity=1.34;
-    sun.color.setHex(0xfffdf8);
-    carGlint.color.setHex(0xf2f9ff);
-  }else{
-    hemiLight.color.setHex(0x8fd0ff);
-    hemiLight.groundColor.setHex(0x3a5438);
-    hemiLight.intensity=0.98;
-    sun.intensity=1.38;
-    sun.color.setHex(0xfffdf8);
-    carGlint.color.setHex(0xf4faff);
-  }
   const baseFogCol=isForest?forestMap.fogColor:FOG_COLOR;
-  const baseNear=isForest?forestMap.fogNear:FOG_NEAR;
-  const baseFar=isForest?forestMap.fogFar:FOG_FAR;
-  const fn=baseNear*lv.fogScale;
-  const ff=baseFar*lv.fogScale;
+  const baseDensity=isForest?forestMap.fogDensity:FOG_DENSITY;
+  const targetDensity=baseDensity/Math.max(0.84,lv.fogScale||1.0);
+  scene.background=new T.Color(baseFogCol);
+  hemiLight.color.setHex(DENSE_HEMI_SKY);
+  hemiLight.groundColor.setHex(DENSE_HEMI_GROUND);
+  hemiLight.intensity=0.95;
+  sun.intensity=1.5;
+  sun.color.setHex(DENSE_SUN_COLOR);
+  carGlint.color.setHex(0xf2f7f0);
   scene.fog.color.setHex(baseFogCol);
-  scene.fog.near=fn;
-  scene.fog.far=ff;
+  scene.fog.density=targetDensity;
   reactiveWater.uniforms.uFogColor.value.setHex(baseFogCol);
-  reactiveWater.uniforms.uFogNear.value=fn;
-  reactiveWater.uniforms.uFogFar.value=ff;
+  reactiveWater.uniforms.uFogDensity.value=targetDensity;
   if(forestMap.water&&forestMap.water.uniforms&&forestMap.water.uniforms.uFogColor){
     forestMap.water.uniforms.uFogColor.value.setHex(baseFogCol);
-    forestMap.water.uniforms.uFogNear.value=fn;
-    forestMap.water.uniforms.uFogFar.value=ff;
+    forestMap.water.uniforms.uFogDensity.value=targetDensity;
   }
   tracks.mesh.material.uniforms.uFogColor.value.setHex(baseFogCol);
-  tracks.mesh.material.uniforms.uFogNear.value=fn;
-  tracks.mesh.material.uniforms.uFogFar.value=ff;
+  tracks.mesh.material.uniforms.uFogDensity.value=targetDensity;
+  valleyWfMat.uniforms.uFogColor.value.setHex(baseFogCol);
+  valleyWfMat.uniforms.uFogDensity.value=targetDensity;
   const prof=getLevelDifficultyProfile(lv);
   physQuery.damageMult=prof.damageMult;
   physQuery.gripScale=prof.gripScale;
@@ -2640,7 +2567,6 @@ setTimeout(()=>{if(loadScreenEl)loadScreenEl.classList.add('hide')},autoStart?60
 // Pre-allocated streaming target buffer for zero GC in 120-144 FPS loop
 const _treeTargets=streamChunks.map(()=>({lod:LOD_NEAR,dist:0}));
 let last=performance.now();
-let lastShX=1e9,lastShZ=1e9;
 let frameId=0;
 let frameTick=0;
 function afterDraw(cb){
@@ -2763,7 +2689,7 @@ function loop(now=performance.now()){
        }
        if(ev.branchSnap){
          pushTreeLeaves(ev.obstacle,ev.dirX,ev.dirZ,ev.impact*1.15);
-         spawnSnappedBranch(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,2);
+         spawnSnappedBranch(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,1);
          spawnLeafBurst(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,6);
          spawnDebris(ev.hitX,ev.hitY||vs.y+1.2,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,3,ev.impact);
          continue;
@@ -2884,12 +2810,11 @@ function loop(now=performance.now()){
      syncCinemaUi();
    }
  }
- // Gentle pulsing animation on the glowing 3D checkpoint beacon
+ // Static checkpoint beacon (fully still world — zero live pulsing animation)
  if(cpBeaconGroup.visible){
-   const pulse=1+Math.sin(tSecNow*4.2)*0.12;
-   cpRing.scale.set(pulse,pulse,1);
-   cpOuterRing.scale.set(1+Math.cos(tSecNow*3.1)*0.18,1+Math.cos(tSecNow*3.1)*0.18,1);
-   cpPillarMat.opacity=0.22+Math.sin(tSecNow*3.8)*0.08;
+   cpRing.scale.set(1,1,1);
+   cpOuterRing.scale.set(1,1,1);
+   cpPillarMat.opacity=0.22;
  }
  // Animate active single-object rigid impacts (10-20s displaced hold -> smooth auto-return to original spot)
  for(let i=activeCollapses.length-1;i>=0;i--){
@@ -2998,38 +2923,8 @@ function loop(now=performance.now()){
    }
    b.m.rotation.x+=b.rx*simDt;b.m.rotation.y+=b.ry*simDt;b.m.rotation.z+=b.rz*simDt;
  }
- // Spring-back animation for pushed tree leaf canopies (leaves move aside independently of solid trunks)
- if(activeLeafBends.length){
-   const leafTouched=new Set();
-   for(let i=activeLeafBends.length-1;i>=0;i--){
-     const lb=activeLeafBends[i],o=lb.o;
-     lb.vx+=(-24*lb.dx-4.8*lb.vx)*simDt;
-     lb.vz+=(-24*lb.dz-4.8*lb.vz)*simDt;
-     lb.rvx+=(-26*lb.rx-5.0*lb.rvx)*simDt;
-     lb.rvz+=(-26*lb.rz-5.0*lb.rvz)*simDt;
-     lb.dx=clamp(lb.dx+lb.vx*simDt,-0.75,0.75);
-     lb.dz=clamp(lb.dz+lb.vz*simDt,-0.75,0.75);
-     lb.rx=clamp(lb.rx+lb.rvx*simDt,-0.34,0.34);
-     lb.rz=clamp(lb.rz+lb.rvz*simDt,-0.34,0.34);
-     if(o&&o.ms&&o.ms[1]){
-       _bEuler.set(lb.rx,o.rotY||0,lb.rz,'YXZ');
-       dm.position.set(o.x+lb.dx,o.h,o.z+lb.dz);
-       dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);
-       dm.rotation.copy(_bEuler);dm.updateMatrix();
-       o.ms[1].setMatrixAt(o.idx,dm.matrix);
-       leafTouched.add(o.ms[1]);
-     }
-     if(Math.abs(lb.dx)<0.008&&Math.abs(lb.dz)<0.008&&Math.abs(lb.rx)<0.005&&Math.abs(lb.rz)<0.005&&Math.abs(lb.vx)<0.02&&Math.abs(lb.vz)<0.02){
-       lb.dx=lb.dz=lb.vx=lb.vz=lb.rx=lb.rz=lb.rvx=lb.rvz=0;lb.active=false;
-       if(o&&o.ms&&o.ms[1]){
-         dm.position.set(o.x,o.h,o.z);dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);dm.rotation.set(0,o.rotY||0,0);dm.updateMatrix();
-         o.ms[1].setMatrixAt(o.idx,dm.matrix);leafTouched.add(o.ms[1]);
-       }
-       activeLeafBends.splice(i,1);
-     }
-   }
-   leafTouched.forEach(m=>{m.instanceMatrix.needsUpdate=true});
- }
+ // Fully still world: tree canopies stay rigid and static (no live swaying/spring animation)
+ activeLeafBends.length=0;
  // Step directional detached car parts (fly outward from struck zone, deflect off OBB, bounce & settle)
  for(let i=0;i<activeDetachedParts.length;i++){
    const dp=activeDetachedParts[i];
@@ -3047,12 +2942,12 @@ function loop(now=performance.now()){
  wh.style.transform='rotate('+(drag!==null?drag:vs.st)*180+'deg)';
  const fx=Math.sin(vs.a),fz=-Math.cos(vs.a),rx=-fz,rz=fx;
 
- // Sync realistic composite 4x4 jeep, articulated damage panels, windshield cracks & smoke/fire!
- const dv=computeDamageVisualState(vs.carDamage||0,vs.damageSide||0,tSecNow,vs.zoneDamage);
+ // Sync realistic composite 4x4 jeep, articulated damage panels, windshield cracks (static, no live pulsing)
+ const dv=computeDamageVisualState(vs.carDamage||0,vs.damageSide||0,0,vs.zoneDamage);
  updateDamageHud(dv.dmg);
  if(hitVigEl){
    hitVigAmt*=Math.exp(-realDt*3.2);
-   const baseVig=!wrecked&&dv.dmg>0.72?(dv.dmg-0.72)*0.75*(0.7+0.3*Math.sin(tSecNow*6.5)):0;
+   const baseVig=!wrecked&&dv.dmg>0.72?(dv.dmg-0.72)*0.55:0;
    hitVigEl.style.opacity=Math.min(0.95,Math.max(hitVigAmt,baseVig)).toFixed(3);
  }
  car.root.position.set(vs.pos.x,vs.pos.y,vs.pos.z);
@@ -3076,20 +2971,7 @@ function loop(now=performance.now()){
    if(car.setDamageTint)car.setDamageTint(sc);
    else car.paintMat.color.setHex(car.baseColorHex).multiplyScalar(sc);
  }
- // Progressive engine hood smoke & critical orange sparks/fire (runs briskly during slow-mo!)
- if(dv.smokeRate>0){
-   const smokeDt=wrecked?Math.max(simDt,realDt*0.75):simDt;
-   smokeAccum+=smokeDt*(3.5+dv.smokeRate*14.0);
-   while(smokeAccum>=1){
-     smokeAccum-=1;
-     const hx=vs.x+fx*1.15+rnd(-.25,.25),hz=vs.z+fz*1.15+rnd(-.25,.25),hy=vs.y+1.45;
-     const dark=dv.dmg>0.65?0.18:0.52;
-     fxParticles.spawn(hx,hy,hz,rnd(-0.8,0.8)-vs.vx*0.15,rnd(1.5,3.2),rnd(-0.8,0.8)-vs.vz*0.15,dark,dark*0.95,dark*0.92,rnd(0.45,0.95),0.55+dv.smokeRate*0.28,1.5,-1.2,1.6,0.95);
-     if(dv.fireRate>0&&Math.random()<dv.fireRate*0.75){
-       fxParticles.spawn(hx,hy+0.1,hz,rnd(-1.2,1.2),rnd(1.8,4.0),rnd(-1.2,1.2),1.0,rnd(0.32,0.68),0.10,rnd(0.22,0.48),0.88,0.35,2.5,1.1,0.85);
-     }
-   }
- }
+ // Fully still world: hood smoke/fire particle bursts disabled
  for(const key of['FL','FR','RL','RR']){
    const w=car.wheels[key];
    w.mount.position.y=(w.baseY-COM_LOCAL_Y)+vs.wheelY[key];
@@ -3109,14 +2991,8 @@ function loop(now=performance.now()){
  car.brakeLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.braking?2.6:0.45;
  car.reverseLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.reversing?2.2:0.0;
 
- // Dynamic ground contact AO shadow softens and expands when airborne
- const groundUnder=activeGnd(vs.x,vs.z);
- const airH=Math.max(0,vs.y-groundUnder);
- jeepAO.position.set(vs.x,groundUnder+0.07,vs.z);
- jeepAO.rotation.set(vs.pitch*0.4,-vs.a,vs.roll*0.4);
- const aoScale=1+Math.min(0.65,airH*0.2);
- jeepAO.scale.set(4.1*aoScale,1,5.6*aoScale);
- jeepAOMat.opacity=Math.max(0.14,0.48-airH*0.12);
+ // Car shadow completely removed (no contact AO shadow blob beneath the vehicle)
+ jeepAO.visible=false;
 
  // Live 2D top navigation arrow pointing toward next checkpoint with live metre distance
  const navCp=currentLevel&&currentLevel.checkpoints[cpIndex];
@@ -3163,109 +3039,9 @@ function loop(now=performance.now()){
  else if(run&&absSpd>4.0)carMud=Math.min(0.68,carMud+simDt*(activeMapId==='forest'?0.032:0.015));
  if(car.setEnvironmentState)car.setEnvironmentState(carWetness,carMud);
 
- if(run&&vs.dustAmount>0.05){
-   const sName=vs.surface||'grass';
-   const isSnow=sName==='snow';
-   const isMud=sName==='mud';
-   const isGravel=sName==='gravel';
-   const isRocky=sName==='rocky';
-   const isRoad=sName==='road';
-   const isSkid=vs.braking||vs.slip>0.28||vs.drifting;
-   const emitN=isMud&&activeMapId==='forest'?(isMobile?3:5):vs.dustAmount>0.55?2:Math.random()<vs.dustAmount*1.2?1:0;
-   for(let k=0;k<emitN;k++){
-     const side=k%2===0?-0.98:0.98;
-     const px=vs.x+rx*side-fx*(isMud&&k<2?0.15:1.18)+rnd(-.2,.2),pz=vs.z+rz*side-fz*(isMud&&k<2?0.15:1.18)+rnd(-.2,.2);
-     const kickSpd=Math.max(1.4,absSpd*0.36+(vs.wheelSlip||0)*3.8);
-     if(isSnow){
-       fxParticles.spawn(px,vs.y+0.22,pz,-fx*kickSpd+rx*side*rnd(-0.4,1.2),rnd(0.9,2.6)+vs.landingImpact*1.4,-fz*kickSpd+rz*side*rnd(-0.4,1.2),0.93,0.95,0.99,rnd(0.55,1.05),0.9,2.4,2.4,1.7,0.58);
-     }else if(isMud){
-       // Hyper-CGI golden-amber mud splash fans & ballistic dark clods (matching Dense Forest references!)
-       const isAmberFan=activeMapId==='forest'&&k%2===0;
-       const outF=isAmberFan?rnd(2.6,6.4)+absSpd*0.24:rnd(0.8,2.2);
-       fxParticles.spawn(
-         px,vs.y+0.22,pz,
-         rx*side*outF-fx*kickSpd*0.65,
-         (isAmberFan?rnd(2.2,5.0):rnd(1.8,4.6))+vs.landingImpact*1.8,
-         rz*side*outF-fz*kickSpd*0.65,
-         isAmberFan?0.74:0.34,isAmberFan?0.48:0.22,isAmberFan?0.18:0.12,
-         isAmberFan?rnd(0.65,1.25):rnd(0.36,0.68),
-         isAmberFan?0.62:0.46,
-         isAmberFan?2.1:0.95,
-         isAmberFan?8.4:11.8,
-         isAmberFan?1.35:0.85,
-         isAmberFan?0.66:0.92
-       );
-     }else{
-       const r=isRoad?0.76:isGravel?(activeMapId==='forest'?0.52:0.68):isRocky?0.52:0.56;
-       const g=isRoad?0.67:isGravel?(activeMapId==='forest'?0.38:0.63):isRocky?0.50:0.53;
-       const b=isRoad?0.52:isGravel?(activeMapId==='forest'?0.22:0.56):isRocky?0.48:0.37;
-       fxParticles.spawn(px,vs.y+0.20,pz,-fx*kickSpd*0.7+rx*side*rnd(-0.3,0.9)+rnd(-.6,.6),rnd(0.8,2.2)+vs.landingImpact*1.5,-fz*kickSpd*0.7+rz*side*rnd(-0.3,0.9)+rnd(-.6,.6),r,g,b,rnd(0.55,1.15),0.85,2.7,1.4,1.9,0.54);
-       // Surface-dependent kicked-up gravel/dirt flecks reacting to wheel spin
-       if(Math.random()<(isGravel?0.92:0.65)+vs.slip*0.3){
-         const fr=isRocky?0.40:isGravel?(activeMapId==='forest'?0.34:0.44):0.32,fg=isRocky?0.39:isGravel?(activeMapId==='forest'?0.24:0.40):0.25,fb=isRocky?0.38:isGravel?(activeMapId==='forest'?0.14:0.36):0.18;
-         fxParticles.spawn(px,vs.y+0.16,pz,-fx*kickSpd*1.15+rnd(-1.1,1.1),rnd(1.5,3.8),-fz*kickSpd*1.15+rnd(-1.1,1.1),fr,fg,fb,rnd(0.28,0.52),0.32,0.15,10.5,0.9,0.86);
-       }
-       // White rubber tire smoke on hard braking or drifting slides
-       if(isSkid&&Math.random()<0.85){
-         fxParticles.spawn(px,vs.y+0.25,pz,-fx*0.6+rnd(-0.8,0.8),rnd(0.7,1.6),-fz*0.6+rnd(-0.8,0.8),0.88,0.86,0.83,rnd(0.65,1.25),0.75,2.8,0.4,1.6,0.46);
-       }
-     }
-   }
- }
- exhaustAcc+=simDt*(vs.throttle?13:3);
- if(exhaustAcc>=1){
-   exhaustAcc-=1;
-   const px=vs.x+rx*0.62-fx*1.85,pz=vs.z+rz*0.62-fz*1.85;
-   fxParticles.spawn(px,vs.y+car.bodyRestY+0.52+vs.sus,pz,-fx*(1.4+Math.abs(vs.v)*0.12)+rnd(-.22,.22),rnd(0.35,0.95),-fz*(1.4+Math.abs(vs.v)*0.12)+rnd(-.22,.22),0.72,0.70,0.67,rnd(0.42,0.78),0.36,1.2,-0.55,1.7,0.34);
- }
- fxParticles.update(simDt);
-
- // Reactive vegetation: bend nearby grass/bushes/flowers away from the jeep and spring back
- const ci=Math.floor(vs.x/12),cj=Math.floor(vs.z/12);
- const touchedMeshes=new Set();
- for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++){
-   const arr=bendCells.get((ci+a)+','+(cj+b));if(!arr)continue;
-   for(let j=0;j<arr.length;j++){
-     const it=arr[j];if(it.crushed)continue;
-     const dx=it.x-vs.x,dz=it.z-vs.z,rad=2.25+it.s*0.45;
-     const d2=dx*dx+dz*dz;
-     if(d2<rad*rad){
-       const d=Math.sqrt(d2)||0.001,push=(1-d/rad)*0.88;
-       if(d<1.38&&absSpd>3.2){
-         // Driven directly over at speed: permanently crush flat under tires!
-         it.crushed=true;it.active=false;
-         _bEuler.set((dz/d)*1.18,it.rotY,-(dx/d)*1.18,'YXZ');
-         dm.position.set(it.x,it.h+0.02,it.z);dm.scale.set(it.s,it.s*0.24,it.s);dm.rotation.copy(_bEuler);dm.updateMatrix();
-         for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);touchedMeshes.add(it.ms[m])}
-       }else{
-         it.rx+=(dz/d)*push*6.0*simDt;
-         it.rz-=(dx/d)*push*6.0*simDt;
-         if(!it.active){it.active=true;activeBent.push(it)}
-       }
-     }
-   }
- }
- for(let i=activeBent.length-1;i>=0;i--){
-   const it=activeBent[i];
-   it.rvx+=(-36*it.rx-5.2*it.rvx)*simDt;
-   it.rvz+=(-36*it.rz-5.2*it.rvz)*simDt;
-   it.rx=clamp(it.rx+it.rvx*simDt,-0.95,0.95);
-   it.rz=clamp(it.rz+it.rvz*simDt,-0.95,0.95);
-   _bEuler.set(it.rx,it.rotY,it.rz,'YXZ');
-   dm.position.set(it.x,it.h,it.z);dm.scale.set(it.s,it.sH||it.s,it.s);dm.rotation.copy(_bEuler);dm.updateMatrix();
-   for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);touchedMeshes.add(it.ms[m])}
-   if(Math.abs(it.rx)<0.008&&Math.abs(it.rz)<0.008&&Math.abs(it.rvx)<0.02&&Math.abs(it.rvz)<0.02){
-     it.rx=it.rz=it.rvx=it.rvz=0;it.active=false;activeBent.splice(i,1);
-   }
- }
- touchedMeshes.forEach(m=>{m.instanceMatrix.needsUpdate=true});
-
- // Flutter prayer flags in the mountain wind
- const tSec=now*0.0038;
- for(let i=0;i<prayerFlags.length;i++){
-   const pf=prayerFlags[i];
-   pf.m.rotation.x=Math.sin(tSec+pf.ph)*0.22+Math.sin(tSec*2.1+pf.ph*1.7)*0.08;
- }
+ // Fully still world: dust/mud/smoke particles disabled (only water simulates live)
+ // Fully still vegetation & prayer flags (zero live bending, fluttering, or exhaust smoke)
+ activeBent.length=0;
 
  // Live 3D Lobby orbit camera OR Chase Cam / CrashDirector Cinematic Camera with multi-point terrain clearance
  if(inLobby){
@@ -3428,32 +3204,26 @@ function loop(now=performance.now()){
    }
  }
 
- // Bright daylight sun snapped to shadow texel grid + strict throttle so driving at speed never re-renders shadows every frame
- const shSnapGrid=isMobile?Math.max(4.0,56/shSize*6):Math.max(2.0,56/shSize*3);
- const shSnapX=Math.round(vs.x/shSnapGrid)*shSnapGrid;
- const shSnapZ=Math.round(vs.z/shSnapGrid)*shSnapGrid;
- sun.position.set(shSnapX+sunVec.x,vs.y+sunVec.y+4,shSnapZ+sunVec.z);
- sun.target.position.set(shSnapX,vs.y,shSnapZ);
+ // Static lighting rig (shadows completely disabled for zero-shadow car & low-end speed)
  carGlint.position.set(vs.x+sunDir.x*6.2,vs.y+3.3,vs.z+sunDir.z*6.2);
- if(Math.hypot(shSnapX-lastShX,shSnapZ-lastShZ)>4.5||(frameTick%(isMobile?6:3))===0){
-   lastShX=shSnapX;lastShZ=shSnapZ;ren.shadowMap.needsUpdate=true;
- }
- // Update ONLY the active map's weather, water, fog & LOD streaming (huge performance win!)
+ // Fully still world: ONLY water & waterfalls simulate live strictly inside active render distance
  const isForestNow=activeMapId==='forest';
+ const waterSimDist=isForestNow?380:380;
  const nearestRiverDist=isForestNow
    ?forestMap.riverDistAt(vs.x,vs.z)
    :Math.min(Math.abs(vs.z-riverZ(vs.x)),Math.abs(vs.x-streamX(vs.z)),...lakes.map(([a,b,r])=>Math.max(0,Math.hypot(vs.x-a,vs.z-b)-r)));
+ sharedWindTime.value=0;
  if(!isForestNow){
-   sharedWindTime.value=tSecNow;
-   valleyWfMat.uniforms.uTime.value=tSecNow;
-   if(Math.hypot(vs.x-fx0,vs.z-40)<FOG_FAR+18&&(frameTick%(isMobile?3:2))===0){
-     const fallStep=simDt*(isMobile?3.6:2.4);
-     const q2=fall.attributes.position;for(let i=0;i<q2.count;i++){const h=q2.getY(i)-fallStep;q2.setY(i,h<0?1:h)}q2.needsUpdate=true;drops.scale.y=cliff.position.y+6;
+   const nearWater=nearestRiverDist<=waterSimDist;
+   const nearWf=Math.hypot(vs.x-fx0,vs.z-40)<=waterSimDist;
+   if(nearWf){
+     valleyWfMat.uniforms.uTime.value=tSecNow;
+     if((frameTick%(isMobile?3:2))===0){
+       const fallStep=simDt*(isMobile?3.6:2.4);
+       const q2=fall.attributes.position;for(let i=0;i<q2.count;i++){const h=q2.getY(i)-fallStep;q2.setY(i,h<0?1:h)}q2.needsUpdate=true;drops.scale.y=cliff.position.y+6;
+     }
    }
-   reactiveWater.update(tSecNow,vs.x,vs.z,fx,fz,vs.v,isWet,curDepth,vs.st,simDt,gnd,WHEEL_OFFSETS);
-   atmosphere.update(tSecNow,vs.x,vs.y,vs.z);
- }else{
-   sharedWindTime.value=tSecNow;
+   reactiveWater.update(tSecNow,vs.x,vs.z,fx,fz,vs.v,isWet,curDepth,vs.st,simDt,gnd,WHEEL_OFFSETS,nearWater);
  }
  const curPhysQ=activePhysQuery();
  const curSurf=curPhysQ.surfaceAt(vs.x,vs.z,vs.y);
@@ -3470,33 +3240,18 @@ function loop(now=performance.now()){
    altitude:vs.y,riverDist:nearestRiverDist,waterfallDist:curWaterfallDist,
    rainLevel:isForestNow?0.52:0,
  });
- // Rock-steady evening orange horizon fog (zero color-shifting or brightness flicker while driving!)
- const targetFogNear=(isForestNow?forestMap.fogNear:FOG_NEAR)*(currentLevel.fogScale||1.0)*Math.max(0.85,curVegDistScale);
- const targetFogFar=(isForestNow?forestMap.fogFar:FOG_FAR)*(currentLevel.fogScale||1.0)*Math.max(0.85,curVegDistScale);
- scene.fog.near+=(targetFogNear-scene.fog.near)*(1-Math.exp(-realDt*2.5));
- scene.fog.far+=(targetFogFar-scene.fog.far)*(1-Math.exp(-realDt*2.5));
+ // Steady misty exponential fog depth synced across terrain, trees, water & tracks
+ const targetFogDensity=(isForestNow?forestMap.fogDensity:FOG_DENSITY)/Math.max(0.84,(currentLevel.fogScale||1.0)*Math.max(0.85,curVegDistScale));
+ scene.fog.density+=(targetFogDensity-scene.fog.density)*(1-Math.exp(-realDt*2.5));
  tracks.mesh.material.uniforms.uFogColor.value.copy(scene.fog.color);
- tracks.mesh.material.uniforms.uFogNear.value=scene.fog.near;
- tracks.mesh.material.uniforms.uFogFar.value=scene.fog.far;
+ tracks.mesh.material.uniforms.uFogDensity.value=scene.fog.density;
  if(isForestNow){
-   forestMap.update(simDt,tSecNow,cam,vs,curVegDistScale,scene.fog.color,scene.fog.near,scene.fog.far);
+   forestMap.update(simDt,tSecNow,cam,vs,curVegDistScale,scene.fog.color,scene.fog.density);
  }else{
    reactiveWater.uniforms.uFogColor.value.copy(scene.fog.color);
-   reactiveWater.uniforms.uFogNear.value=scene.fog.near;
-   reactiveWater.uniforms.uFogFar.value=scene.fog.far;
+   reactiveWater.uniforms.uFogDensity.value=scene.fog.density;
    valleyWfMat.uniforms.uFogColor.value.copy(scene.fog.color);
-   valleyWfMat.uniforms.uFogNear.value=scene.fog.near;
-   valleyWfMat.uniforms.uFogFar.value=scene.fog.far;
- }
- // High-altitude snow OR soft misty drizzle droplets (humid forest mist stays active in Dense Forest!)
- flakes.visible=isForestNow||vs.y>18||nearestRiverDist<28;
- if(flakes.visible){
-   flakes.position.set(vs.x,vs.y-4,vs.z);
-   flakes.material.size=!isForestNow&&vs.y>18?0.12:0.075;
-   if((frameTick%(isMobile?3:2))===0){
-     const fallRate=(!isForestNow&&vs.y>18?2.0:5.8)*(isMobile?3.0:2.0);
-     const q=flakeGeo.attributes.position;for(let i=0;i<q.count;i++){const h=q.getY(i)-simDt*fallRate;q.setY(i,h<0?16:h)}q.needsUpdate=true;
-   }
+   valleyWfMat.uniforms.uFogDensity.value=scene.fog.density;
  }
  updateHudLevelText();
  const kmhNum=Math.min(activeVehicleSpecs.maxSpeedKmh||230,Math.round(Math.abs(vs.v)*3.6));
@@ -3545,23 +3300,21 @@ function loop(now=performance.now()){
    }
  }
  impactFlash*=Math.exp(-realDt*4.5);
- const turnRate=(vs.a-prevYaw)/Math.max(simDt,0.008);prevYaw=vs.a;
- const blurParams=computeMotionBlurParams({speed:inLobby||wrecked?0:vs.v,turnRate:run&&!wrecked?turnRate:0,slip:inLobby?0:vs.slip,impact:vs.landingImpact+Math.min(1,vs.collisionImpact*0.14)});
- // Predictive road-ahead chunk streaming (every 2nd frame for smooth 60/120/144Hz exploration!)
+ prevYaw=vs.a;
+ // Predictive road-ahead chunk streaming with extended far render distance
  if(!isForestNow&&((frameTick&1)===0||frameTick<4)){
    cam.updateMatrixWorld();
    _lodProj.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
    _lodFrustum.setFromProjectionMatrix(_lodProj);
-   const predFocus=computePredictiveFocus(vs.x,vs.z,vs.vx,vs.vz,vs.a,2.05,56);
-   const shDistSq=54*54;
+   const predFocus=computePredictiveFocus(vs.x,vs.z,vs.vx,vs.vz,vs.a,2.05,58);
    for(let i=0;i<streamChunks.length;i++){
      const ch=streamChunks[i];
      const inF=_lodFrustum.intersectsSphere(ch.sphere);
      const lod=classifyChunkLod({
        cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
        focusX:predFocus.x,focusZ:predFocus.z,
-       nearDist:isLowEnd?28:(isMobile?36:50),
-       midDist:isLowEnd?215:(isMobile?255:305),
+       nearDist:isLowEnd?34:(isMobile?44:58),
+       midDist:isLowEnd?270:(isMobile?325:390),
        prevLod:ch.lod,hysteresis:14,distScale:curVegDistScale,inFrustum:inF,
      });
      const dist=Math.min(Math.hypot(ch.cx-cam.position.x,ch.cz-cam.position.z),Math.hypot(ch.cx-predFocus.x,ch.cz-predFocus.z));
@@ -3575,11 +3328,6 @@ function loop(now=performance.now()){
      const showMid=ch.alwaysMid?(ch.lod===LOD_NEAR||ch.lod===LOD_MID):(ch.lod===LOD_MID);
      for(let m=0;m<ch.nearMeshes.length;m++)ch.nearMeshes[m].visible=ch.alwaysMid?showMid:showNear;
      ch.midMesh.visible=showMid;
-     if(ch.shadowMeshes&&ch.shadowMeshes.length){
-       const dx=ch.cx-vs.x,dz=ch.cz-vs.z;
-       const castSh=showNear&&(dx*dx+dz*dz<shDistSq);
-       for(let m=0;m<ch.shadowMeshes.length;m++)ch.shadowMeshes[m].castShadow=castSh;
-     }
    }
    for(let i=0;i<lodChunks.length;i++){
      const ch=lodChunks[i];
@@ -3587,15 +3335,12 @@ function loop(now=performance.now()){
      const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
      ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
    }
-   valleyGrassField.update(cam,_lodFrustum,predFocus,curVegDistScale);
+   valleyDenseField.update(cam,_lodFrustum,predFocus,curVegDistScale);
  }
- // Adaptive GPU performance governor keeps native mobile GPUs running smoothly at 60/120/144Hz
- let doRefl=!isMobile;
+ // Adaptive GPU resolution governor (no redundant 2nd-pass planar water reflection or offscreen FBO blur)
  if(!isSoftwareGl){
    const gRes=stepGpuScaler(gpuScaler,rawMs);
-   doRefl=!isMobile&&gRes.renderWaterRefl;
    if(gRes.changed){
-     motionBlur.setQuality(gRes.settings);
      curVegDistScale=gRes.settings.vegDistScale||1.0;
      if(gRes.settings.targetHeight!==curTargetHeight&&absSpd<=6){
        curTargetHeight=gRes.settings.targetHeight||720;
@@ -3603,13 +3348,9 @@ function loop(now=performance.now()){
      }
    }
  }
- // Render planar water reflection only on desktop GPUs (mobile uses single-pass Fresnel sky reflection!)
- if(doRefl&&nearestRiverDist<80){
-   curWaterObj.renderReflection(ren,scene,cam);
- }
  drawMap(false,now);
- // Pass car.root so motion blur masks ONLY the background while keeping the jeep 100% razor sharp!
- motionBlur.render(scene,cam,blurParams,impactFlash,car.root);
+ ren.setRenderTarget(null);
+ ren.render(scene,cam);
  if(isSoftwareGl)afterDraw(()=>loop(performance.now()));
  else frameId=requestAnimationFrame(loop)}
 if(isSoftwareGl)frameId=setTimeout(()=>loop(performance.now()),0);

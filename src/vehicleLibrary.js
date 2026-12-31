@@ -63,8 +63,8 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
       const nm = (obj.name || '').toLowerCase();
       const pnm = obj.parent && obj.parent.name ? obj.parent.name.toLowerCase() : '';
       const isWheelMesh = nm.includes('wheel') || pnm.includes('wheel');
-      obj.castShadow = !isLowEnd && !isWheelMesh;
-      obj.receiveShadow = true;
+      obj.castShadow = false;
+      obj.receiveShadow = false;
 
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       mats.forEach((m) => {
@@ -212,8 +212,8 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, rz);
-    m.castShadow = !isLowEnd;
-    m.receiveShadow = true;
+    m.castShadow = false;
+    m.receiveShadow = false;
     parent.add(m);
     return m;
   };
@@ -221,8 +221,8 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, len, 10), mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, rz);
-    m.castShadow = !isLowEnd;
-    m.receiveShadow = true;
+    m.castShadow = false;
+    m.receiveShadow = false;
     parent.add(m);
     return m;
   };

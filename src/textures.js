@@ -56,36 +56,37 @@ export function createTerrainTextures(maxAniso = 4) {
     for (let x = 0; x < size; x++) {
       const u = x / size;
       const macro = tileableFbm2D(u, v, 3, 3, 0.48, 17);
-      const ridge = tileableRidged2D(u, v, 8, 3, 0.5, 43);
-      const turf = tileableFbm2D(u, v, 28, 3, 0.58, 89);
-      const pebble = hash2(x, y, 313) * 2 - 1;
+      const ridge = tileableRidged2D(u, v, 6, 3, 0.48, 43);
+      const turf = tileableFbm2D(u, v, 14, 3, 0.52, 89);
+      const grit = tileableRidged2D(u, v, 16, 2, 0.50, 211);
+      const grain = (hash2(x, y, 313) * 2 - 1) * 0.25;
 
-      macroH[y * size + x] = macro * 0.55 + (ridge - 0.5) * 0.45;
-      microH[y * size + x] = turf * 0.72 + pebble * 0.28;
+      macroH[y * size + x] = macro * 0.55 + (ridge - 0.5) * 0.30 + (grit - 0.5) * 0.15;
+      microH[y * size + x] = turf * 0.72 + grain * 0.28;
 
-      const shade = clamp(0.92 + macro * 0.06 + (ridge - 0.5) * 0.065 + turf * 0.065 + pebble * 0.028, 0.74, 1.0);
+      const shade = clamp(0.91 + macro * 0.05 + (ridge - 0.5) * 0.04 + turf * 0.055 + grain * 0.025, 0.72, 1.0);
       const warmShift = turf * 0.014 + macro * 0.012;
       const o = (y * size + x) * 4;
       albedo[o] = Math.round(clamp(shade + warmShift, 0, 1) * 255);
-      albedo[o + 1] = Math.round(clamp(shade + warmShift * 0.45, 0, 1) * 255);
+      albedo[o + 1] = Math.round(clamp(shade + warmShift * 0.52, 0, 1) * 255);
       albedo[o + 2] = Math.round(clamp(shade - warmShift * 0.35, 0, 1) * 255);
       albedo[o + 3] = 255;
 
-      // Velvety matte turf (0.86-0.98) contrasting smooth damp rock ridges/pebbles (0.48-0.68)
-      const smoothPatch = smoothstep((ridge - 0.58) / 0.28);
-      writeGray(rough, o, lerp(0.92 + turf * 0.05 + pebble * 0.03, 0.50 + pebble * 0.06, smoothPatch));
-      // Micro-cavity AO darkening in soil hollows and dense turf crevices
-      writeGray(ao, o, clamp(0.80 + macro * 0.14 + turf * 0.16 + (ridge - 0.5) * 0.18, 0.42, 1.0));
+      // Natural velvety matte soil/turf roughness (0.76 - 0.96, zero specular static sparkle)
+      const smoothPatch = smoothstep((ridge - 0.56) / 0.30);
+      writeGray(rough, o, lerp(0.94 + turf * 0.03, 0.76 + Math.abs(grain) * 0.08, smoothPatch));
+      // Soft soil/turf micro-cavity AO
+      writeGray(ao, o, clamp(0.80 + macro * 0.10 + turf * 0.12 + (grit - 0.5) * 0.12, 0.48, 1.0));
     }
   }
 
-  const baseN = createNormalMapFromHeight(macroH, size, 1.4);
-  const detailN = createNormalMapFromHeight(microH, size, 1.75);
+  const baseN = createNormalMapFromHeight(macroH, size, 1.15);
+  const detailN = createNormalMapFromHeight(microH, size, 1.25);
   return {
-    map: makeTex(albedo, size, 48, 48, maxAniso),
-    normalMap: makeTex(blendNormals(baseN, detailN, 0.78), size, 48, 48, maxAniso),
-    roughnessMap: makeTex(rough, size, 48, 48, maxAniso),
-    aoMap: makeTex(ao, size, 48, 48, maxAniso),
+    map: makeTex(albedo, size, 42, 42, maxAniso),
+    normalMap: makeTex(blendNormals(baseN, detailN, 0.65), size, 42, 42, maxAniso),
+    roughnessMap: makeTex(rough, size, 42, 42, maxAniso),
+    aoMap: makeTex(ao, size, 42, 42, maxAniso),
   };
 }
 

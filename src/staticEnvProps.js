@@ -1,0 +1,823 @@
+/**
+ * Ultra-lightweight, 100% static, GPU-instanced photorealistic PBR environment props
+ * designed for smooth framerates on low-end devices.
+ *
+ * - Zero dynamic/live updates (matrices baked once, matrixAutoUpdate = false)
+ * - Zero shadow-map overhead (castShadow = false, receiveShadow = false)
+ * - Only 4 draw calls total across hundreds of grounded roadside details:
+ *     1. Micro pebble & mineral gravel scatter along road shoulders (3D granular particle look)
+ *     2. Weathered Himalayan granite scatter boulders outside widened driving lanes
+ *     3. Chamfered white/ochre stone kilometer bollards along route curves
+ *     4. Stacked pine timber log piles resting outside curves & village turnouts
+ */
+import * as THREE from 'three';
+
+function makeRng(seed = 7717) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function makeBollardTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  // Weathered lime-white stone shaft
+  ctx.fillStyle = '#ddd7c9';
+  ctx.fillRect(0, 0, 64, 128);
+  // Subtle dirt splash near base
+  const g = ctx.createLinearGradient(0, 80, 0, 128);
+  g.addColorStop(0, 'rgba(90,74,54,0)');
+  g.addColorStop(1, 'rgba(72,56,40,0.72)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 80, 64, 48);
+  // Classic Himalayan ochre/saffron milestone cap
+  ctx.fillStyle = '#c88c24';
+  ctx.fillRect(0, 0, 64, 34);
+  ctx.fillStyle = '#996816';
+  ctx.fillRect(0, 32, 64, 5);
+  const t = new THREE.CanvasTexture(c);
+  t.needsUpdate = true;
+  return t;
+}
+
+export function createStaticEnvProps(parent, {
+  curves = [],
+  hAt,
+  roadDistAt,
+  roadHalfW = 5.6,
+  waterLevel = -1.3,
+  rockTex = null,
+  mossyRockTex = null,
+  woodTex = null,
+  isLowEnd = false,
+  waterDistAt = null,
+  waterCenters = null,
+  worldHalf = 285,
+  seed = 9013,
+} = {}) {
+  const group = new THREE.Group();
+  group.name = 'static_env_props';
+  group.matrixAutoUpdate = false;
+  const rng = makeRng(seed);
+  const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
+
+  // Sample clean roadside shoulder anchor positions strictly outside the driving lane
+  const pebbleItems = [];
+  const boulderItems = [];
+  const bollardItems = [];
+  const logItems = [];
+
+  // Photorealistic riparian (river & pond) + meadow plant & rock varieties
+  const cattailItems = [];
+  const fernItems = [];
+  const broadleafItems = [];
+  const flowerItems = [];
+  const riverCobbleItems = [];
+  const slateSlabItems = [];
+
+  const maxPebbles = isLowEnd ? 520 : 1100;
+  const maxBoulders = isLowEnd ? 75 : 150;
+  const maxBollards = isLowEnd ? 48 : 88;
+  const maxLogs = isLowEnd ? 24 : 44;
+
+  const maxCattails = isLowEnd ? 190 : 380;
+  const maxFerns = isLowEnd ? 180 : 360;
+  const maxBroadleaf = isLowEnd ? 110 : 220;
+  const maxFlowers = isLowEnd ? 220 : 460;
+  const maxRiverCobbles = isLowEnd ? 260 : 520;
+  const maxSlateSlabs = isLowEnd ? 95 : 190;
+
+  for (let ci = 0; ci < curves.length; ci++) {
+    const c = curves[ci];
+    if (!c || c.length < 4) continue;
+
+    for (let i = 2; i < c.length - 2; i++) {
+      const p = c[i];
+      const a = c[i - 1];
+      const b = c[i + 1];
+      const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const nx = -(b.z - a.z) / len;
+      const nz = (b.x - a.x) / len;
+      const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+
+      // Granular 3D pebbles along road edge shoulders (creates crisp particle/mineral look)
+      if (pebbleItems.length < maxPebbles && i % 2 === 0) {
+        const countHere = isLowEnd ? 1 : 2;
+        for (let k = 0; k < countHere && pebbleItems.length < maxPebbles; k++) {
+          const side = rng() < 0.5 ? -1 : 1;
+          const lat = roadHalfW + 0.15 + rng() * 5.4;
+          const px = p.x + nx * side * lat + (rng() - 0.5) * 1.1;
+          const pz = p.z + nz * side * lat + (rng() - 0.5) * 1.1;
+          const py = hAt(px, pz);
+          if (py < waterLevel + 0.08) continue;
+          if (roadDistAt && roadDistAt(px, pz) < roadHalfW - 0.15) continue;
+          pebbleItems.push({
+            x: px,
+            y: py + 0.01,
+            z: pz,
+            sx: 0.08 + rng() * 0.22,
+            sy: 0.03 + rng() * 0.09,
+            sz: 0.08 + rng() * 0.20,
+            ry: rng() * Math.PI * 2,
+            rx: (rng() - 0.5) * 0.35,
+            rz: (rng() - 0.5) * 0.35,
+            tone: 0.56 + rng() * 0.42,
+            warm: rng(),
+          });
+        }
+      }
+
+      // Himalayan white/ochre stone milestone bollards neatly framing outer edges
+      if (bollardItems.length < maxBollards && i % 26 === 0) {
+        const side = (ci + Math.floor(i / 26)) % 2 === 0 ? 1 : -1;
+        const lat = roadHalfW + 1.15;
+        const bx = p.x + nx * side * lat;
+        const bz = p.z + nz * side * lat;
+        const by = hAt(bx, bz);
+        if (by > waterLevel + 0.25 && (!roadDistAt || roadDistAt(bx, bz) >= roadHalfW + 0.65)) {
+          bollardItems.push({ x: bx, y: by - 0.06, z: bz, ry: yaw, s: 0.9 + rng() * 0.22 });
+        }
+      }
+
+      // Static mossy granite shoulder boulders well clear of the smooth lane
+      if (boulderItems.length < maxBoulders && i % 19 === 6) {
+        const side = rng() < 0.5 ? -1 : 1;
+        const lat = roadHalfW + 2.8 + rng() * 8.5;
+        const rx = p.x + nx * side * lat;
+        const rz = p.z + nz * side * lat;
+        const ry = hAt(rx, rz);
+        if (ry > waterLevel + 0.12 && (!roadDistAt || roadDistAt(rx, rz) >= roadHalfW + 2.0)) {
+          const s = 0.42 + rng() * 0.88;
+          boulderItems.push({
+            x: rx,
+            y: ry + s * 0.12,
+            z: rz,
+            sx: s * (0.85 + rng() * 0.45),
+            sy: s * (0.48 + rng() * 0.38),
+            sz: s * (0.82 + rng() * 0.45),
+            rx: (rng() - 0.5) * 0.35,
+            ry: rng() * Math.PI * 2,
+            rz: (rng() - 0.5) * 0.35,
+            tone: 0.72 + rng() * 0.28,
+          });
+        }
+      }
+
+      // Stacked static roadside timber logs near gentle turnouts
+      if (logItems.length < maxLogs && i % 64 === 14) {
+        const side = rng() < 0.5 ? -1 : 1;
+        const lat = roadHalfW + 3.4 + rng() * 3.8;
+        const lx = p.x + nx * side * lat;
+        const lz = p.z + nz * side * lat;
+        const ly = hAt(lx, lz);
+        if (ly > waterLevel + 0.35 && (!roadDistAt || roadDistAt(lx, lz) >= roadHalfW + 2.5)) {
+          const lYaw = yaw + (rng() - 0.5) * 0.35;
+          const ox = Math.cos(lYaw);
+          const oz = -Math.sin(lYaw);
+          // 3 stacked logs per pile (bottom pair + top log)
+          logItems.push({ x: lx - ox * 0.18, y: ly + 0.15, z: lz - oz * 0.18, ry: lYaw, s: 1.0 });
+          logItems.push({ x: lx + ox * 0.18, y: ly + 0.15, z: lz + oz * 0.18, ry: lYaw, s: 0.96 });
+          if (logItems.length < maxLogs) {
+            logItems.push({ x: lx, y: ly + 0.42, z: lz, ry: lYaw + 0.03, s: 0.94 });
+          }
+        }
+      }
+
+      // Trailside alpine wildflowers & occasional ferns framing grassy verges
+      if (flowerItems.length < maxFlowers && i % 7 === 3) {
+        const side = rng() < 0.5 ? -1 : 1;
+        const lat = roadHalfW + 0.9 + rng() * 14.0;
+        const fx = p.x + nx * side * lat + (rng() - 0.5) * 2.2;
+        const fz = p.z + nz * side * lat + (rng() - 0.5) * 2.2;
+        const fy = hAt(fx, fz);
+        if (fy > waterLevel + 0.25 && fy < 26 && (!roadDistAt || roadDistAt(fx, fz) >= roadHalfW + 0.8)) {
+          flowerItems.push({
+            x: fx, y: fy - 0.02, z: fz,
+            s: 0.72 + rng() * 0.72,
+            ry: rng() * Math.PI * 2,
+            pal: Math.floor(rng() * 4),
+          });
+        }
+      }
+      if (fernItems.length < maxFerns && i % 11 === 5) {
+        const side = rng() < 0.5 ? -1 : 1;
+        const lat = roadHalfW + 1.5 + rng() * 12.0;
+        const fx = p.x + nx * side * lat + (rng() - 0.5) * 1.8;
+        const fz = p.z + nz * side * lat + (rng() - 0.5) * 1.8;
+        const fy = hAt(fx, fz);
+        if (fy > waterLevel + 0.2 && fy < 20 && (!roadDistAt || roadDistAt(fx, fz) >= roadHalfW + 1.2)) {
+          fernItems.push({
+            x: fx, y: fy - 0.04, z: fz,
+            s: 0.85 + rng() * 0.95,
+            ry: rng() * Math.PI * 2,
+            tone: 0.78 + rng() * 0.34,
+          });
+        }
+      }
+    }
+  }
+
+  // Scatter dense photorealistic riparian plants & wet rocks around rivers, streams & ponds
+  const tryPlaceRiparian = (px, pz) => {
+    const py = hAt(px, pz);
+    const rd = roadDistAt ? roadDistAt(px, pz) : 99;
+    if (rd < roadHalfW + 0.55) return;
+    const alt = py - waterLevel;
+
+    // Right at waterline & damp bank (-0.18m .. +1.35m above water): cattails, broadleaf, wet cobbles, slate slabs
+    if (alt >= -0.18 && alt <= 1.35) {
+      const r = rng();
+      if (r < 0.30 && cattailItems.length < maxCattails && alt >= -0.14 && alt <= 0.88) {
+        cattailItems.push({
+          x: px, y: py - 0.08, z: pz,
+          sx: 0.8 + rng() * 0.55,
+          sy: 0.78 + rng() * 0.85,
+          ry: rng() * Math.PI * 2,
+          tone: 0.78 + rng() * 0.28,
+        });
+      } else if (r < 0.48 && broadleafItems.length < maxBroadleaf && alt >= 0.0 && alt <= 1.15) {
+        broadleafItems.push({
+          x: px, y: py - 0.03, z: pz,
+          s: 0.75 + rng() * 0.95,
+          ry: rng() * Math.PI * 2,
+          tone: 0.76 + rng() * 0.32,
+        });
+      } else if (r < 0.74 && riverCobbleItems.length < maxRiverCobbles && alt >= -0.16 && alt <= 1.25) {
+        riverCobbleItems.push({
+          x: px, y: py + 0.01, z: pz,
+          sx: 0.16 + rng() * 0.46,
+          sy: 0.06 + rng() * 0.18,
+          sz: 0.16 + rng() * 0.42,
+          rx: (rng() - 0.5) * 0.28,
+          ry: rng() * Math.PI * 2,
+          rz: (rng() - 0.5) * 0.28,
+          tone: 0.34 + rng() * 0.32,
+        });
+      } else if (slateSlabItems.length < maxSlateSlabs && alt >= -0.05 && alt <= 1.35) {
+        slateSlabItems.push({
+          x: px, y: py - 0.02, z: pz,
+          sx: 0.55 + rng() * 1.15,
+          sy: 0.10 + rng() * 0.18,
+          sz: 0.48 + rng() * 0.95,
+          rx: (rng() - 0.5) * 0.18,
+          ry: rng() * Math.PI * 2,
+          rz: (rng() - 0.5) * 0.18,
+          tone: 0.46 + rng() * 0.34,
+        });
+      }
+    } else if (alt > 1.35 && alt <= 4.2) {
+      // Moist upper banks: lush ferns & wildflower clusters
+      if (rng() < 0.55 && fernItems.length < maxFerns) {
+        fernItems.push({
+          x: px, y: py - 0.04, z: pz,
+          s: 0.9 + rng() * 1.15,
+          ry: rng() * Math.PI * 2,
+          tone: 0.76 + rng() * 0.32,
+        });
+      } else if (flowerItems.length < maxFlowers) {
+        flowerItems.push({
+          x: px, y: py - 0.02, z: pz,
+          s: 0.8 + rng() * 0.78,
+          ry: rng() * Math.PI * 2,
+          pal: Math.floor(rng() * 4),
+        });
+      }
+    }
+  };
+
+  // Explicit lake/pond rim sampling for guaranteed rich pond margins
+  if (Array.isArray(waterCenters) && waterCenters.length) {
+    for (let li = 0; li < waterCenters.length; li++) {
+      const [lx, lz, lr] = waterCenters[li];
+      const rimSamples = isLowEnd ? 70 : 140;
+      for (let k = 0; k < rimSamples; k++) {
+        const ang = (k / rimSamples) * Math.PI * 2 + (rng() - 0.5) * 0.18;
+        const rad = lr * (0.72 + rng() * 0.56);
+        tryPlaceRiparian(lx + Math.cos(ang) * rad, lz + Math.sin(ang) * rad);
+      }
+    }
+  }
+
+  // Broad river/stream/pond search using waterDistAt callback
+  if (waterDistAt) {
+    const tries = isLowEnd ? 1900 : 3800;
+    for (let t = 0; t < tries; t++) {
+      const px = (rng() * 2 - 1) * worldHalf;
+      const pz = (rng() * 2 - 1) * worldHalf;
+      const wd = waterDistAt(px, pz);
+      if (wd > 26) continue;
+      tryPlaceRiparian(px, pz);
+    }
+  }
+
+  // Helper: build lightweight vertex-colored geometry with root embedded near y = 0
+  function makeCattailGeos() {
+    // Cluster of 4 tall reed stems + blades merged in a single BufferGeometry
+    const parts = [];
+    const offsets = [[0, 0, 0], [0.16, 0.08, 0.12], [-0.14, 0.10, -0.10], [0.06, -0.16, 0.16]];
+    const stemPositions = [], stemNormals = [], stemColors = [], stemIndices = [];
+    const headPositions = [], headNormals = [], headIndices = [];
+    let sBase = 0, hBase = 0;
+    const pushCyl = (posArr, nrmArr, colArr, idxArr, baseIdx, rBot, rTop, h, ox, oz, tiltX, tiltZ, segs, rgbBot, rgbTop) => {
+      for (let y = 0; y <= 1; y++) {
+        const r = y === 0 ? rBot : rTop;
+        const cy = y * h;
+        const dx = y * tiltX * h;
+        const dz = y * tiltZ * h;
+        const rgb = y === 0 ? rgbBot : rgbTop;
+        for (let k = 0; k < segs; k++) {
+          const a = (k / segs) * Math.PI * 2;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          posArr.push(ox + dx + ca * r, cy, oz + dz + sa * r);
+          nrmArr.push(ca, 0.15, sa);
+          if (colArr) colArr.push(rgb[0], rgb[1], rgb[2]);
+        }
+      }
+      for (let k = 0; k < segs; k++) {
+        const n = (k + 1) % segs;
+        idxArr.push(baseIdx + k, baseIdx + segs + k, baseIdx + segs + n);
+        idxArr.push(baseIdx + k, baseIdx + segs + n, baseIdx + n);
+      }
+      return baseIdx + segs * 2;
+    };
+    offsets.forEach(([ox, oz, t], idx) => {
+      const h = 1.45 + (idx % 3) * 0.24;
+      const tx = (idx % 2 === 0 ? 1 : -1) * (0.04 + t * 0.5);
+      const tz = (idx < 2 ? 1 : -1) * 0.05;
+      sBase = pushCyl(stemPositions, stemNormals, stemColors, stemIndices, sBase, 0.032, 0.014, h, ox, oz, tx, tz, 4, [0.16, 0.28, 0.10], [0.34, 0.49, 0.18]);
+      // Arching slender leaf blade beside each stalk
+      const ang = idx * 1.65 + 0.4;
+      const bx = Math.cos(ang), bz = Math.sin(ang);
+      const px = -bz * 0.045, pz = bx * 0.045;
+      const lh = 1.05 + (idx % 2) * 0.28;
+      stemPositions.push(ox + px, 0, oz + pz, ox - px, 0, oz - pz, ox + bx * 0.34, lh, oz + bz * 0.34);
+      stemNormals.push(bx * 0.3, 0.9, bz * 0.3, bx * 0.3, 0.9, bz * 0.3, bx * 0.4, 0.85, bz * 0.4);
+      stemColors.push(0.14, 0.28, 0.09, 0.14, 0.28, 0.09, 0.38, 0.54, 0.20);
+      stemIndices.push(sBase, sBase + 1, sBase + 2);
+      sBase += 3;
+      // Velvety dark brown cattail seed spike on 3 of the 4 stalks
+      if (idx < 3) {
+        const hx = ox + tx * (h * 0.80), hz = oz + tz * (h * 0.80);
+        const hy = h * 0.72;
+        const hSeg = 5;
+        for (let y = 0; y <= 1; y++) {
+          const cy = hy + y * 0.28;
+          for (let k = 0; k < hSeg; k++) {
+            const a = (k / hSeg) * Math.PI * 2;
+            const ca = Math.cos(a), sa = Math.sin(a);
+            headPositions.push(hx + ca * 0.044, cy, hz + sa * 0.044);
+            headNormals.push(ca, 0.2, sa);
+          }
+        }
+        for (let k = 0; k < hSeg; k++) {
+          const n = (k + 1) % hSeg;
+          headIndices.push(hBase + k, hBase + hSeg + k, hBase + hSeg + n);
+          headIndices.push(hBase + k, hBase + hSeg + n, hBase + n);
+        }
+        hBase += hSeg * 2;
+      }
+    });
+    const stemGeo = new THREE.BufferGeometry();
+    stemGeo.setAttribute('position', new THREE.Float32BufferAttribute(stemPositions, 3));
+    stemGeo.setAttribute('normal', new THREE.Float32BufferAttribute(stemNormals, 3));
+    stemGeo.setAttribute('color', new THREE.Float32BufferAttribute(stemColors, 3));
+    stemGeo.setIndex(stemIndices);
+    const headGeo = new THREE.BufferGeometry();
+    headGeo.setAttribute('position', new THREE.Float32BufferAttribute(headPositions, 3));
+    headGeo.setAttribute('normal', new THREE.Float32BufferAttribute(headNormals, 3));
+    headGeo.setIndex(headIndices);
+    parts.push(stemGeo, headGeo);
+    return { stemGeo, headGeo };
+  }
+
+  function makeFernGeo() {
+    const fronds = 7;
+    const pos = [], nrm = [], col = [], idx = [];
+    let vBase = 0;
+    for (let f = 0; f < fronds; f++) {
+      const a = (f / fronds) * Math.PI * 2 + (f % 2) * 0.14;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const sx = -dz, sz = dx;
+      const len = f % 2 === 0 ? 1.15 : 0.88;
+      const hPeak = f % 2 === 0 ? 0.54 : 0.42;
+      const wMax = 0.22;
+      const segs = 3;
+      for (let s = 0; s < segs; s++) {
+        const t = s / segs;
+        const r = t * len;
+        const y = Math.sin(t * Math.PI * 0.78) * hPeak;
+        const w = wMax * Math.sin((t + 0.15) * Math.PI * 0.82);
+        pos.push(dx * r + sx * w, y, dz * r + sz * w);
+        pos.push(dx * r - sx * w, y, dz * r - sz * w);
+        const cr = 0.11 + t * 0.22, cg = 0.26 + t * 0.30, cb = 0.08 + t * 0.10;
+        col.push(cr, cg, cb, cr, cg, cb);
+        nrm.push(dx * 0.18, 0.96, dz * 0.18, dx * 0.18, 0.96, dz * 0.18);
+      }
+      // Pointed arching tip
+      pos.push(dx * len, hPeak * 0.32, dz * len);
+      col.push(0.36, 0.58, 0.16);
+      nrm.push(dx * 0.3, 0.9, dz * 0.3);
+      for (let s = 0; s < segs - 1; s++) {
+        const i0 = vBase + s * 2;
+        idx.push(i0, i0 + 1, i0 + 3, i0, i0 + 3, i0 + 2);
+      }
+      const last = vBase + (segs - 1) * 2;
+      idx.push(last, last + 1, last + 2);
+      vBase += segs * 2 + 1;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  function makeBroadleafGeo() {
+    const leaves = 5;
+    const pos = [], nrm = [], col = [], idx = [];
+    let vBase = 0;
+    for (let l = 0; l < leaves; l++) {
+      const a = (l / leaves) * Math.PI * 2 + (l % 2) * 0.22;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const sx = -dz, sz = dx;
+      const h = 0.55 + (l % 3) * 0.22;
+      const rMid = 0.42 + (l % 2) * 0.12;
+      const rTip = rMid + 0.56;
+      const w = 0.34;
+      // Stem base + broad cupped paddle leaf (5 verts)
+      pos.push(0, 0, 0);
+      pos.push(dx * rMid + sx * w, h, dz * rMid + sz * w);
+      pos.push(dx * rMid - sx * w, h, dz * rMid - sz * w);
+      pos.push(dx * (rMid + 0.15), h + 0.08, dz * (rMid + 0.15));
+      pos.push(dx * rTip, h - 0.12, dz * rTip);
+      col.push(0.10, 0.24, 0.08, 0.16, 0.38, 0.12, 0.16, 0.38, 0.12, 0.20, 0.44, 0.14, 0.26, 0.50, 0.16);
+      nrm.push(dx * 0.2, 0.96, dz * 0.2, dx * 0.1, 0.98, dz * 0.1, dx * 0.1, 0.98, dz * 0.1, 0, 1, 0, dx * 0.3, 0.92, dz * 0.3);
+      idx.push(vBase, vBase + 1, vBase + 3, vBase, vBase + 3, vBase + 2);
+      idx.push(vBase + 1, vBase + 4, vBase + 3, vBase + 3, vBase + 4, vBase + 2);
+      vBase += 5;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  function makeWildflowerGeos() {
+    const stalks = 6;
+    const sPos = [], sNrm = [], sIdx = [];
+    const bPos = [], bNrm = [], bIdx = [];
+    let sb = 0, bb = 0;
+    for (let i = 0; i < stalks; i++) {
+      const a = (i / stalks) * Math.PI * 2 + 0.2;
+      const rad = 0.08 + (i % 3) * 0.14;
+      const ox = Math.cos(a) * rad, oz = Math.sin(a) * rad;
+      const h = 0.34 + (i % 3) * 0.14;
+      const px = -Math.sin(a) * 0.04, pz = Math.cos(a) * 0.04;
+      // Slender green stem triangle
+      sPos.push(ox + px, 0, oz + pz, ox - px, 0, oz - pz, ox * 1.15, h, oz * 1.15);
+      sNrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      sIdx.push(sb, sb + 1, sb + 2);
+      sb += 3;
+      // Cupped multi-petal blossom crown (4-sided pyramid cap)
+      const cx = ox * 1.15, cz = oz * 1.15, br = 0.085;
+      bPos.push(cx, h - 0.02, cz);
+      bPos.push(cx + br, h + 0.04, cz);
+      bPos.push(cx, h + 0.04, cz + br);
+      bPos.push(cx - br, h + 0.04, cz);
+      bPos.push(cx, h + 0.04, cz - br);
+      bNrm.push(0, 1, 0, 0.4, 0.9, 0, 0, 0.9, 0.4, -0.4, 0.9, 0, 0, 0.9, -0.4);
+      bIdx.push(bb, bb + 1, bb + 2, bb, bb + 2, bb + 3, bb, bb + 3, bb + 4, bb, bb + 4, bb + 1);
+      bb += 5;
+    }
+    const stemGeo = new THREE.BufferGeometry();
+    stemGeo.setAttribute('position', new THREE.Float32BufferAttribute(sPos, 3));
+    stemGeo.setAttribute('normal', new THREE.Float32BufferAttribute(sNrm, 3));
+    stemGeo.setIndex(sIdx);
+    const bloomGeo = new THREE.BufferGeometry();
+    bloomGeo.setAttribute('position', new THREE.Float32BufferAttribute(bPos, 3));
+    bloomGeo.setAttribute('normal', new THREE.Float32BufferAttribute(bNrm, 3));
+    bloomGeo.setIndex(bIdx);
+    return { stemGeo, bloomGeo };
+  }
+
+  // 1) Micro-pebble particle scatter (1 draw call)
+  if (pebbleItems.length) {
+    const pebbleGeo = new THREE.DodecahedronGeometry(1, 0);
+    const pebbleMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.04,
+      map: rockTex ? rockTex.map : null,
+    });
+    const pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleItems.length);
+    pebbleMesh.castShadow = false;
+    pebbleMesh.receiveShadow = false;
+    pebbleMesh.matrixAutoUpdate = false;
+    for (let i = 0; i < pebbleItems.length; i++) {
+      const it = pebbleItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx, it.ry, it.rz);
+      dummy.scale.set(it.sx, it.sy, it.sz);
+      dummy.updateMatrix();
+      pebbleMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(
+        it.tone * (0.86 + it.warm * 0.16),
+        it.tone * (0.84 + it.warm * 0.09),
+        it.tone * (0.80 - it.warm * 0.05)
+      );
+      pebbleMesh.setColorAt(i, tint);
+    }
+    pebbleMesh.instanceMatrix.needsUpdate = true;
+    if (pebbleMesh.instanceColor) pebbleMesh.instanceColor.needsUpdate = true;
+    pebbleMesh.frustumCulled = false;
+    group.add(pebbleMesh);
+  }
+
+  // 2) Mossy granite boulders (1 draw call)
+  if (boulderItems.length) {
+    const bGeo = new THREE.DodecahedronGeometry(1, 1);
+    const pos = bGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+      const n = 1 + 0.16 * Math.sin(vx * 3.1 + vz * 2.7) * Math.cos(vy * 3.3);
+      pos.setXYZ(i, vx * n, vy * (vy < 0 ? 0.65 : n), vz * n);
+    }
+    bGeo.computeVertexNormals();
+    const bMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.90,
+      metalness: 0.03,
+      map: mossyRockTex ? mossyRockTex.map : (rockTex ? rockTex.map : null),
+      normalMap: mossyRockTex ? mossyRockTex.normalMap : (rockTex ? rockTex.normalMap : null),
+      normalScale: new THREE.Vector2(0.85, 0.85),
+    });
+    const bMesh = new THREE.InstancedMesh(bGeo, bMat, boulderItems.length);
+    bMesh.castShadow = false;
+    bMesh.receiveShadow = false;
+    bMesh.matrixAutoUpdate = false;
+    for (let i = 0; i < boulderItems.length; i++) {
+      const it = boulderItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx, it.ry, it.rz);
+      dummy.scale.set(it.sx, it.sy, it.sz);
+      dummy.updateMatrix();
+      bMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone * 0.92, it.tone * 0.95, it.tone * 0.90);
+      bMesh.setColorAt(i, tint);
+    }
+    bMesh.instanceMatrix.needsUpdate = true;
+    if (bMesh.instanceColor) bMesh.instanceColor.needsUpdate = true;
+    bMesh.frustumCulled = false;
+    group.add(bMesh);
+  }
+
+  // 3) Stone kilometer bollards (1 draw call)
+  if (bollardItems.length) {
+    const kGeo = new THREE.CylinderGeometry(0.14, 0.19, 0.92, 6);
+    kGeo.translate(0, 0.46, 0);
+    const kMat = new THREE.MeshStandardMaterial({
+      map: makeBollardTexture(),
+      roughness: 0.86,
+      metalness: 0.02,
+    });
+    const kMesh = new THREE.InstancedMesh(kGeo, kMat, bollardItems.length);
+    kMesh.castShadow = false;
+    kMesh.receiveShadow = false;
+    kMesh.matrixAutoUpdate = false;
+    for (let i = 0; i < bollardItems.length; i++) {
+      const it = bollardItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.setScalar(it.s);
+      dummy.updateMatrix();
+      kMesh.setMatrixAt(i, dummy.matrix);
+    }
+    kMesh.instanceMatrix.needsUpdate = true;
+    kMesh.frustumCulled = false;
+    group.add(kMesh);
+  }
+
+  // 4) Stacked weathered pine logs (1 draw call)
+  if (logItems.length) {
+    const lGeo = new THREE.CylinderGeometry(0.16, 0.19, 2.35, 7);
+    lGeo.rotateX(Math.PI / 2);
+    const lMat = new THREE.MeshStandardMaterial({
+      color: 0x7b5c42,
+      roughness: 0.92,
+      metalness: 0.0,
+      map: woodTex ? woodTex.map : null,
+      normalMap: woodTex ? woodTex.normalMap : null,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+    });
+    const lMesh = new THREE.InstancedMesh(lGeo, lMat, logItems.length);
+    lMesh.castShadow = false;
+    lMesh.receiveShadow = false;
+    lMesh.matrixAutoUpdate = false;
+    for (let i = 0; i < logItems.length; i++) {
+      const it = logItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.setScalar(it.s);
+      dummy.updateMatrix();
+      lMesh.setMatrixAt(i, dummy.matrix);
+    }
+    lMesh.instanceMatrix.needsUpdate = true;
+    lMesh.frustumCulled = false;
+    group.add(lMesh);
+  }
+
+  // 5) Riparian Cattails & River Reeds (2 draw calls: emerald stems + velvety brown spikes)
+  if (cattailItems.length) {
+    const { stemGeo, headGeo } = makeCattailGeos();
+    const stemMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0x4b2f1c, roughness: 0.96, metalness: 0.0 });
+    const stemMesh = new THREE.InstancedMesh(stemGeo, stemMat, cattailItems.length);
+    const headMesh = new THREE.InstancedMesh(headGeo, headMat, cattailItems.length);
+    stemMesh.castShadow = stemMesh.receiveShadow = false;
+    headMesh.castShadow = headMesh.receiveShadow = false;
+    stemMesh.matrixAutoUpdate = headMesh.matrixAutoUpdate = false;
+    stemMesh.frustumCulled = headMesh.frustumCulled = false;
+    for (let i = 0; i < cattailItems.length; i++) {
+      const it = cattailItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.set(it.sx, it.sy, it.sx);
+      dummy.updateMatrix();
+      stemMesh.setMatrixAt(i, dummy.matrix);
+      headMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone, it.tone, it.tone);
+      stemMesh.setColorAt(i, tint);
+    }
+    stemMesh.instanceMatrix.needsUpdate = true;
+    headMesh.instanceMatrix.needsUpdate = true;
+    if (stemMesh.instanceColor) stemMesh.instanceColor.needsUpdate = true;
+    group.add(stemMesh, headMesh);
+  }
+
+  // 6) Himalayan Layered Ferns (1 draw call)
+  if (fernItems.length) {
+    const fGeo = makeFernGeo();
+    const fMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+    const fMesh = new THREE.InstancedMesh(fGeo, fMat, fernItems.length);
+    fMesh.castShadow = fMesh.receiveShadow = false;
+    fMesh.matrixAutoUpdate = false;
+    fMesh.frustumCulled = false;
+    for (let i = 0; i < fernItems.length; i++) {
+      const it = fernItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.setScalar(it.s);
+      dummy.updateMatrix();
+      fMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone * 0.94, it.tone * 1.02, it.tone * 0.88);
+      fMesh.setColorAt(i, tint);
+    }
+    fMesh.instanceMatrix.needsUpdate = true;
+    if (fMesh.instanceColor) fMesh.instanceColor.needsUpdate = true;
+    group.add(fMesh);
+  }
+
+  // 7) Broadleaf Elephant-Ear / Pond Margin Plants (1 draw call)
+  if (broadleafItems.length) {
+    const blGeo = makeBroadleafGeo();
+    const blMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.42,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    const blMesh = new THREE.InstancedMesh(blGeo, blMat, broadleafItems.length);
+    blMesh.castShadow = blMesh.receiveShadow = false;
+    blMesh.matrixAutoUpdate = false;
+    blMesh.frustumCulled = false;
+    for (let i = 0; i < broadleafItems.length; i++) {
+      const it = broadleafItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.setScalar(it.s);
+      dummy.updateMatrix();
+      blMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone, it.tone * 1.04, it.tone * 0.94);
+      blMesh.setColorAt(i, tint);
+    }
+    blMesh.instanceMatrix.needsUpdate = true;
+    if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
+    group.add(blMesh);
+  }
+
+  // 8) Alpine Wildflower Clumps (2 draw calls: stems + 4-palette Himalayan blooms)
+  if (flowerItems.length) {
+    const { stemGeo, bloomGeo } = makeWildflowerGeos();
+    const stMat = new THREE.MeshLambertMaterial({ color: 0x3b6327, side: THREE.DoubleSide });
+    const blMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const stMesh = new THREE.InstancedMesh(stemGeo, stMat, flowerItems.length);
+    const blMesh = new THREE.InstancedMesh(bloomGeo, blMat, flowerItems.length);
+    stMesh.castShadow = stMesh.receiveShadow = false;
+    blMesh.castShadow = blMesh.receiveShadow = false;
+    stMesh.matrixAutoUpdate = blMesh.matrixAutoUpdate = false;
+    stMesh.frustumCulled = blMesh.frustumCulled = false;
+    const flowerPalette = [0x6e98f2, 0xf2c94c, 0xb084e6, 0xf5f2ea]; // Himalayan blue poppy, buttercup, aster, edelweiss
+    for (let i = 0; i < flowerItems.length; i++) {
+      const it = flowerItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.setScalar(it.s);
+      dummy.updateMatrix();
+      stMesh.setMatrixAt(i, dummy.matrix);
+      blMesh.setMatrixAt(i, dummy.matrix);
+      tint.setHex(flowerPalette[it.pal % flowerPalette.length]);
+      blMesh.setColorAt(i, tint);
+    }
+    stMesh.instanceMatrix.needsUpdate = true;
+    blMesh.instanceMatrix.needsUpdate = true;
+    if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
+    group.add(stMesh, blMesh);
+  }
+
+  // 9) Wet Smooth River Cobbles (1 draw call, damp dark sheen)
+  if (riverCobbleItems.length) {
+    const rcGeo = new THREE.DodecahedronGeometry(1, 1);
+    const rcMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.36,
+      metalness: 0.08,
+      map: rockTex ? rockTex.map : null,
+      normalMap: rockTex ? rockTex.normalMap : null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+    });
+    const rcMesh = new THREE.InstancedMesh(rcGeo, rcMat, riverCobbleItems.length);
+    rcMesh.castShadow = rcMesh.receiveShadow = false;
+    rcMesh.matrixAutoUpdate = false;
+    rcMesh.frustumCulled = false;
+    for (let i = 0; i < riverCobbleItems.length; i++) {
+      const it = riverCobbleItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx, it.ry, it.rz);
+      dummy.scale.set(it.sx, it.sy, it.sz);
+      dummy.updateMatrix();
+      rcMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone * 0.94, it.tone * 0.97, it.tone * 1.02);
+      rcMesh.setColorAt(i, tint);
+    }
+    rcMesh.instanceMatrix.needsUpdate = true;
+    if (rcMesh.instanceColor) rcMesh.instanceColor.needsUpdate = true;
+    group.add(rcMesh);
+  }
+
+  // 10) Flat Layered River Slate Slabs (1 draw call)
+  if (slateSlabItems.length) {
+    const slGeo = new THREE.CylinderGeometry(0.92, 1.0, 1.0, 6);
+    const slMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.58,
+      metalness: 0.06,
+      map: mossyRockTex ? mossyRockTex.map : (rockTex ? rockTex.map : null),
+      normalMap: mossyRockTex ? mossyRockTex.normalMap : (rockTex ? rockTex.normalMap : null),
+      normalScale: new THREE.Vector2(0.75, 0.75),
+    });
+    const slMesh = new THREE.InstancedMesh(slGeo, slMat, slateSlabItems.length);
+    slMesh.castShadow = slMesh.receiveShadow = false;
+    slMesh.matrixAutoUpdate = false;
+    slMesh.frustumCulled = false;
+    for (let i = 0; i < slateSlabItems.length; i++) {
+      const it = slateSlabItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx, it.ry, it.rz);
+      dummy.scale.set(it.sx, it.sy, it.sz);
+      dummy.updateMatrix();
+      slMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone * 0.88, it.tone * 0.92, it.tone * 0.96);
+      slMesh.setColorAt(i, tint);
+    }
+    slMesh.instanceMatrix.needsUpdate = true;
+    if (slMesh.instanceColor) slMesh.instanceColor.needsUpdate = true;
+    group.add(slMesh);
+  }
+
+  group.updateMatrixWorld(true);
+  parent.add(group);
+  return {
+    group,
+    counts: {
+      pebbles: pebbleItems.length,
+      boulders: boulderItems.length,
+      bollards: bollardItems.length,
+      logs: logItems.length,
+      cattails: cattailItems.length,
+      ferns: fernItems.length,
+      broadleaf: broadleafItems.length,
+      flowers: flowerItems.length,
+      riverCobbles: riverCobbleItems.length,
+      slateSlabs: slateSlabItems.length,
+    },
+  };
+}

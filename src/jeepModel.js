@@ -58,8 +58,8 @@ function makePart(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, ensureUV2) 
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
-  m.castShadow = true;
-  m.receiveShadow = true;
+  m.castShadow = false;
+  m.receiveShadow = false;
   parent.add(m);
   return m;
 }
@@ -483,7 +483,7 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   const spareGroup = new THREE.Group();
   spareGroup.position.set(0.08, 1.34, 1.78);
   const spareTire = makePart(spareGroup, new THREE.CylinderGeometry(0.51, 0.51, 0.34, 24), tireMat, 0, 0, 0, Math.PI / 2, 0, 0, ensureUV2);
-  spareTire.castShadow = true;
+  spareTire.castShadow = false;
   if (sidewallMat) {
     const sw = makePart(spareGroup, new THREE.CircleGeometry(0.505, 24), sidewallMat, 0, 0, 0.172);
     sw.castShadow = false;
@@ -665,8 +665,8 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     const tireGeo = ensureUV2(new THREE.CylinderGeometry(0.51, 0.51, 0.44, 24));
     const tire = new THREE.Mesh(tireGeo, tireMat);
     tire.rotation.z = Math.PI / 2;
-    tire.castShadow = true;
-    tire.receiveShadow = true;
+    tire.castShadow = false;
+    tire.receiveShadow = false;
     spinGroup.add(tire);
     if (sidewallMat) {
       const swOut = new THREE.Mesh(new THREE.CircleGeometry(0.506, 24), sidewallMat);
@@ -743,11 +743,11 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     axle.position.set(0, 0.52, az);
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.94, 8), matteBlackMat);
     tube.rotation.z = Math.PI / 2;
-    tube.castShadow = true;
+    tube.castShadow = false;
     axle.add(tube);
     const diff = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), gunmetalMat);
     diff.position.set(name === 'front' ? 0.18 : 0, 0, 0);
-    diff.castShadow = true;
+    diff.castShadow = false;
     axle.add(diff);
     root.add(axle);
     axles[name] = axle;

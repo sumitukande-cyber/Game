@@ -53,11 +53,14 @@ export function applyTerrainPbrEnhancement(material, waterLevel, { wetHeight = 1
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        // Macro anti-tiling organic variation (breaks up repetitive turf across huge valleys)
+        // Macro anti-tiling + smooth continuous organic soil/mineral variation (zero pixelated grid)
         float mN1 = _tNoise(vTerrainWp.xz * 0.038);
         float mN2 = _tNoise(vTerrainWp.xz * 0.14 + vec2(5.2, -3.7));
+        float gP1 = _tNoise(vTerrainWp.xz * 0.72);
+        float gP2 = _tNoise(vTerrainWp.xz * 2.15 + vec2(-2.9, 4.1));
+        float grainMask = 1.0 + (gP1 - 0.5) * 0.065 + (gP2 - 0.5) * 0.035;
         float macroShade = 1.0 + ((mN1 * 0.65 + mN2 * 0.35) - 0.5) * uBreakup * 2.0;
-        diffuseColor.rgb *= macroShade;
+        diffuseColor.rgb *= macroShade * grainMask;
 
         // Wet darkened riverbanks & submerged pebble beds right near waterline
         float wetNoise = (mN2 - 0.5) * 0.42;
@@ -82,13 +85,14 @@ export function applyTerrainPbrEnhancement(material, waterLevel, { wetHeight = 1
  * Photorealistic animated cascading waterfall GLSL curtain material with sunlit foam streaks,
  * roaring aerated base mist, soft lateral alpha feathering, and horizon fog matching.
  */
-export function createWaterfallShaderMaterial({ fogColor = 0xa8d8f5, fogNear = 66, fogFar = 290, speed = 3.6 } = {}) {
+export function createWaterfallShaderMaterial({ fogColor = 0x9fb0a4, fogNear = 66, fogFar = 290, fogDensity = 0.0076, speed = 3.6 } = {}) {
   const uniforms = {
     uTime: { value: 0 },
     uSpeed: { value: speed },
     uFogColor: { value: new THREE.Color(fogColor) },
     uFogNear: { value: fogNear },
     uFogFar: { value: fogFar },
+    uFogDensity: { value: fogDensity },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms,
@@ -108,6 +112,7 @@ export function createWaterfallShaderMaterial({ fogColor = 0xa8d8f5, fogNear = 6
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform float uFogDensity;
       varying vec2 vUv;
       varying float vFogDepth;
 
@@ -137,7 +142,9 @@ export function createWaterfallShaderMaterial({ fogColor = 0xa8d8f5, fogNear = 6
         vec3 col = mix(waterBlue, foamWhite, clamp(streak * 0.88 + baseMist * 0.52, 0.0, 1.0));
         float alpha = (streak * 0.72 + baseMist * 0.38 + 0.16) * edgeX * (0.45 + 0.55 * topLip);
 
-        float fogF = smoothstep(uFogNear, uFogFar, vFogDepth);
+        float fogF = uFogDensity > 0.0
+          ? clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0)
+          : smoothstep(uFogNear, uFogFar, vFogDepth);
         col = mix(col, uFogColor, fogF);
         gl_FragColor = vec4(col, alpha * (1.0 - fogF * 0.72));
       }

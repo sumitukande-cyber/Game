@@ -15,7 +15,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildMotoTreeGeometries } from './motoVegBuilder.js';
-import { build20xGrassClusterGeometry } from './motoGrassSystem.js';
+import { buildDenseForestFallbackTextures } from './denseForestTerrain.js';
 
 const TREE_SPECS = [
   { id: 'pine', file: './models/tree_pine.glb', swayAmt: 0.42, speed: 1.05, heightBias: 0.35, flutter: 0.06, trunkR: 0.56, emb: 0x0f2013, embI: 0.14 },
@@ -25,16 +25,67 @@ const TREE_SPECS = [
   { id: 'willow', file: './models/tree_willow.glb', swayAmt: 0.62, speed: 0.98, heightBias: 0.30, flutter: 0.14, trunkR: 0.58, emb: 0x122414, embI: 0.15 },
 ];
 
-// 5 uploaded static (still) vertex-colored 3D grass clump GLBs
-const GRASS_SPECS = [
-  { id: 'meadow', file: './models/grass_meadow.glb', emb: 0x152811, embI: 0.14 },
-  { id: 'broadleaf', file: './models/grass_broadleaf.glb', emb: 0x132610, embI: 0.14 },
-  { id: 'dry', file: './models/grass_dry.glb', emb: 0x241e0e, embI: 0.12 },
-  { id: 'short_turf', file: './models/grass_short_turf.glb', emb: 0x142610, embI: 0.13 },
-  { id: 'tall_seed', file: './models/grass_tall_seed.glb', emb: 0x192511, embI: 0.13 },
-];
-
 const MUDDY_ROAD_FILE = './models/muddy_road_tile.glb';
+const DENSE_TERRAIN_FILE = './models/dense-forest-terrain.glb';
+
+/**
+ * Convert a GLB ImageBitmap/HTMLImageElement (flipY=false) into an upright Three.js CanvasTexture
+ * (flipY=true) so procedural Three.js planes/cylinders map v=1 to top and v=0 to bottom cleanly.
+ */
+function toUprightCanvasTexture(srcTex, { repeat = false, alphaBleed = false, maxAniso = 4 } = {}) {
+  const img = srcTex && srcTex.image;
+  if (!img || !(img.width || img.naturalWidth)) return null;
+  const w = img.width || img.naturalWidth;
+  const h = img.height || img.naturalHeight;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+  if (alphaBleed) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    let sumR = 0, sumG = 0, sumB = 0, cnt = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 32) {
+        sumR += data[i];
+        sumG += data[i + 1];
+        sumB += data[i + 2];
+        cnt++;
+      }
+    }
+    const avgR = cnt ? Math.round(sumR / cnt) : 72;
+    const avgG = cnt ? Math.round(sumG / cnt) : 102;
+    const avgB = cnt ? Math.round(sumB / cnt) : 44;
+    bleedAlphaRGB(data, w, h, 4);
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] <= 24) {
+        // Seed far-transparent background pixels with foliage color so mipmaps never bleed black
+        if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0) {
+          data[i] = avgR;
+          data[i + 1] = avgG;
+          data[i + 2] = avgB;
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
+  t.anisotropy = Math.min(maxAniso, 4);
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true;
+  if (repeat) {
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+  } else {
+    t.wrapS = THREE.ClampToEdgeWrapping;
+    t.wrapT = THREE.ClampToEdgeWrapping;
+  }
+  t.needsUpdate = true;
+  return t;
+}
 
 function buildSoftRoadEdgeAlphaMap(width = 128) {
   const c = document.createElement('canvas');
@@ -44,8 +95,8 @@ function buildSoftRoadEdgeAlphaMap(width = 128) {
   for (let x = 0; x < width; x++) {
     const u = x / (width - 1);
     const edge = Math.min(u, 1 - u);
-    // Feather outer 14% smoothly into terrain so road edges never look like hard rectangles
-    const t = Math.max(0, Math.min(1, edge / 0.14));
+    // Feather outer 22% smoothly into terrain so road edges blend organically into grass shoulders
+    const t = Math.max(0, Math.min(1, edge / 0.22));
     const a = t * t * (3 - 2 * t);
     const g = Math.round(a * 255);
     ctx.fillStyle = `rgb(${g},${g},${g})`;
@@ -101,10 +152,10 @@ function configureTex(tex, maxAniso) {
 }
 
 
-/** Fast 2-pass RGB bleed into transparent pixels to prevent dark halo fringes on cutout LOD cards. */
-function bleedAlphaRGB(rgba, w, h) {
+/** Fast multi-pass RGB bleed into transparent pixels to prevent dark halo fringes on cutout LOD cards. */
+function bleedAlphaRGB(rgba, w, h, passes = 4) {
   const copy = new Uint8ClampedArray(rgba);
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     const src = pass === 0 ? rgba : copy;
     const dst = pass === 0 ? copy : rgba;
     for (let y = 0; y < h; y++) {
@@ -309,7 +360,7 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
  */
 export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso = 2, isLowEnd = false, onProgress } = {}) {
   const loader = new GLTFLoader();
-  const total = TREE_SPECS.length + GRASS_SPECS.length + 1;
+  const total = TREE_SPECS.length + 2;
   let loaded = 0;
   const tick = (label) => {
     loaded++;
@@ -319,6 +370,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
   const trees = {};
   const grasses = {};
   let muddyRoad = null;
+  let denseTerrain = null;
 
   await Promise.all([
     ...TREE_SPECS.map(async (spec) => {
@@ -426,56 +478,42 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       };
       tick(`Crafting Moto G57 ${spec.id} tree…`);
     }),
-    ...GRASS_SPECS.map(async (spec) => {
-      const gltf = await loadGlb(loader, spec.file);
-      let mesh = null;
-      gltf.scene.traverse((c) => {
-        if (c.isMesh && !mesh) mesh = c;
-      });
-      if (!mesh) throw new Error(`Missing grass mesh in ${spec.file}`);
+    (async () => {
+      try {
+        const gltf = await loadGlb(loader, DENSE_TERRAIN_FILE);
+        const byMat = {};
+        gltf.scene.traverse((c) => {
+          if (!c.isMesh || !c.material) return;
+          const name = (c.material.name || c.name || '').toLowerCase();
+          if (c.material.map && name) {
+            byMat[name] = c.material.map;
+          }
+        });
+        const fb = buildDenseForestFallbackTextures(maxAniso);
+        const soilTex = toUprightCanvasTexture(byMat.terrain, { repeat: true, maxAniso }) || fb.soilTex;
+        const barkTex = toUprightCanvasTexture(byMat.trunks, { repeat: true, maxAniso }) || fb.barkTex;
+        const canopyTex = toUprightCanvasTexture(byMat.canopy, { repeat: false, alphaBleed: true, maxAniso }) || fb.canopyTex;
+        const fernTex = toUprightCanvasTexture(byMat.ferns, { repeat: false, alphaBleed: true, maxAniso }) || fb.fernTex;
+        const rockTex = toUprightCanvasTexture(byMat.rocks, { repeat: true, maxAniso }) || fb.rockTex;
+        const logTex = toUprightCanvasTexture(byMat.logs, { repeat: true, maxAniso }) || fb.logTex;
 
-      // Build compact 4-clump still 3D grass cluster preserving authentic GLB blade shapes & vertex colors
-      const rawGeo = mesh.geometry;
-      rawGeo.computeBoundingBox();
-      const bb = rawGeo.boundingBox;
-      const baseGeo = rawGeo.clone();
-      if (bb && Math.abs(bb.min.y) > 1e-4) {
-        baseGeo.translate(0, -bb.min.y, 0);
+        // Free heavy 12MB pre-baked static GLB geometries & raw source textures immediately
+        gltf.scene.traverse((c) => {
+          if (c.isMesh) {
+            if (c.geometry) c.geometry.dispose();
+            if (c.material) {
+              if (c.material.map) c.material.map.dispose();
+              c.material.dispose();
+            }
+          }
+        });
+        denseTerrain = { soilTex, barkTex, canopyTex, fernTex, rockTex, logTex };
+      } catch (err) {
+        console.warn('Using procedural dense-forest textures fallback:', err);
+        denseTerrain = buildDenseForestFallbackTextures(maxAniso);
       }
-      if (!baseGeo.attributes.normal) baseGeo.computeVertexNormals();
-      const geo = build20xGrassClusterGeometry(baseGeo, {
-        targetBladesPerClump: 6,
-        clumpsPerCluster: 4,
-        rootSink: 0.025,
-      });
-      baseGeo.dispose();
-      geo.computeBoundingBox();
-      geo.computeBoundingSphere();
-
-      const hasVertexColors = Boolean(geo.attributes.color);
-      const mat = new THREE.MeshLambertMaterial({
-        color: 0xffffff,
-        vertexColors: hasVertexColors,
-        side: THREE.DoubleSide,
-        emissive: new THREE.Color(spec.emb),
-        emissiveIntensity: spec.embI,
-      });
-
-      gltf.scene.traverse((c) => {
-        if (c.isMesh && c.geometry) c.geometry.dispose();
-      });
-
-      const size = geo.boundingBox.getSize(new THREE.Vector3());
-      grasses[spec.id] = {
-        id: spec.id,
-        geometry: geo,
-        material: mat,
-        width: Math.max(size.x, size.z),
-        height: size.y,
-        clumpCount: (geo.userData && geo.userData.clumpCount) || 1,
-      };
-      tick(`Loading still 20x ${spec.id} grass cluster…`);
-    }),
+      tick('Loading dense forest terrain surface…');
+    })(),
     (async () => {
       const gltf = await loadGlb(loader, MUDDY_ROAD_FILE);
       let roadMesh = null;
@@ -521,7 +559,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
     })(),
   ]);
 
-  return { trees, grasses, muddyRoad };
+  return { trees, grasses, muddyRoad, denseTerrain };
 }
 
 

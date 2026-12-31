@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tall dense forest terrain</title>
+<meta name="claude:search" content="A real-time 3D forest terrain with tall pines, ferns, rocks and a winding dirt trail. Drag to look around, walk the trail, switch to an aerial view and change how densely the ground is filled.">
+<style>
+:root{color-scheme:light;--bar:#e8ede4;--ink:#1d2a1f}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bar:#1d2a1f;--ink:#e8ede4}}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bar);color:var(--ink);font:14px system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:0;right:0;bottom:0;background:var(--bar);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+button{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--ink);border-radius:6px;padding:8px 14px}
+label{display:flex;gap:6px;align-items:center;flex:1;min-width:170px}
+input{flex:1}
+</style>
+</head>
+<body>
+<div id="ui">
+<button id="walk">Walk</button><button id="view">Aerial view</button>
+<label>Fill <input id="fill" type="range" min="20" max="100" value="80"><span id="pct">80%</span></label>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,S=170;
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const trail=z=>13*Math.sin(z/29)+5*Math.sin(z/11);
+const height=(x,z)=>3*Math.sin(x/23)*Math.cos(z/31)+1.2*Math.sin((x+z)/9)+.25*Math.sin(x/2.3)*Math.sin(z/2.7);
+const scene=new T.Scene(),haze=0x9fb0a4;
+scene.background=new T.Color(haze);scene.fog=new T.FogExp2(haze,.019);
+const cam=new T.PerspectiveCamera(68,1,.1,500);
+const R=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+R.setPixelRatio(Math.min(devicePixelRatio,1.5));R.outputEncoding=T.sRGBEncoding;
+R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.15;
+document.body.prepend(R.domElement);
+scene.add(new T.HemisphereLight(0xdfeaff,0x3a3322,.95));
+const sun=new T.DirectionalLight(0xffe2b0,1.5);sun.position.set(40,70,20);scene.add(sun);
+
+function tex(w,h,draw,rep){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);
+ const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;
+ if(rep){t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep[0],rep[1])}return t}
+function speckle(g,w,h,cols,n,lx,ly){for(let i=0;i<n;i++){g.fillStyle=cols[rnd()*cols.length|0];g.fillRect(rnd()*w,rnd()*h,1+rnd()*lx,1+rnd()*ly)}}
+const bark=tex(128,256,(g,w,h)=>{g.fillStyle='#4a392b';g.fillRect(0,0,w,h);speckle(g,w,h,['#2a1f17','#6b533d','#3b2d21','#7d6a52'],2600,3,18)},[2,5]);
+const soil=tex(512,512,(g,w,h)=>{g.fillStyle='#3d3a22';g.fillRect(0,0,w,h);speckle(g,w,h,['#2b2617','#56522a','#6e5531','#34431f','#80683c'],22000,5,4)},[28,28]);
+function leaf(cols,frond){return tex(256,256,g=>{g.lineCap='round';
+ for(let i=0;i<(frond?46:420);i++){const t=rnd(),y=frond?250-i*5:20+t*225,side=i%2?1:-1;
+  const spread=frond?90*(1-i/50):15+t*105,x=128+side*(frond?2:rnd()*spread);
+  g.strokeStyle=cols[rnd()*cols.length|0];g.lineWidth=frond?7:3;
+  g.beginPath();g.moveTo(x,y);g.lineTo(x+side*(frond?spread:18),y+(frond?-18:10+rnd()*12));g.stroke()}
+ g.strokeStyle=cols[0];g.lineWidth=4;g.beginPath();g.moveTo(128,8);g.lineTo(128,256);g.stroke()})}
+
+// merge textured quads into one geometry
+function merge(list){const p=[],n=[],u=[];for(const g of list){const a=g.toNonIndexed();p.push(...a.attributes.position.array);n.push(...a.attributes.normal.array);u.push(...a.attributes.uv.array)}
+ const m=new T.BufferGeometry();m.setAttribute('position',new T.Float32BufferAttribute(p,3));m.setAttribute('normal',new T.Float32BufferAttribute(n,3));m.setAttribute('uv',new T.Float32BufferAttribute(u,2));return m}
+const up=g=>{const n=g.attributes.normal;for(let i=0;i<n.count;i++)n.setXYZ(i,0,1,0);return g};
+const crown=[];
+for(let k=0;k<13;k++){const y=7+k*1.35,len=4.2*(1-k/15);
+ for(let b=0;b<4;b++){const q=new T.PlaneGeometry(len*.95,len);q.translate(0,-len/2,0);q.rotateX(-1.18);q.rotateY(b*1.57+k*.7);q.translate(0,y,0);crown.push(up(q))}}
+for(let b=0;b<2;b++){const q=new T.PlaneGeometry(2,4);q.translate(0,25,0);q.rotateY(b*1.57);crown.push(up(q))}
+const fern=[];for(let b=0;b<6;b++){const q=new T.PlaneGeometry(.9,1.4);q.translate(0,.7,0);q.rotateX(-.85);q.rotateY(b*1.05);fern.push(up(q))}
+const foliageMat=(map,color)=>new T.MeshLambertMaterial({map,color,alphaTest:.4,side:T.DoubleSide});
+
+const ground=new T.PlaneGeometry(S+80,S+80,250,250);ground.rotateX(-Math.PI/2);
+const gp=ground.attributes.position,col=[];
+for(let i=0;i<gp.count;i++){const x=gp.getX(i),z=gp.getZ(i);gp.setY(i,height(x,z));
+ const d=Math.min(1,Math.max(0,(Math.abs(x-trail(z))-1.6)/2));col.push(2.1-1.1*d,1.6-.6*d,1.3-.3*d)}
+ground.setAttribute('color',new T.Float32BufferAttribute(col,3));ground.computeVertexNormals();
+scene.add(new T.Mesh(ground,new T.MeshStandardMaterial({map:soil,vertexColors:true,roughness:1})));
+
+// jittered grid, shuffled so the fill slider thins evenly
+function slots(step,clear){const a=[];for(let x=-S/2;x<S/2;x+=step)for(let z=-S/2;z<S/2;z+=step){
+ const px=x+rnd()*step,pz=z+rnd()*step;if(Math.abs(px-trail(pz))>clear)a.push([px,pz])}
+ for(let i=a.length-1;i>0;i--){const j=rnd()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a}
+const layers=[],o=new T.Object3D(),c=new T.Color();
+function plant(pts,parts,lo,hi,sink,lean){const meshes=parts.map(([g,m])=>new T.InstancedMesh(g,m,pts.length));
+ pts.forEach(([x,z],i)=>{const s=lo+rnd()*(hi-lo);o.position.set(x,height(x,z)-sink,z);o.scale.set(s,s*(.85+rnd()*.35),s);
+  o.rotation.set((rnd()-.5)*lean,rnd()*6.28,(rnd()-.5)*lean);o.updateMatrix();c.setHSL(.22+rnd()*.08,.15,.7+rnd()*.3);
+  meshes.forEach(m=>{m.setMatrixAt(i,o.matrix);m.setColorAt(i,c)})});
+ meshes.forEach(m=>{m.frustumCulled=false;scene.add(m)});layers.push({meshes,n:pts.length})}
+const trunk=new T.CylinderGeometry(.1,.48,26,9,1,true);trunk.translate(0,13,0);
+plant(slots(4.3,4.5),[[trunk,new T.MeshStandardMaterial({map:bark,roughness:1})],[merge(crown),foliageMat(leaf(['#26391d','#36522a','#476331','#1d2e19']),0xffffff)]],.6,1.25,.3,.05);
+const fmap=leaf(['#4c6b25','#6a8a32','#85993d'],true),fg=merge(fern);
+plant(slots(1.7,2.4),[[fg,foliageMat(fmap,0xffffff)]],.4,1.3,.05,.2);
+plant(slots(6,5),[[fg,foliageMat(fmap,0xb5c690)]],1.8,2.8,.1,.1);
+const rock=new T.DodecahedronGeometry(.6,1),rp=rock.attributes.position;
+for(let i=0;i<rp.count;i++){const x=rp.getX(i),y=rp.getY(i),z=rp.getZ(i),k=1+.22*Math.sin(x*9+y*7)*Math.cos(z*8);rp.setXYZ(i,x*k,y*k*.65,z*k)}
+rock.computeVertexNormals();
+plant(slots(7,2.6),[[rock,new T.MeshStandardMaterial({color:0x77786c,map:soil.clone(),roughness:.95,flatShading:true})]],.3,1.7,.1,.5);
+const log=new T.CylinderGeometry(.3,.36,5,9);log.rotateZ(Math.PI/2);
+plant(slots(14,6),[[log,new T.MeshStandardMaterial({map:bark,roughness:1})]],.6,1.3,-.15,.1);
+scene.children.forEach(m=>{if(m.material&&m.material.map)m.material.map.needsUpdate=true});
+
+const fill=document.getElementById('fill');
+function setFill(){const f=fill.value/100;layers.forEach(l=>l.meshes.forEach(m=>m.count=Math.round(l.n*f)));document.getElementById('pct').textContent=fill.value+'%'}
+fill.oninput=setFill;setFill();
+let yaw=Math.PI,pitch=.12,z=-60,dir=1,walking=false,aerial=false,px=null,py=0;
+const el=R.domElement;
+el.onpointerdown=e=>{px=e.clientX;py=e.clientY;el.setPointerCapture(e.pointerId)};
+el.onpointerup=el.onpointercancel=()=>px=null;
+el.onpointermove=e=>{if(px===null)return;yaw+=(e.clientX-px)*.005;pitch=Math.max(-1.2,Math.min(1.3,pitch+(e.clientY-py)*.004));px=e.clientX;py=e.clientY};
+const wb=document.getElementById('walk'),vb=document.getElementById('view');
+wb.onclick=()=>{walking=!walking;wb.textContent=walking?'Stop':'Walk'};
+vb.onclick=()=>{aerial=!aerial;pitch=aerial?-.55:.12;vb.textContent=aerial?'Ground view':'Aerial view'};
+function size(){R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',size);size();
+let last=0;
+R.setAnimationLoop(t=>{const dt=Math.min(.05,(t-last)/1000);last=t;
+ if(walking){z+=dir*3.5*dt;if(Math.abs(z)>70){dir=-dir;z=Math.sign(z)*70;yaw+=Math.PI}}
+ const x=trail(z);cam.position.set(x,height(x,z)+(aerial?55:1.8),z);
+ scene.fog.density=aerial?.006:.019;
+ cam.rotation.set(pitch,yaw,0,'YXZ');R.render(scene,cam)});
+</script>
+</body>
+</html>

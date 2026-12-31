@@ -346,15 +346,14 @@ export function buildGrassChunkBuffers(
 
 const CLUSTER_CLUMP_OFFSETS = [
   [0.0, 0.0, 0.0, 1.0, 1.0],
-  [0.36, 0.22, 1.57, 0.94, 0.92],
-  [-0.34, 0.26, 3.21, 0.98, 1.04],
-  [0.06, -0.38, 4.79, 0.90, 0.88],
+  [0.24, 0.15, 1.57, 0.94, 0.92],
+  [-0.22, 0.17, 3.21, 0.98, 1.04],
+  [0.04, -0.24, 4.79, 0.90, 0.88],
 ];
 
 /**
  * Builds a compact 4-clump 3D grass cluster geometry from a single high-poly grass GLB.
- * Preserves authentic GLB blade shapes & vertex colors while multiplying visible land coverage 4x
- * per instance at lower total triangle cost per clump.
+ * Preserves authentic GLB blade shapes & vertex colors with root-to-tip AO and natural outward arch.
  */
 export function build20xGrassClusterGeometry(
   srcGeo,
@@ -397,6 +396,11 @@ export function build20xGrassClusterGeometry(
   const nrmSrc = nrmAttr ? nrmAttr.array : null;
   const colSrc = colAttr ? colAttr.array : null;
 
+  let maxPy = 0.08;
+  for (let i = 1; i < posSrc.length; i += 3) {
+    if (posSrc[i] > maxPy) maxPy = posSrc[i];
+  }
+
   let vOut = 0;
   let iOut = 0;
 
@@ -413,9 +417,13 @@ export function build20xGrassClusterGeometry(
 
       for (let vi = 0; vi < vertsPerBlade; vi++) {
         const sIdx = (srcVertBase + vi) * 3;
-        const px = posSrc[sIdx] * scW;
-        const py = posSrc[sIdx + 1] * scH - rootSink;
-        const pz = posSrc[sIdx + 2] * scW;
+        const rawY = posSrc[sIdx + 1];
+        const hFrac = Math.max(0, Math.min(1, rawY / maxPy));
+        // Subtle botanical outward splay toward blade tips so tufts look soft & organic
+        const splay = 1.0 + Math.pow(hFrac, 1.45) * 0.22;
+        const px = posSrc[sIdx] * scW * splay;
+        const py = rawY * scH - rootSink;
+        const pz = posSrc[sIdx + 2] * scW * splay;
 
         const dIdx = vOut * 3;
         positions[dIdx] = ox + px * cy + pz * sy;
@@ -426,9 +434,16 @@ export function build20xGrassClusterGeometry(
           const nx = nrmSrc[sIdx];
           const ny = nrmSrc[sIdx + 1];
           const nz = nrmSrc[sIdx + 2];
-          normals[dIdx] = nx * cy + nz * sy;
-          normals[dIdx + 1] = ny;
-          normals[dIdx + 2] = -nx * sy + nz * cy;
+          const rnx = nx * cy + nz * sy;
+          const rnz = -nx * sy + nz * cy;
+          // Blend blade normals slightly upward so grass catches bright sky daylight instead of dark backfaces
+          const bnx = rnx * 0.68;
+          const bny = ny * 0.62 + 0.42;
+          const bnz = rnz * 0.68;
+          const bLen = Math.hypot(bnx, bny, bnz) || 1;
+          normals[dIdx] = bnx / bLen;
+          normals[dIdx + 1] = bny / bLen;
+          normals[dIdx + 2] = bnz / bLen;
         } else {
           normals[dIdx] = 0;
           normals[dIdx + 1] = 1;
@@ -436,7 +451,9 @@ export function build20xGrassClusterGeometry(
         }
 
         if (colors && colSrc) {
-          const tone = 0.94 + ((ci + bi) % 3) * 0.05;
+          // Soft botanical root-to-tip ambient occlusion + sunlit tip lift (zero muddy black patches)
+          const aoShade = 0.66 + 0.48 * Math.pow(hFrac, 0.68);
+          const tone = (0.96 + ((ci + bi) % 3) * 0.05) * aoShade;
           colors[dIdx] = Math.min(1, colSrc[sIdx] * tone);
           colors[dIdx + 1] = Math.min(1, colSrc[sIdx + 1] * tone);
           colors[dIdx + 2] = Math.min(1, colSrc[sIdx + 2] * tone);
@@ -528,7 +545,7 @@ export function generate20xGrassFieldSpec({
     totalTufts++;
   };
 
-  // 1. Dense full-terrain 20x grass carpet across all valid off-road land
+  // 1. Dense full-terrain 20x grass carpet across all valid off-road land (smooth height transition at road verges)
   for (let gx = minX; gx <= maxX; gx += effStep) {
     for (let gz = minZ; gz <= maxZ; gz += effStep) {
       const x = gx + (rng() - 0.5) * effStep * 0.88;
@@ -537,13 +554,14 @@ export function generate20xGrassFieldSpec({
       if (h < waterLevel + minAboveWater || h > maxAlt) continue;
       if (skipPoint && skipPoint(x, z)) continue;
       const rd = roadDistAt(x, z);
-      if (rd < roadHalfW + 0.22) continue;
+      if (rd < roadHalfW + 0.48) continue;
+      const vergeTaper = Math.max(0.45, Math.min(1.0, (rd - (roadHalfW + 0.35)) / 1.8));
       const sizeScale = 0.90 + rng() * 0.46;
-      pushTuft(x, z, 0.74 * sizeScale, 0.54 * sizeScale * (0.85 + rng() * 0.36));
+      pushTuft(x, z, 0.78 * sizeScale, 0.54 * sizeScale * vergeTaper * (0.85 + rng() * 0.36));
     }
   }
 
-  // 2. Extra thick roadside & riverbank edging framing every trail closely
+  // 2. Lush roadside & riverbank edging transitioning smoothly from shoulder turf into tall field grass
   const vergeSkip = densityScale < 0.5 ? 2 : 1;
   for (let ci = 0; ci < curves.length; ci++) {
     const c = curves[ci];
@@ -557,16 +575,18 @@ export function generate20xGrassFieldSpec({
       for (const side of [-1, 1]) {
         const subCount = densityScale >= 0.8 ? 3 : 2;
         for (let s = 0; s < subCount; s++) {
-          const lat = roadHalfW + 0.30 + rng() * 2.8;
+          const lat = roadHalfW + 0.52 + rng() * 2.6;
           const x = p.x + nx * side * lat + (rng() - 0.5) * 1.1;
           const z = p.z + nz * side * lat + (rng() - 0.5) * 1.1;
           const h = hAt(x, z);
           if (h < waterLevel + minAboveWater || h > maxAlt) continue;
           if (skipPoint && skipPoint(x, z)) continue;
-          if (roadDistAt(x, z) < roadHalfW + 0.18) continue;
-          const sc = 0.85 + rng() * 0.44;
-          const sp = rng() < 0.32 ? 0 : (rng() < 0.58 ? 1 : (rng() < 0.80 ? 3 : (rng() < 0.92 ? 2 : 4)));
-          pushTuft(x, z, 0.92 * sc, 0.48 * sc, sp);
+          const rd = roadDistAt(x, z);
+          if (rd < roadHalfW + 0.46) continue;
+          const vergeTaper = Math.max(0.42, Math.min(1.0, (rd - (roadHalfW + 0.35)) / 1.8));
+          const sc = 0.86 + rng() * 0.44;
+          const sp = rng() < 0.28 ? 0 : (rng() < 0.58 ? 1 : (rng() < 0.82 ? 3 : (rng() < 0.93 ? 2 : 4)));
+          pushTuft(x, z, 0.94 * sc, 0.48 * sc * vergeTaper, sp);
         }
       }
     }
@@ -580,13 +600,13 @@ export function generate20xGrassFieldSpec({
 }
 
 const SPECIES_ORDER = ['meadow', 'broadleaf', 'dry', 'short_turf', 'tall_seed'];
-// Scale multipliers tuned to each uploaded GLB's real bounding height (0.13m..0.81m)
+// Natural broad-leaf & tall alpine meadow proportions (zero vertical needle stretch; tall ~3/4 car height in meadow/dry/tall_seed)
 const SPECIES_SCALE = [
-  [1.18, 1.05], // meadow     (0.41m tall)
-  [1.35, 1.25], // broadleaf  (0.20m tall)
-  [1.15, 1.05], // dry        (0.40m tall)
-  [1.65, 1.45], // short_turf (0.13m tall)
-  [0.95, 0.88], // tall_seed  (0.81m tall)
+  [2.45, 2.95], // meadow     (~1.60m lush wide meadow tussocks, ~3/4 car height)
+  [2.55, 3.80], // broadleaf  (~1.00m leafy mid-story)
+  [2.40, 3.05], // dry        (~1.65m tall golden-olive highland grass)
+  [2.65, 4.30], // short_turf (~0.75m lush ground-cover carpet)
+  [2.05, 1.95], // tall_seed  (~1.88m tall alpine stalks)
 ];
 
 /**
@@ -662,7 +682,7 @@ export function createMotoGrassField(parentGroup, opts) {
         const t = list[k];
         const wScale = (0.95 + (t.w / 0.85) * 0.48) * swMult * clusterWAdjust;
         const hScale = (0.90 + (t.h / 0.56) * 0.42) * shMult;
-        const footR = Math.max(isCluster ? 0.34 : 0.24, model.width * (isCluster ? 0.42 : 0.36) * wScale);
+        const footR = Math.min(0.85, Math.max(isCluster ? 0.34 : 0.24, model.width * (isCluster ? 0.42 : 0.36) * wScale));
         const anchor = computeTuftGroundAnchor(t.x, t.z, footR, hAt, isCluster ? 0.065 : 0.032);
 
         // Align tightly to mountain slopes so multi-clump patches hug ground with zero floating edges

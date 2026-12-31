@@ -102,7 +102,7 @@ test('real physics loop: keeping gas held after hitting a house half-way does no
   for (let i = 0; i < 60; i++) {
     stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, query, 1 / 60);
   }
-  assert.ok(hut.hp < 1.0 && hut.hp > 0.25, `expected hut partially damaged, got hp=${hut.hp}`);
+  assert.ok(hut.hp < 1.0 && hut.hp > 0.15, `expected hut partially damaged, got hp=${hut.hp}`);
   assert.equal(hut.broken, false, 'holding RACE against a half-destroyed house must NOT finish destroying it');
   const hpAfterFirstHit = hut.hp;
   const dmgAfterFirstHit = s.carDamage;

@@ -714,7 +714,7 @@ test('airborne quadratic drag slows vehicle naturally and allows full 360-degree
   const dmgBefore = s.carDamage;
   stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery(), 0.03);
   assert.equal(s.flipped, true, 'upside-down landing must flag vehicle as flipped');
-  assert.ok(s.carDamage > dmgBefore + 0.2, `upside-down roof slam must deal strong rollover damage, got delta=${(s.carDamage - dmgBefore).toFixed(3)}`);
+  assert.equal(s.carDamage, dmgBefore, `landing damage must be disabled even on roof slam, got delta=${(s.carDamage - dmgBefore).toFixed(3)}`);
 
   for (let i = 0; i < 30; i++) {
     stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery(), 0.04);
@@ -753,4 +753,145 @@ test('heavy road-planted setup stays grounded over high-speed undulations & ston
   assert.equal(airFrames, 0, `expected heavy downforce & suspension to stay planted over undulations at 30 m/s, got ${airFrames} airborne frames`);
   assert.equal(s.bestAirTime, 0, 'expected zero sustained airtime on undulating off-road terrain');
 });
+
+test('progressive speed build-up and smooth turning at high speed remain flat and controlled', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+  // Full-throttle pull builds speed progressively through gears instead of instant top-speed jump
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 110, 1 / 60);
+  const vAt1_8s = s.v;
+  assert.ok(
+    vAt1_8s >= 13.0 && vAt1_8s <= 19.5,
+    `expected progressive mid-gear speed (13..19.5 m/s in 1.8s), got ${vAt1_8s.toFixed(2)}`
+  );
+  // Continuing throttle continues building progressively toward high speed
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 180, 1 / 60);
+  assert.ok(s.v > vAt1_8s + 7.5, `expected continued progressive build-up from ${vAt1_8s.toFixed(2)} -> ${s.v.toFixed(2)}`);
+
+  // Quick S-bend steering reversal at speed must turn crisply without flipping or oscillating wildly
+  let maxRoll = 0;
+  let yawAfterRight = s.a;
+  for (let i = 0; i < 45; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0.85 }, q, 1 / 60);
+    maxRoll = Math.max(maxRoll, Math.abs(s.roll));
+  }
+  yawAfterRight = s.a;
+  assert.ok(yawAfterRight > 0.35, `expected quick high-speed turn response, got yaw=${yawAfterRight.toFixed(3)}`);
+  for (let i = 0; i < 55; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: -0.85 }, q, 1 / 60);
+    maxRoll = Math.max(maxRoll, Math.abs(s.roll));
+  }
+  assert.ok(s.a < yawAfterRight - 0.35, `expected smooth responsive counter-turn, got yaw=${s.a.toFixed(3)} vs ${yawAfterRight.toFixed(3)}`);
+  assert.equal(s.flipped, false, 'smooth high-speed S-bend must never flip the heavy chassis');
+  assert.ok(maxRoll < 0.22, `expected low planted roll (<0.22 rad) in fast S-bend, got ${maxRoll.toFixed(3)}`);
+});
+
+test('hard upright drop landing causes zero landing damage while compressing suspension', () => {
+  const s = createVehicleState(0, 0, 9.0, 0);
+  s.airborne = true;
+  s.vy = -12.0;
+  s.vz = -18.0;
+  s.v = 18.0;
+  const q = flatQuery();
+  let sawGround = false;
+  let maxComp = 0;
+  for (let i = 0; i < 120; i++) {
+    stepVehiclePhysics(s, { gas: 0, brk: 0, steerTarget: 0 }, q, 1 / 60);
+    if (!s.airborne) sawGround = true;
+    const c = Math.max(s.wheelComp.FL, s.wheelComp.FR, s.wheelComp.RL, s.wheelComp.RR);
+    if (c > maxComp) maxComp = c;
+  }
+  assert.equal(sawGround, true, 'expected vehicle to touch down on flat ground');
+  assert.ok(maxComp > 0.15, `expected suspension to absorb hard landing, got maxComp=${maxComp.toFixed(3)}`);
+  assert.equal(s.carDamage, 0, `expected zero landing damage after hard upright drop, got ${s.carDamage}`);
+});
+
+test('hitting a tree trunk releases immediately when reversing or steering away without sticking', () => {
+  const tree = { x: 0, z: -8, r: 0.9, type: 'pine', permanent: true, hp: 1, broken: false, sW: 1.4, sH: 1.5, canopyBaseY: 3.4, maxBranches: 2, branchesBroken: 0 };
+  const q = flatQuery({ obstacles: [tree] });
+
+  // Drive straight into the tree trunk and confirm clean instant reverse release
+  const s = createVehicleState(0, -1, 0, 0);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 65, 1 / 60);
+  const zAtImpact = s.z;
+  assert.ok(zAtImpact < -4.5, `expected car to reach tree trunk contact zone, got z=${zAtImpact.toFixed(2)}`);
+  runSteps(s, { gas: 0, brk: 1, steerTarget: 0 }, q, 90, 1 / 60);
+  assert.ok(s.z > zAtImpact + 2.5, `expected car to reverse cleanly off tree trunk, z went ${zAtImpact.toFixed(2)} -> ${s.z.toFixed(2)}`);
+
+  // Slightly off-center hit + holding gas while steering away releases cleanly around the trunk
+  const s2 = createVehicleState(0.5, -1, 0, 0);
+  runSteps(s2, { gas: 1, brk: 0, steerTarget: 0 }, q, 60, 1 / 60);
+  const z2 = s2.z;
+  runSteps(s2, { gas: 1, brk: 0, steerTarget: 0.9 }, q, 90, 1 / 60);
+  assert.ok(s2.x > 1.8 && s2.z < z2 - 0.8, `expected car to steer cleanly free around tree trunk, got x=${s2.x.toFixed(2)}, z=${s2.z.toFixed(2)}`);
+});
+
+test('tree branches only break inside the green canopy and cap strictly per tree', () => {
+  const tree = { x: 0, z: -10, r: 0.9, type: 'pine', permanent: true, hp: 1, broken: false, sW: 1.6, sH: 1.6, canopyBaseY: 3.6, maxBranches: 2, branchesBroken: 0 };
+  const q = flatQuery({ obstacles: [tree] });
+
+  // Case A: Ground-level scrape below green canopy (yHi = 2.15 < canopyBaseY = 3.6) -> ZERO branches or leaves!
+  const lowCar = createVehicleState(2.3, -2, 0, 0);
+  let lowBranches = 0;
+  let lowLeaves = 0;
+  for (let i = 0; i < 60; i++) {
+    stepVehiclePhysics(lowCar, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 30);
+    for (const ev of lowCar.hitEvents) {
+      if (ev.branchSnap || ev.type === 'treeBranch') lowBranches++;
+      if (ev.leafPush || ev.type === 'treeLeaf') lowLeaves++;
+    }
+  }
+  assert.equal(lowBranches, 0, `bare trunk / below-canopy pass must snap 0 branches, got ${lowBranches}`);
+  assert.equal(lowLeaves, 0, `bare trunk / below-canopy pass must emit 0 leaf pushes, got ${lowLeaves}`);
+
+  // Case B: Repeated passes directly through green canopy -> snaps strictly <= maxBranches (2), never unlimited!
+  let totalBranches = 0;
+  for (let pass = 0; pass < 6; pass++) {
+    const airCar = createVehicleState(2.8, -10.2, 6.2, 0);
+    airCar.airborne = true;
+    airCar.vz = -8;
+    airCar.vy = -4;
+    airCar.v = 8;
+    for (let i = 0; i < 20; i++) {
+      stepVehiclePhysics(airCar, { gas: 0, brk: 0, steerTarget: 0 }, q, 0.04);
+      for (const ev of airCar.hitEvents) {
+        if (ev.branchSnap || ev.type === 'treeBranch') totalBranches++;
+      }
+    }
+  }
+  assert.ok(totalBranches >= 1 && totalBranches <= 2, `expected finite branch snaps (1..2), got ${totalBranches}`);
+});
+
+test('stones shorter than car ground clearance act as hard solid terrain without blocking or damage', () => {
+  // Wide stone under right wheel track (r = 1.2m, height = 0.42m < 0.56m ground clearance)
+  const lowStone = { x: 0.98, z: -6, r: 1.2, height: 0.42, type: 'rock', hp: 1, broken: false };
+  const s = createVehicleState(0, 0, 0, 0);
+  // Rigid hard terrain check even with soft stoneBumpDampMult = 0.4
+  const q = flatQuery({ obstacles: [lowStone], stoneBumpDampMult: 0.4 });
+  let maxWheelGround = 0;
+  for (let i = 0; i < 110; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 60);
+    maxWheelGround = Math.max(maxWheelGround, s.wheelGround.FL, s.wheelGround.FR, s.wheelGround.RL, s.wheelGround.RR);
+  }
+  assert.ok(s.z < -10, `low stone below clearance must let car drive straight over it, got z=${s.z.toFixed(2)}`);
+  assert.equal(s.carDamage, 0, `low stone below clearance must deal 0 damage, got ${s.carDamage}`);
+  assert.ok(maxWheelGround >= 0.36, `wheels must climb rigidly over full hard stone height, got maxWheelGround=${maxWheelGround.toFixed(3)}`);
+});
+
+test('smooth variable steering scales monotonically from gentle lane nudge to full lock', () => {
+  const driveWithSteer = (steerInput) => {
+    const s = createVehicleState(0, 0, 0, 0);
+    const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+    s.vz = -16; s.v = 16;
+    runSteps(s, { gas: 1, brk: 0, steerTarget: steerInput }, q, 30, 1 / 60);
+    return { yaw: s.a, steerRad: s.steerRad };
+  };
+  const gentle = driveWithSteer(0.25);
+  const medium = driveWithSteer(0.55);
+  const full = driveWithSteer(1.0);
+  assert.ok(gentle.yaw > 0.01 && gentle.yaw < medium.yaw * 0.65, `gentle (${gentle.yaw.toFixed(3)}) should be softer than medium (${medium.yaw.toFixed(3)})`);
+  assert.ok(medium.yaw < full.yaw * 0.72, `medium (${medium.yaw.toFixed(3)}) should be softer than full lock (${full.yaw.toFixed(3)})`);
+  assert.ok(full.yaw > 0.25, `full lock turning strength must stay strong, got ${full.yaw.toFixed(3)}`);
+});
+
 

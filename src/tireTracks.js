@@ -17,38 +17,36 @@ function createTireTreadTexture() {
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, size, size);
 
-  // Soft outer dirt-disturbance halo so edges blend naturally into road/grass
+  // Subtle dual-shoulder tread ribbon with soft outer feathering (no giant black ladder gaps)
   const grad = ctx.createLinearGradient(0, 0, size, 0);
   grad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
-  grad.addColorStop(0.14, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(0.28, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.46, 'rgba(255,255,255,0.35)');
-  grad.addColorStop(0.50, 'rgba(255,255,255,0.18)');
-  grad.addColorStop(0.54, 'rgba(255,255,255,0.35)');
-  grad.addColorStop(0.72, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.86, 'rgba(255,255,255,0.55)');
+  grad.addColorStop(0.16, 'rgba(255,255,255,0.38)');
+  grad.addColorStop(0.32, 'rgba(255,255,255,0.72)');
+  grad.addColorStop(0.46, 'rgba(255,255,255,0.42)');
+  grad.addColorStop(0.50, 'rgba(255,255,255,0.28)');
+  grad.addColorStop(0.54, 'rgba(255,255,255,0.42)');
+  grad.addColorStop(0.68, 'rgba(255,255,255,0.72)');
+  grad.addColorStop(0.84, 'rgba(255,255,255,0.38)');
   grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  // Carve crisp knobby off-road chevron lug scratches across the band
+  // Fine gentle chevron tread modulation (soft alpha variation, not dark cutout stripes)
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = 'rgba(0,0,0,0.62)';
-  for (let y = 0; y < size; y += 16) {
-    // Left chevron gap
+  ctx.fillStyle = 'rgba(0,0,0,0.24)';
+  for (let y = 0; y < size; y += 8) {
     ctx.beginPath();
-    ctx.moveTo(10, y);
-    ctx.lineTo(58, y + 6);
-    ctx.lineTo(58, y + 11);
-    ctx.lineTo(10, y + 5);
+    ctx.moveTo(16, y);
+    ctx.lineTo(58, y + 3);
+    ctx.lineTo(58, y + 5.5);
+    ctx.lineTo(16, y + 2.5);
     ctx.closePath();
     ctx.fill();
-    // Right chevron gap (staggered)
     ctx.beginPath();
-    ctx.moveTo(118, y + 8);
-    ctx.lineTo(70, y + 14);
-    ctx.lineTo(70, y + 19);
-    ctx.lineTo(118, y + 13);
+    ctx.moveTo(112, y + 4);
+    ctx.lineTo(70, y + 7);
+    ctx.lineTo(70, y + 9.5);
+    ctx.lineTo(112, y + 6.5);
     ctx.closePath();
     ctx.fill();
   }
@@ -95,9 +93,10 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: treadTex },
-      uFogColor: { value: new THREE.Color(0xcad2da) },
+      uFogColor: { value: new THREE.Color(0x9fb0a4) },
       uFogNear: { value: 52.0 },
       uFogFar: { value: 210.0 },
+      uFogDensity: { value: 0.0076 },
     },
     vertexShader: /* glsl */ `
       attribute vec4 color;
@@ -117,6 +116,7 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
+      uniform float uFogDensity;
       varying vec2 vUv;
       varying vec4 vTrackColor;
       varying float vFogDepth;
@@ -124,7 +124,9 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
         vec4 tex = texture2D(uMap, vUv);
         float a = tex.a * vTrackColor.a;
         if (a <= 0.01) discard;
-        float fogF = smoothstep(uFogNear, uFogFar, vFogDepth);
+        float fogF = uFogDensity > 0.0
+          ? clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0)
+          : smoothstep(uFogNear, uFogFar, vFogDepth);
         vec3 col = mix(vTrackColor.rgb, uFogColor, fogF);
         gl_FragColor = vec4(col, a);
       }
@@ -200,35 +202,36 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       const isGravel = surfName === 'gravel';
       const isRoad = surfName === 'road' || (!vs.surface && query.onRoadAt(wx, wz));
 
-      // Tire width widens when skidding or digging deep ruts in mud/snow/gravel
-      const halfW = 0.29 + (isSkid ? 0.09 : 0) + (isSnow || isMud ? 0.07 : 0) + (isGravel ? 0.03 : 0);
+      // Realistic 4x4 tire tread half-width (~30-38cm total width), hugging terrain tightly
+      const halfW = 0.155 + (isSkid ? 0.032 : 0) + (isSnow || isMud ? 0.025 : 0);
       const lx = wx - rx * halfW;
       const lz = wz - rz * halfW;
       const rxp = wx + rx * halfW;
       const rzp = wz + rz * halfW;
-      const yL = query.groundAt(lx, lz) + 0.065;
-      const yR = query.groundAt(rxp, rzp) + 0.065;
+      const trackLift = isRoad ? 0.024 : 0.014;
+      const yL = query.groundAt(lx, lz) + trackLift;
+      const yR = query.groundAt(rxp, rzp) + trackLift;
 
-      // Surface-specific scratch color & high-contrast carved intensity
+      // Subtle natural surface-matched tread impression (heavier only during actual brake/drift skids)
       let cr, cg, cb, ca;
       if (isSnow) {
-        cr = 0.50; cg = 0.60; cb = 0.74;
-        ca = Math.min(0.94, 0.66 + skidBoost * 0.28);
+        cr = 0.56; cg = 0.66; cb = 0.78;
+        ca = Math.min(0.62, 0.30 + skidBoost * 0.24);
       } else if (isMud) {
-        cr = 0.14; cg = 0.09; cb = 0.05;
-        ca = Math.min(0.98, 0.76 + skidBoost * 0.22);
+        cr = 0.21; cg = 0.15; cb = 0.09;
+        ca = Math.min(0.64, 0.34 + skidBoost * 0.24);
       } else if (isGravel) {
-        cr = 0.24; cg = 0.20; cb = 0.16;
-        ca = Math.min(0.94, 0.62 + skidBoost * 0.30);
+        cr = 0.30; cg = 0.26; cb = 0.20;
+        ca = Math.min(0.54, 0.22 + skidBoost * 0.25);
       } else if (isRoad) {
-        const darkT = Math.min(1, skidBoost * 0.9);
-        cr = 0.16 - darkT * 0.10;
-        cg = 0.11 - darkT * 0.07;
-        cb = 0.07 - darkT * 0.05;
-        ca = Math.min(0.96, 0.64 + skidBoost * 0.32);
+        const darkT = Math.min(1, skidBoost * 0.85);
+        cr = 0.24 - darkT * 0.10;
+        cg = 0.18 - darkT * 0.08;
+        cb = 0.12 - darkT * 0.06;
+        ca = Math.min(0.58, 0.20 + skidBoost * 0.30);
       } else {
-        cr = 0.15; cg = 0.11; cb = 0.06;
-        ca = Math.min(0.92, 0.58 + skidBoost * 0.32);
+        cr = 0.22; cg = 0.18; cb = 0.11;
+        ca = Math.min(0.50, 0.18 + skidBoost * 0.24);
       }
 
       const prev = prevState[key];
