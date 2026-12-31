@@ -112,6 +112,7 @@ import {
 } from './androidGpuScaler.js';
 import { initAndroidNative, isAndroidRuntime } from './androidNative.js';
 import { computeMotionBlurParams, createMotionBlurPost } from './motionBlur.js';
+import { createShowroomScene } from './showroom.js';
 import {
   LOD_NEAR,
   LOD_MID,
@@ -173,6 +174,7 @@ const splashStartMs=performance.now();
 let bootReady=false,splashHidden=false;
 document.body.dataset.state='loading';
 function hideSplash(immediate=false){
+  if(document.body.dataset.state==='loading')document.body.dataset.state='lobby';
   if(splashHidden||!splashScreenEl)return;
   splashHidden=true;
   if(immediate){
@@ -229,6 +231,8 @@ ren.toneMapping=T.ACESFilmicToneMapping;
 ren.toneMappingExposure=1.06;
 $('stage').prepend(ren.domElement);
 const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isLowEnd?2:(isMobile?4:8));
+const showroom=createShowroomScene({isLowEnd});
+const _zeroMbParams={strength:0,panX:0,chroma:0,focalRadius:1.0};
 const sharedWindTime={value:0};
 
 (async function boot(){
@@ -1578,7 +1582,7 @@ let missionRecoveredFlag=false;
 let prevAirborneForMission=false;
 let lastStoneBumpSfxAt=0;
 let garageOpen=false;
-let activeGarageTab='perf';
+let activeGarageTab='veh';
 let garageMsgTimer=null;
 
 const activeHAt=(px,pz)=>activeMapId==='forest'?forestMap.hAt(px,pz):hAt(px,pz);
@@ -1843,11 +1847,13 @@ function syncCinemaUi(){
     _wasWreckReveal=false;
   }
 }
-const lobbyWalletEl=$('lobbyWallet'),overWalletEl=$('overWallet'),lobbyGarageBtn=$('lobbyGarageBtn');
+const lobbyWalletEl=$('lobbyWallet'),overWalletEl=$('overWallet'),lobbyGarageBtn=$('lobbyGarageBtn'),lobbyVehBadgeEl=$('lobbyVehBadge');
 const missionHudEl=$('missionHud'),missionHudNameEl=$('missionHudName'),missionHudProgEl=$('missionHudProg');
+const garageTopBarEl=$('garageTopBar'),garagePlayBtn=$('garagePlayBtn');
 const garagePanelEl=$('garagePanel'),garageVehTitleEl=$('garageVehTitle'),garagePowerMetaEl=$('garagePowerMeta');
 const garageWalletEl=$('garageWallet'),garageCloseBtn=$('garageCloseBtn'),garageLockBannerEl=$('garageLockBanner');
 const garageLockTextEl=$('garageLockText'),garageUnlockBtn=$('garageUnlockBtn');
+const garageVehPaneEl=$('garageVehPane'),garagePaintPaneEl=$('garagePaintPane');
 const garagePerfPaneEl=$('garagePerfPane'),garageVisPaneEl=$('garageVisPane'),garageMsgEl=$('garageMsg');
 let _lastMissionName='',_lastMissionProg='',_lastMissionCls='';
 function syncWalletDisplays(){
@@ -1870,23 +1876,33 @@ function updateMissionHud(){
     missionHudEl.classList.toggle('failed',cls==='failed');
   }
 }
+function triggerBtnShake(btn){
+  if(!btn)return;
+  btn.classList.remove('shake');
+  void btn.offsetWidth;
+  btn.classList.add('shake');
+}
 function setGarageMsg(text,isErr=false){
   if(!garageMsgEl)return;
   garageMsgEl.textContent=text||'';
   garageMsgEl.classList.toggle('err',Boolean(isErr));
   if(garageMsgTimer)clearTimeout(garageMsgTimer);
-  if(text)garageMsgTimer=setTimeout(()=>{if(garageMsgEl)garageMsgEl.textContent=''},3200);
+  if(text)garageMsgTimer=setTimeout(()=>{if(garageMsgEl)garageMsgEl.textContent=''},3600);
 }
 function setGarageOpen(open){
   garageOpen=Boolean(open);
+  if(lobbyEl)lobbyEl.classList.toggle('in-garage',garageOpen);
+  if(garageTopBarEl)garageTopBarEl.classList.toggle('hidden',!garageOpen);
   if(garagePanelEl)garagePanelEl.classList.toggle('hidden',!garageOpen);
   if(lobbyGarageBtn)lobbyGarageBtn.classList.toggle('active',garageOpen);
   if(garageOpen){
+    lobbyPitch=0.16;
     renderGarage();
     if(ownedOrTipCheck()){
       setGarageMsg('Win stages & clean bonuses to earn CR for upgrades.');
     }
   }else{
+    lobbyPitch=0.22;
     setGarageMsg('');
   }
 }
@@ -1901,14 +1917,19 @@ function renderGarage(){
   const specs=resolveVehicleSpecs(activeVehicleId,garageState);
   if(garageVehTitleEl)garageVehTitleEl.textContent=base.label;
   if(garagePowerMetaEl)garagePowerMetaEl.textContent=`${specs.maxSpeedKmh} km/h · ${specs.driveLabel} · ${specs.powerMult.toFixed(2)}× PWR`;
+  if(garagePlayBtn)garagePlayBtn.textContent=owned?'Race':`Unlock · ${formatCoins(base.unlockPrice||BUGGY_UNLOCK_PRICE)}`;
   if(garageLockBannerEl)garageLockBannerEl.classList.toggle('hidden',owned);
   if(garageLockTextEl&&!owned){
     garageLockTextEl.textContent=`High-Power ${base.driveLabel} ${base.label} — ${base.baseSpeedKmh} km/h stock (up to ${base.maxSpeedKmh} km/h), ${base.powerMult.toFixed(2)}× power, lighter ${base.massKg} kg chassis.`;
   }
   if(garageUnlockBtn&&!owned){
+    const canAffordUnlock=garageState.wallet>=base.unlockPrice;
     garageUnlockBtn.textContent=`Unlock · ${formatCoins(base.unlockPrice)}`;
-    garageUnlockBtn.disabled=garageState.wallet<base.unlockPrice;
+    garageUnlockBtn.disabled=false;
+    garageUnlockBtn.classList.toggle('locked',!canAffordUnlock);
   }
+  if(garageVehPaneEl)garageVehPaneEl.classList.toggle('hidden',activeGarageTab!=='veh');
+  if(garagePaintPaneEl)garagePaintPaneEl.classList.toggle('hidden',activeGarageTab!=='paint');
   if(garagePerfPaneEl)garagePerfPaneEl.classList.toggle('hidden',activeGarageTab!=='perf');
   if(garageVisPaneEl)garageVisPaneEl.classList.toggle('hidden',activeGarageTab!=='vis');
   document.querySelectorAll('.garTab').forEach(btn=>{
@@ -1948,13 +1969,21 @@ function renderGarage(){
       btn.className='upgBtn'+(isMax?' maxed':'');
       if(!owned){
         btn.textContent='Locked';
-        btn.disabled=true;
+        btn.classList.add('locked');
+        btn.onclick=e=>{
+          e.stopPropagation();
+          audio.unlock();
+          audio.playSwitchClick();
+          triggerBtnShake(btn);
+          setGarageMsg(`Unlock ${base.label} (${formatCoins(base.unlockPrice)}) first, or switch to Jeep/Pickup.`,true);
+        };
       }else if(isMax){
         btn.textContent='MAX';
         btn.disabled=true;
       }else{
+        const canAfford=garageState.wallet>=nextCost;
         btn.textContent=formatCoins(nextCost);
-        btn.disabled=garageState.wallet<nextCost;
+        btn.classList.toggle('locked',!canAfford);
         btn.onclick=e=>{
           e.stopPropagation();
           audio.unlock();
@@ -1967,7 +1996,9 @@ function renderGarage(){
             renderGarage();
             setGarageMsg(`${def.label} upgraded to LV ${res.newLevel}!`);
           }else if(res.reason==='funds'){
-            setGarageMsg(`Need ${formatCoins(res.shortfall)} more — complete stage challenges!`,true);
+            audio.playSwitchClick();
+            triggerBtnShake(btn);
+            setGarageMsg(`Need ${formatCoins(res.shortfall)} more — win stages & clean bonuses to earn CR!`,true);
           }
         };
       }
@@ -1994,12 +2025,18 @@ function renderGarage(){
         btn.type='button';
         const isOwnedOpt=ownedList.includes(opt.id);
         const isActive=equipped[slot]===opt.id;
-        btn.className='visOptBtn'+(isActive?' active':'');
+        const canAfford=isOwnedOpt||garageState.wallet>=opt.price;
+        btn.className='visOptBtn'+(isActive?' active':'')+(!owned||!canAfford?' locked':'');
         btn.textContent=isActive?opt.label:(isOwnedOpt?opt.label:`${opt.label} · ${formatCoins(opt.price)}`);
-        btn.disabled=!owned||(!isOwnedOpt&&garageState.wallet<opt.price);
         btn.onclick=e=>{
           e.stopPropagation();
           audio.unlock();
+          if(!owned){
+            audio.playSwitchClick();
+            triggerBtnShake(btn);
+            setGarageMsg(`Unlock ${base.label} (${formatCoins(base.unlockPrice)}) first, or switch to Jeep/Pickup.`,true);
+            return;
+          }
           const res=purchaseOrEquipVisual(garageState,activeVehicleId,slot,opt.id);
           if(res.ok){
             audio.playSwitchClick();
@@ -2008,7 +2045,9 @@ function renderGarage(){
             renderGarage();
             setGarageMsg(res.bought?`Installed ${opt.label}!`:`Equipped ${opt.label}.`);
           }else if(res.reason==='funds'){
-            setGarageMsg(`Need ${formatCoins(res.shortfall)} more.`,true);
+            audio.playSwitchClick();
+            triggerBtnShake(btn);
+            setGarageMsg(`Need ${formatCoins(res.shortfall)} more — win stages & clean bonuses to earn CR!`,true);
           }
         };
         grp.appendChild(btn);
@@ -2024,7 +2063,7 @@ if(lobbyGarageBtn){
     e.stopPropagation();
     audio.unlock();
     audio.playSwitchClick();
-    setGarageOpen(!garageOpen);
+    setGarageOpen(true);
   };
 }
 if(garageCloseBtn){
@@ -2033,6 +2072,30 @@ if(garageCloseBtn){
     audio.unlock();
     audio.playSwitchClick();
     setGarageOpen(false);
+  };
+}
+if(garagePlayBtn){
+  garagePlayBtn.onclick=e=>{
+    e.stopPropagation();
+    audio.unlock();
+    audio.playSwitchClick();
+    if(!isVehicleOwned(garageState,activeVehicleId)){
+      const res=purchaseVehicle(garageState,activeVehicleId);
+      if(res.ok){
+        audio.playLevelCompleteFanfare(true);
+        try{localStorage.setItem('kr_vehicle',activeVehicleId)}catch(_){}
+        syncVehicleSpecsToQueries();
+        syncLobbyVehicleUI();
+        updateLobbyInfo();
+        renderGarage();
+        setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
+      }else if(res.reason==='funds'){
+        triggerBtnShake(garagePlayBtn);
+        setGarageMsg(`Need ${formatCoins(res.shortfall)} more — win stages & clean bonuses to earn CR!`,true);
+      }
+      return;
+    }
+    startLevel(currentLevel.id);
   };
 }
 if(garageUnlockBtn){
@@ -2049,6 +2112,8 @@ if(garageUnlockBtn){
       renderGarage();
       setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
     }else if(res.reason==='funds'){
+      audio.playSwitchClick();
+      triggerBtnShake(garageUnlockBtn);
       setGarageMsg(`Need ${formatCoins(res.shortfall)} more — clear clean stage missions!`,true);
     }
   };
@@ -2058,7 +2123,7 @@ document.querySelectorAll('.garTab').forEach(btn=>{
     e.stopPropagation();
     audio.unlock();
     audio.playSwitchClick();
-    activeGarageTab=btn.getAttribute('data-gartab')||'perf';
+    activeGarageTab=btn.getAttribute('data-gartab')||'veh';
     renderGarage();
   });
 });
@@ -2080,6 +2145,7 @@ function updateLobbyInfo(){
   const owned=isVehicleOwned(garageState,activeVehicleId);
   const spec=VEHICLE_BASE_SPECS[activeVehicleId]||VEHICLE_BASE_SPECS.jeep;
   if(lobbyTierTag){lobbyTierTag.textContent=tier.label;lobbyTierTag.style.background=tier.color}
+  if(lobbyVehBadgeEl)lobbyVehBadgeEl.textContent=spec.label||'Classic Jeep';
   if(lobbyStageName)lobbyStageName.textContent=`Stage ${currentLevel.id} · ${currentLevel.name} · ${currentLevel.courseStyle||''}`;
   if(lobbyPlayBtn){
     lobbyPlayBtn.textContent=owned?`Play Stage ${currentLevel.id}`:`Unlock · ${formatCoins(spec.unlockPrice||BUGGY_UNLOCK_PRICE)}`;
@@ -2270,9 +2336,12 @@ function openLobby(){
   if(gasBtn)gasBtn.classList.remove('on');
   if(brkBtn)brkBtn.classList.remove('on');
   reset();
-  lobbyAngle=vs.a+0.68;
+  setGarageOpen(false);
+  showroom.mountCar(car.root,COM_LOCAL_Y+0.025);
+  lobbyAngle=Math.PI-0.58;
   lobbyTargetAngle=lobbyAngle;
-  lobbyPitch=0.20;
+  lobbyPitch=0.18;
+  camPos.set(Math.sin(lobbyAngle)*Math.cos(lobbyPitch)*8.4,1.1+Math.sin(lobbyPitch)*8.4,Math.cos(lobbyAngle)*Math.cos(lobbyPitch)*8.4);
   updateLobbyInfo();
   if(overEl)overEl.style.display='none';
   if(lobbyEl)lobbyEl.classList.remove('hidden');
@@ -2294,6 +2363,7 @@ function startLevel(id,opts={}){
   }
   inLobby=false;
   setGarageOpen(false);
+  showroom.unmountCar(scene);
   if(lobbyEl)lobbyEl.classList.add('hidden');
   setRaceUiVisible(true);
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
@@ -2315,6 +2385,7 @@ function openLevelMenu(){
   inLobby=false;
   audio.silenceRaceAudio({keepAmbience:true});
   setGarageOpen(false);
+  showroom.unmountCar(scene);
   document.body.dataset.state='menu';
   if(lobbyEl)lobbyEl.classList.add('hidden');
   setRaceUiVisible(false);
@@ -2350,9 +2421,7 @@ updateLobbyInfo();
 if(autoStart){
   startLevel(currentLevel.id,{forceUnlock:true,skipFullscreen:true});
 }else{
-  setRaceUiVisible(false);
-  if(lobbyEl)lobbyEl.classList.remove('hidden');
-  if(overEl)overEl.style.display='none';
+  openLobby();
 }
 
 const recBtn=$('recBtn'),lvBtn=$('lvBtn'),lobbyHudBtn=$('lobbyHudBtn');
@@ -2413,13 +2482,18 @@ const selectVehicle=(id,playSfx=true)=>{
   if(!vehicles[id]||id===activeVehicleId){syncLobbyVehicleUI();if(garageOpen)renderGarage();return;}
   clearDetachedParts();
   const prevRoot=car.root;
+  if(inLobby)showroom.unmountCar(scene);
   prevRoot.visible=false;
   activeVehicleId=id;
   car=vehicles[id];
   car.resetDamage();
-  car.root.position.copy(prevRoot.position);
-  car.root.quaternion.copy(prevRoot.quaternion);
-  car.root.visible=true;
+  if(inLobby){
+    showroom.mountCar(car.root,COM_LOCAL_Y+0.025);
+  }else{
+    car.root.position.copy(prevRoot.position);
+    car.root.quaternion.copy(prevRoot.quaternion);
+    car.root.visible=true;
+  }
   car.setEnvironmentState(carWetness,carMud);
   applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
   mountCockpitOnActiveCar();
@@ -2441,7 +2515,7 @@ document.querySelectorAll('.vehBtn').forEach(btn=>{
 });
 syncLobbyVehicleUI();
 
-// Live 3D lobby paint swatch customization (works on Jeep, Pickup & Buggy!)
+// Live 3D garage paint swatch customization (works on Jeep, Pickup & Buggy!)
 document.querySelectorAll('.swatch').forEach(btn=>{
   btn.addEventListener('click',e=>{
     e.stopPropagation();
@@ -2449,7 +2523,11 @@ document.querySelectorAll('.swatch').forEach(btn=>{
     const hex=parseInt(hexStr.replace('#',''),16);
     if(Number.isFinite(hex)){
       car.setPaintColor(hex);
+      audio.unlock();
+      audio.playSwitchClick();
       document.querySelectorAll('.swatch').forEach(s=>s.classList.toggle('active',s===btn));
+      const pName=btn.getAttribute('data-name')||btn.getAttribute('aria-label')||'Custom paint';
+      if(garageOpen)setGarageMsg(`Painted ${pName}.`);
     }
   });
 });
@@ -2490,6 +2568,8 @@ const angle=t=>{
 };
 const down=(id,t,forcedKind=null)=>{
   if(inLobby){
+    const tgt=t&&t.target;
+    if(tgt&&tgt.closest&&tgt.closest('#garagePanel,#garageTopBar,#lobbyTop,#lobbyDock'))return;
     lobbyDrag={id,lastX:sx(t),lastY:sy(t)};
     audio.unlock();
     return;
@@ -2662,6 +2742,54 @@ function loop(now=performance.now()){
  const realDt=Math.min(Math.max(rawMs,1)/1000,.05);last=now;
  const simDt=(!inLobby&&run)?resolveCrashSimDt(realDt,crashDirector):realDt;
  const tSecNow=now*0.001;
+ // Dedicated 3D Showroom & Garage studio render loop (zero race-world CPU/GPU load!)
+ if(inLobby){
+   _wasCrashCamActive=false;_prevCamCarValid=false;
+   showroom.update(realDt,{isGarage:garageOpen,autoSpin:!lobbyDrag});
+   car.root.position.set(0,COM_LOCAL_Y+0.025,0);
+   car.root.rotation.set(0,0,0);
+   car.body.position.y=car.bodyRestY-COM_LOCAL_Y+(car.liftOffsetY||0);
+   car.body.rotation.set(0,0,0);
+   car.body.scale.set(1,1,1);
+   car.setCrackStage(0);
+   car.headlightMat.emissiveIntensity=1.65;
+   car.brakeLightMat.emissiveIntensity=0.45;
+   car.reverseLightMat.emissiveIntensity=0;
+   for(const key of ['FL','FR','RL','RR']){
+     const w=car.wheels[key];
+     w.mount.position.y=w.baseY-COM_LOCAL_Y;
+     w.mount.rotation.z=0;
+     if(key==='FL'||key==='FR')w.steerPivot.rotation.y=0;
+   }
+   if(car.axles){
+     car.axles.front.position.y=0.52-COM_LOCAL_Y;
+     car.axles.front.rotation.z=0;
+     car.axles.rear.position.y=0.52-COM_LOCAL_Y;
+     car.axles.rear.rotation.z=0;
+   }
+   lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-realDt*8));
+   const isCompactH=innerHeight<480;
+   const orbitR=garageOpen?(isCompactH?9.2:8.6):8.4;
+   const lookY=garageOpen?(isCompactH?0.12:0.42):0.85;
+   const cx=Math.sin(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
+   const cz=Math.cos(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
+   const cy=0.95+Math.sin(lobbyPitch)*orbitR;
+   _want.set(cx,cy,cz);
+   camPos.lerp(_want,1-Math.exp(-realDt*6.5));
+   cam.position.copy(camPos);
+   cam.lookAt(0,lookY,0);
+   if(Math.abs(cam.fov-48)>0.1){cam.fov+=(48-cam.fov)*(1-Math.exp(-realDt*5));cam.updateProjectionMatrix()}
+   audio.update(realDt,{
+     engineOn:false,inLobby:true,gameOver:false,timeScale:1.0,
+     surf:'dirt',speed:0,throttle:0,braking:false,reversing:false,slip:0,
+     inWater:false,waterDepth:0,onRoad:true,inSnow:false,inMud:false,
+     inForest:false,altitude:0,riverDist:999,waterfallDist:999,rainLevel:0,
+   });
+   post.render(showroom.scene,cam,_zeroMbParams,0);
+   if(isSoftwareGl)afterDraw(()=>loop(performance.now()));
+   else frameId=requestAnimationFrame(loop);
+   return;
+ }
  const steerTarget=run&&!wrecked?(drag!==null?drag:R-L):0;
  msg-=realDt;
  if(run&&!wrecked&&!levelComplete&&!timeUp){

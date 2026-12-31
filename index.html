@@ -13,25 +13,26 @@
 <link rel="icon" type="image/png" href="/assets/kashmir-rally-logo.png">
 <link rel="apple-touch-icon" href="/assets/kashmir-rally-logo.png">
 </head>
-<body>
-<div id="stage">
-  <!-- Modern Studio Reveal Splash Screen (dissolves straight into live 3D Lobby) -->
-  <div id="splashScreen" role="presentation" aria-label="Kashmir Rally studio reveal">
-    <div id="splashGrid" aria-hidden="true"></div>
-    <svg id="splashCrest" viewBox="0 0 1200 280" preserveAspectRatio="none" aria-hidden="true">
-      <path d="M0 280 L0 212 L150 132 L290 184 L445 78 L610 156 L770 62 L940 144 L1085 96 L1200 154 L1200 280 Z" fill="rgba(255,255,255,0.035)"/>
-      <path d="M0 280 L0 236 L195 178 L360 220 L535 128 L695 192 L865 112 L1020 176 L1200 132 L1200 280 Z" fill="rgba(242,185,46,0.045)"/>
-    </svg>
-    <div id="splashCenter">
-      <div id="splashEmblemRing">
-        <img id="splashLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally emblem" width="84" height="84" referrerpolicy="no-referrer">
-      </div>
-      <div id="splashTag">ALPINE MOTORSPORT DIVISION</div>
-      <h1 id="splashTitle">KASHMIR RALLY</h1>
-      <div id="splashRule" aria-hidden="true"><span id="splashSweep"></span></div>
-      <div id="splashSub">HIMALAYAN VALLEY &amp; DENSE FOREST · 4×4 EXPEDITION</div>
+<body data-state="loading">
+<!-- Full-Screen Studio Reveal Splash Screen (only screen shown on boot/restart) -->
+<div id="splashScreen" role="presentation" aria-label="Kashmir Rally studio reveal">
+  <div id="splashGrid" aria-hidden="true"></div>
+  <svg id="splashCrest" viewBox="0 0 1200 280" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 280 L0 212 L150 132 L290 184 L445 78 L610 156 L770 62 L940 144 L1085 96 L1200 154 L1200 280 Z" fill="rgba(255,255,255,0.035)"/>
+    <path d="M0 280 L0 236 L195 178 L360 220 L535 128 L695 192 L865 112 L1020 176 L1200 132 L1200 280 Z" fill="rgba(242,185,46,0.045)"/>
+  </svg>
+  <div id="splashCenter">
+    <div id="splashEmblemRing">
+      <img id="splashLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally emblem" width="84" height="84" referrerpolicy="no-referrer">
     </div>
+    <div id="splashTag">ALPINE MOTORSPORT DIVISION</div>
+    <h1 id="splashTitle">KASHMIR RALLY</h1>
+    <div id="splashRule" aria-hidden="true"><span id="splashSweep"></span></div>
+    <div id="splashSub">HIMALAYAN VALLEY &amp; DENSE FOREST · 4×4 EXPEDITION</div>
   </div>
+</div>
+
+<div id="stage">
 
   <!-- Redesigned Modern Gaming Telemetry HUD -->
   <div id="hud">
@@ -195,14 +196,15 @@
     </div>
   </div>
 
-  <!-- Live Interactive 3D Lobby Overlay -->
+  <!-- Live Interactive 3D Lobby & Separate 3D Garage Overlay -->
   <div id="lobby" aria-label="3D Rally Lobby">
+    <!-- SEPARATE 3D LOBBY HUD (hidden when Garage is open) -->
     <div id="lobbyTop">
       <div id="lobbyBrand">
         <img id="lobbyLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="44" height="44" referrerpolicy="no-referrer">
         <div>
           <h1 id="lobbyTitle">KASHMIR RALLY</h1>
-          <div id="lobbySub">3D GARAGE · DRAG TO ORBIT</div>
+          <div id="lobbySub">3D LOBBY · DRAG TO ORBIT</div>
         </div>
       </div>
       <div id="lobbyTopRight">
@@ -218,63 +220,77 @@
       </div>
     </div>
 
-    <div id="garagePanel" class="hidden" role="region" aria-label="Vehicle Garage">
-      <div id="garageHead">
-        <div id="garageTitleWrap">
-          <span id="garageVehTitle">Classic Jeep</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span id="garagePowerMeta">119 km/h · 4×4</span>
-        </div>
-        <div id="garageTabs" role="tablist" aria-label="Garage sections">
-          <button type="button" class="garTab active" data-gartab="perf" role="tab" aria-selected="true">Performance</button>
-          <button type="button" class="garTab" data-gartab="vis" role="tab" aria-selected="false">Visuals</button>
-        </div>
-        <div id="garageHeadRight">
-          <span id="garageWallet">0 CR</span>
-          <button id="garageCloseBtn" type="button" aria-label="Close garage">Close</button>
+    <div id="lobbyDock">
+      <div id="lobbySummary">
+        <span id="lobbyVehBadge">Classic Jeep</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <div id="lobbyStats">
+          <span class="statItem"><span class="statVal" id="lobbyKmhVal">119</span><span class="statLbl">KM/H</span></span>
+          <span class="statItem"><span class="statVal" id="lobbyDriveVal">4×4</span><span class="statLbl">DRIVE</span></span>
+          <span class="statItem"><span class="statVal" id="lobbyProgressVal">1/20</span><span class="statLbl">OPEN</span></span>
         </div>
       </div>
+      <div id="lobbyActions">
+        <button id="lobbyGarageBtn" type="button">3D Garage</button>
+        <button id="lobbyLevelsBtn" type="button">Stages</button>
+        <button id="lobbyPlayBtn" type="button">Play Stage 1</button>
+      </div>
+    </div>
+
+    <!-- SEPARATE FULL-SCREEN 3D GARAGE (shows dedicated top bar + compact bottom bay drawer) -->
+    <div id="garageTopBar" class="hidden" role="banner" aria-label="3D Garage Header">
+      <div id="garageTopLeft">
+        <button id="garageCloseBtn" type="button" aria-label="Back to Lobby">← Lobby</button>
+        <div id="garageTitleWrap">
+          <span id="garageVehTitle">Classic Jeep</span>
+          <span id="garagePowerMeta">119 km/h · 4×4 · 1.00× PWR</span>
+        </div>
+      </div>
+      <div id="garageTopRight">
+        <div id="garageWallet" aria-label="Wallet balance">0 CR</div>
+        <button id="garagePlayBtn" type="button">Race</button>
+      </div>
+    </div>
+
+    <div id="garagePanel" class="hidden" role="region" aria-label="3D Vehicle Garage">
+      <div id="garageHead">
+        <div id="garageTabs" role="tablist" aria-label="Garage sections">
+          <button type="button" class="garTab active" data-gartab="veh" role="tab" aria-selected="true">Vehicles</button>
+          <button type="button" class="garTab" data-gartab="paint" role="tab" aria-selected="false">Paint</button>
+          <button type="button" class="garTab" data-gartab="perf" role="tab" aria-selected="false">Upgrades</button>
+          <button type="button" class="garTab" data-gartab="vis" role="tab" aria-selected="false">Visuals</button>
+        </div>
+        <div id="garageMsg" aria-live="polite"></div>
+      </div>
+
       <div id="garageLockBanner" class="hidden">
         <span id="garageLockText">High-Power AWD Buggy — 160 km/h stock, 1.42× power, lighter chassis</span>
         <button id="garageUnlockBtn" type="button">Unlock · 18,500 CR</button>
       </div>
-      <div id="garagePerfPane"></div>
-      <div id="garageVisPane" class="hidden"></div>
-      <div id="garageMsg" aria-live="polite"></div>
-    </div>
 
-    <div id="lobbyDock">
-      <div id="vehicleGroup" role="group" aria-label="Select vehicle">
-        <span class="dockLabel">CAR</span>
-        <div id="vehicleBtns">
+      <div id="garageVehPane">
+        <div id="vehicleBtns" role="group" aria-label="Select vehicle">
           <button type="button" class="vehBtn active" data-veh="jeep">Jeep</button>
           <button type="button" class="vehBtn" data-veh="pickup">Pickup</button>
           <button type="button" class="vehBtn" data-veh="buggy">Buggy</button>
         </div>
       </div>
-      <div id="paintGroup" role="group" aria-label="Select 4x4 paint color">
-        <span class="dockLabel">PAINT</span>
-        <div id="paintSwatches">
-          <button type="button" class="swatch active" data-color="#e05a1b" style="background:#e05a1b" aria-label="Expedition Orange"></button>
-          <button type="button" class="swatch" data-color="#3d4348" style="background:#3d4348" aria-label="Gunmetal Grey"></button>
-          <button type="button" class="swatch" data-color="#4d5738" style="background:#4d5738" aria-label="Expedition Olive"></button>
-          <button type="button" class="swatch" data-color="#b8321f" style="background:#b8321f" aria-label="Crimson Red"></button>
-          <button type="button" class="swatch" data-color="#e8e2d5" style="background:#e8e2d5" aria-label="Alpine White"></button>
-          <button type="button" class="swatch" data-color="#d89624" style="background:#d89624" aria-label="Saffron Gold"></button>
-          <button type="button" class="swatch" data-color="#3f5a38" style="background:#3f5a38" aria-label="Deodar Olive"></button>
-          <button type="button" class="swatch" data-color="#2c5f8a" style="background:#2c5f8a" aria-label="Glacier Blue"></button>
+
+      <div id="garagePaintPane" class="hidden">
+        <div id="paintSwatches" role="group" aria-label="Select 4x4 paint color">
+          <button type="button" class="swatch active" data-color="#e05a1b" data-name="Expedition Orange" style="background:#e05a1b" aria-label="Expedition Orange"></button>
+          <button type="button" class="swatch" data-color="#3d4348" data-name="Gunmetal Grey" style="background:#3d4348" aria-label="Gunmetal Grey"></button>
+          <button type="button" class="swatch" data-color="#4d5738" data-name="Expedition Olive" style="background:#4d5738" aria-label="Expedition Olive"></button>
+          <button type="button" class="swatch" data-color="#b8321f" data-name="Crimson Red" style="background:#b8321f" aria-label="Crimson Red"></button>
+          <button type="button" class="swatch" data-color="#e8e2d5" data-name="Alpine White" style="background:#e8e2d5" aria-label="Alpine White"></button>
+          <button type="button" class="swatch" data-color="#d89624" data-name="Saffron Gold" style="background:#d89624" aria-label="Saffron Gold"></button>
+          <button type="button" class="swatch" data-color="#3f5a38" data-name="Deodar Olive" style="background:#3f5a38" aria-label="Deodar Olive"></button>
+          <button type="button" class="swatch" data-color="#2c5f8a" data-name="Glacier Blue" style="background:#2c5f8a" aria-label="Glacier Blue"></button>
         </div>
       </div>
-      <div id="lobbyStats">
-        <span class="statItem"><span class="statVal" id="lobbyKmhVal">119</span><span class="statLbl">KM/H</span></span>
-        <span class="statItem"><span class="statVal" id="lobbyDriveVal">4×4</span><span class="statLbl">LOW</span></span>
-        <span class="statItem"><span class="statVal" id="lobbyProgressVal">1/20</span><span class="statLbl">OPEN</span></span>
-      </div>
-      <div id="lobbyActions">
-        <button id="lobbyGarageBtn" type="button">Garage</button>
-        <button id="lobbyLevelsBtn" type="button">Stages</button>
-        <button id="lobbyPlayBtn" type="button">Play Stage 1</button>
-      </div>
+
+      <div id="garagePerfPane" class="hidden"></div>
+      <div id="garageVisPane" class="hidden"></div>
     </div>
   </div>
 

@@ -30,15 +30,24 @@ html,body{
 }
 canvas{display:block;width:100%;height:100%;touch-action:none;transform:translateZ(0);backface-visibility:hidden}
 
-/* ── Modern Studio Splash Reveal (zero loading bar / percentages) ── */
+/* ── Modern Studio Splash Reveal (always full viewport before JS boots) ── */
+body[data-state="loading"] #stage{
+  visibility:hidden;
+  opacity:0;
+  pointer-events:none;
+}
 #splashScreen{
-  position:absolute;
+  position:fixed;
   inset:0;
-  z-index:60;
+  width:100vw;
+  height:100vh;
+  height:100dvh;
+  z-index:100;
   display:flex;
   align-items:center;
   justify-content:center;
   overflow:hidden;
+  box-sizing:border-box;
   background:radial-gradient(ellipse at 50% 38%,#1b2230 0%,#0b0d13 62%,#06070a 100%);
   transition:opacity .55s cubic-bezier(0.22,1,0.36,1),visibility .55s ease,transform .55s cubic-bezier(0.22,1,0.36,1);
 }
@@ -76,14 +85,16 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   flex-direction:column;
   align-items:center;
   text-align:center;
-  padding:20px 28px;
+  padding:20px 24px;
   gap:10px;
+  max-width:94vw;
+  box-sizing:border-box;
   animation:splashReveal .7s cubic-bezier(0.16,1,0.3,1) both;
 }
 #splashEmblemRing{
   position:relative;
-  width:92px;
-  height:92px;
+  width:clamp(72px,16vw,96px);
+  height:clamp(72px,16vw,96px);
   border-radius:22px;
   padding:3px;
   background:linear-gradient(135deg,rgba(245,184,46,0.9) 0%,rgba(212,61,38,0.85) 55%,rgba(255,255,255,0.18) 100%);
@@ -100,25 +111,26 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
 #splashTag{
   margin-top:4px;
   font-family:var(--font-disp);
-  font-size:11px;
+  font-size:clamp(9.5px,2.4vw,11.5px);
   font-weight:700;
-  letter-spacing:.28em;
+  letter-spacing:.24em;
   color:#f5b82e;
   text-transform:uppercase;
 }
 #splashTitle{
   margin:0;
   font-family:var(--font-disp);
-  font-size:clamp(30px,5.6vw,50px);
+  font-size:clamp(24px,6.8vw,50px);
   font-weight:700;
-  letter-spacing:.14em;
-  line-height:1;
+  letter-spacing:.12em;
+  line-height:1.06;
   color:#ffffff;
   text-shadow:0 8px 28px rgba(0,0,0,0.65);
+  text-wrap:balance;
 }
 #splashRule{
   position:relative;
-  width:min(320px,62vw);
+  width:min(320px,68vw);
   height:2px;
   border-radius:999px;
   background:rgba(255,255,255,0.12);
@@ -135,11 +147,12 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   animation:splashLightSweep 1.35s cubic-bezier(0.4,0,0.2,1) infinite;
 }
 #splashSub{
-  font-size:11px;
+  font-size:clamp(9.5px,2.3vw,11px);
   font-weight:700;
-  letter-spacing:.16em;
+  letter-spacing:.14em;
   color:#a8b2c4;
   text-transform:uppercase;
+  line-height:1.35;
 }
 @keyframes splashReveal{
   from{opacity:0;transform:translateY(14px) scale(0.97)}
@@ -228,16 +241,17 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   color:#0a0d12;
   flex-shrink:0;
 }
+#lobby.in-garage #lobbyTop,#lobby.in-garage #lobbyDock{display:none!important}
 #lobbyDock{
   align-self:center;
-  width:min(1180px,98vw);
+  width:min(940px,96vw);
   max-width:100%;
   display:flex;
   align-items:center;
-  justify-content:center;
-  gap:8px 10px;
-  padding:8px 12px;
-  border-radius:14px;
+  justify-content:space-between;
+  gap:10px 18px;
+  padding:10px 16px;
+  border-radius:16px;
   background:rgba(12,15,20,0.90);
   border:1px solid var(--border);
   box-shadow:0 12px 28px rgba(0,0,0,0.52);
@@ -245,44 +259,21 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   box-sizing:border-box;
   flex-wrap:wrap;
 }
-#vehicleGroup{display:flex;align-items:center;gap:8px;padding-right:10px;border-right:1px solid rgba(255,255,255,0.12);flex-shrink:0}
-#vehicleBtns{display:flex;align-items:center;gap:5px}
-.vehBtn{
-  font-family:var(--font-disp);
-  font-size:11.5px;
-  font-weight:700;
-  letter-spacing:.06em;
-  text-transform:uppercase;
-  padding:6px 11px;
-  border-radius:9px;
-  border:1px solid rgba(255,255,255,0.18);
-  background:rgba(255,255,255,0.05);
-  color:#d7dce6;
-  cursor:pointer;
-  white-space:nowrap;
-  transition:transform .12s ease,border-color .12s ease,background .12s ease,color .12s ease;
-}
-.vehBtn:hover{border-color:var(--gold)}
-.vehBtn.active{background:linear-gradient(135deg,var(--accent-hi) 0%,var(--accent) 100%);border-color:rgba(255,213,106,0.75);color:#fff;box-shadow:0 4px 14px rgba(212,61,38,0.42)}
-.vehBtn:active{transform:scale(.95)}
-#paintGroup{display:flex;align-items:center;gap:8px}
-.dockLabel{font-family:var(--font-disp);font-size:10px;font-weight:700;letter-spacing:.12em;color:var(--muted)}
-#paintSwatches{display:flex;align-items:center;gap:6px}
-.swatch{width:22px;height:22px;border-radius:7px;border:1.5px solid rgba(255,255,255,0.42);cursor:pointer;padding:0;transition:transform .14s ease,border-color .14s ease}
-.swatch:hover{transform:scale(1.12)}
-.swatch.active{border-color:var(--gold);transform:scale(1.15);box-shadow:0 0 0 2px rgba(245,184,46,0.48)}
-#lobbyStats{display:flex;align-items:center;gap:14px;padding:0 10px;border-left:1px solid rgba(255,255,255,0.12);border-right:1px solid rgba(255,255,255,0.12)}
+#lobbySummary{display:flex;align-items:center;gap:12px;min-width:0;flex-wrap:wrap}
+#lobbyVehBadge{font-family:var(--font-disp);font-size:15px;font-weight:700;letter-spacing:.05em;color:#fff;white-space:nowrap}
+#lobbySummary .sep{color:rgba(255,255,255,0.28)}
+#lobbyStats{display:flex;align-items:center;gap:14px;padding:0;border:0}
 .statItem{display:flex;flex-direction:column;align-items:center;line-height:1.05}
 .statVal{font-family:var(--font-disp);font-size:15px;font-weight:700;color:var(--gold);font-variant-numeric:tabular-nums}
 .statLbl{font-size:8.5px;font-weight:800;letter-spacing:.1em;color:var(--muted)}
-#lobbyActions{display:flex;align-items:center;gap:8px}
+#lobbyActions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;justify-content:center}
 #lobbyLevelsBtn,#lobbyPlayBtn{
   font-family:var(--font-disp);
   font-size:13.5px;
   font-weight:700;
   letter-spacing:.06em;
   text-transform:uppercase;
-  padding:10px 18px;
+  padding:10px 20px;
   border-radius:11px;
   cursor:pointer;
   white-space:nowrap;
@@ -290,8 +281,35 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   transition:transform .12s ease,filter .12s ease;
 }
 #lobbyLevelsBtn{background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);color:#eef2f7}
+#lobbyLevelsBtn:hover{border-color:var(--gold)}
 #lobbyPlayBtn{background:linear-gradient(135deg,var(--accent-hi) 0%,var(--accent) 100%);color:#fff;border:1px solid rgba(255,213,106,0.48);box-shadow:0 6px 18px rgba(212,61,38,0.45)}
 #lobbyPlayBtn:active,#lobbyLevelsBtn:active{transform:scale(.96)}
+
+/* Vehicle & Paint Controls (inside dedicated 3D Garage tabs) */
+#vehicleBtns{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;width:100%}
+.vehBtn{
+  font-family:var(--font-disp);
+  font-size:13px;
+  font-weight:700;
+  letter-spacing:.06em;
+  text-transform:uppercase;
+  padding:10px 22px;
+  min-width:118px;
+  border-radius:11px;
+  border:1.5px solid rgba(255,255,255,0.18);
+  background:rgba(255,255,255,0.06);
+  color:#e2e7f0;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:transform .12s ease,border-color .12s ease,background .12s ease,color .12s ease;
+}
+.vehBtn:hover{border-color:var(--gold);background:rgba(255,255,255,0.1)}
+.vehBtn.active{background:linear-gradient(135deg,var(--accent-hi) 0%,var(--accent) 100%);border-color:rgba(255,213,106,0.78);color:#fff;box-shadow:0 4px 16px rgba(212,61,38,0.44)}
+.vehBtn:active{transform:scale(.95)}
+#paintSwatches{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:6px 2px}
+.swatch{width:34px;height:34px;border-radius:10px;border:2px solid rgba(255,255,255,0.42);cursor:pointer;padding:0;transition:transform .14s ease,border-color .14s ease,box-shadow .14s ease}
+.swatch:hover{transform:scale(1.12)}
+.swatch.active{border-color:var(--gold);transform:scale(1.15);box-shadow:0 0 0 3px rgba(245,184,46,0.48)}
 
 /* ── Modern Gaming Active Race HUD ── */
 #hud{
@@ -633,7 +651,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   z-index:6;
 }
 #zone{position:absolute;left:0;top:48px;bottom:0;width:48%;touch-action:none}
-#stage{position:fixed;left:0;top:0;overflow:hidden;transform-origin:0 0;touch-action:none;will-change:transform}
+#stage{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;transform-origin:0 0;touch-action:none;will-change:transform}
 #wheel{
   position:fixed;
   left:calc(env(safe-area-inset-left,0px) + 34px);
@@ -744,9 +762,6 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   #brk{width:74px;height:74px;right:calc(env(safe-area-inset-right,0px) + 128px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);font-size:12px}
   #wheel{left:calc(env(safe-area-inset-left,0px) + 24px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px)}
   #lvlGrid{grid-template-columns:repeat(2,minmax(118px,1fr));max-height:55vh}
-  #lobbyDock{flex-wrap:wrap;justify-content:center;gap:8px 10px;padding:9px 11px}
-  #vehicleGroup{border-right:none;padding-right:0}
-  #lobbyStats{border-left:none;border-right:none;padding:0;gap:16px}
 }
 @media (max-height:460px){
   #splashEmblemRing{width:70px;height:70px;border-radius:16px}
@@ -758,7 +773,6 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
   #gas{width:80px;height:98px;right:calc(env(safe-area-inset-right,0px) + 34px);bottom:calc(env(safe-area-inset-bottom,0px) + 20px)}
   #brk{width:72px;height:68px;right:calc(env(safe-area-inset-right,0px) + 128px);bottom:calc(env(safe-area-inset-bottom,0px) + 20px)}
   #wheel{left:calc(env(safe-area-inset-left,0px) + 24px);bottom:calc(env(safe-area-inset-bottom,0px) + 18px)}
-  #lobbyDock{padding:8px 12px;gap:10px}
   #lobbyBrand{padding:5px 10px 5px 6px}
   #lobbyLogo{width:34px;height:34px}
 }
@@ -801,81 +815,143 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
 
 /* ── Wallet & Garage Controls ── */
 #lobbyWallet,#overWallet,#garageWallet{font-family:var(--font-mono);font-size:13.5px;font-weight:700;color:var(--gold);font-variant-numeric:tabular-nums;letter-spacing:.03em;white-space:nowrap}
-#lobbyWallet{padding:7px 12px;border-radius:10px;background:var(--glass);border:1px solid var(--border-gold);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+#lobbyWallet,#garageWallet{padding:7px 12px;border-radius:10px;background:rgba(12,15,20,0.88);border:1px solid var(--border-gold)}
 #overWallet{padding:5px 11px;border-radius:9px;background:rgba(255,255,255,0.07);border:1px solid var(--border-gold)}
-.vehBtn.locked{opacity:.78;border-style:dashed;border-color:rgba(245,184,46,0.55)}
+.vehBtn.locked{opacity:.82;border-style:dashed;border-color:rgba(245,184,46,0.58)}
 #lobbyGarageBtn{
   font-family:var(--font-disp);
   font-weight:700;
   font-size:13.5px;
   letter-spacing:.06em;
   text-transform:uppercase;
-  padding:10px 18px;
+  padding:10px 20px;
   border-radius:11px;
   cursor:pointer;
   white-space:nowrap;
-  background:rgba(245,184,46,0.12);
-  border:1px solid rgba(245,184,46,0.48);
+  background:rgba(245,184,46,0.14);
+  border:1px solid rgba(245,184,46,0.55);
   color:#ffe28a;
   transition:transform .12s ease,background .12s ease;
 }
-#lobbyGarageBtn:hover{background:rgba(245,184,46,0.22)}
+#lobbyGarageBtn:hover{background:rgba(245,184,46,0.24)}
 #lobbyGarageBtn:active{transform:scale(.95)}
-#lobbyGarageBtn.active{background:var(--accent);border-color:rgba(255,213,106,0.75);color:#fff}
 
-/* ── Live 3D Garage Drawer ── */
+/* ── Dedicated Full-Screen 3D Garage Bay ── */
+#garageTopBar{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:10px;
+  width:100%;
+  pointer-events:none;
+}
+#garageTopBar.hidden{display:none!important}
+#garageTopLeft,#garageTopRight{display:flex;align-items:center;gap:10px;pointer-events:auto;min-width:0}
+#garageCloseBtn{
+  font-family:var(--font-disp);
+  font-weight:700;
+  font-size:13px;
+  letter-spacing:.04em;
+  padding:8px 14px;
+  border-radius:11px;
+  background:rgba(12,15,20,0.9);
+  border:1px solid rgba(255,255,255,0.24);
+  color:#fff;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:border-color .12s ease,transform .1s ease;
+}
+#garageCloseBtn:hover{border-color:var(--gold)}
+#garageCloseBtn:active{transform:scale(.95)}
+#garageTitleWrap{
+  display:flex;
+  flex-direction:column;
+  gap:1px;
+  padding:5px 12px;
+  border-radius:11px;
+  background:rgba(12,15,20,0.88);
+  border:1px solid var(--border);
+  min-width:0;
+}
+#garageVehTitle{font-family:var(--font-disp);font-size:15px;font-weight:700;letter-spacing:.05em;color:#fff;white-space:nowrap;line-height:1.1}
+#garagePowerMeta{font-size:11px;font-weight:700;color:#b8c1d1;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#garagePlayBtn{
+  font-family:var(--font-disp);
+  font-weight:700;
+  font-size:13px;
+  letter-spacing:.06em;
+  text-transform:uppercase;
+  padding:8px 18px;
+  border-radius:11px;
+  background:linear-gradient(135deg,var(--accent-hi) 0%,var(--accent) 100%);
+  border:1px solid rgba(255,213,106,0.5);
+  color:#fff;
+  cursor:pointer;
+  white-space:nowrap;
+  box-shadow:0 4px 16px rgba(212,61,38,0.42);
+}
+#garagePlayBtn:active{transform:scale(.95)}
+
 #garagePanel{
-  align-self:center;margin-top:auto;margin-bottom:6px;width:min(860px,96vw);max-height:52vh;
-  display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:14px;
-  background:rgba(12,15,20,0.94);border:1px solid var(--border-gold);
-  box-shadow:0 14px 34px rgba(0,0,0,0.62);pointer-events:auto;box-sizing:border-box;
+  align-self:center;margin-top:auto;width:min(880px,96vw);max-height:42vh;
+  display:flex;flex-direction:column;gap:9px;padding:11px 14px;border-radius:15px;
+  background:rgba(12,15,20,0.92);border:1px solid rgba(255,122,61,0.55);
+  box-shadow:0 14px 36px rgba(0,0,0,0.65);pointer-events:auto;box-sizing:border-box;
   overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;
 }
 #garagePanel.hidden{display:none!important}
 #garageHead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.12)}
-#garageTitleWrap{display:flex;align-items:center;gap:8px;min-width:0}
-#garageVehTitle{font-family:var(--font-disp);font-size:16px;font-weight:700;letter-spacing:.04em;color:#fff;white-space:nowrap}
-#garagePowerMeta{font-size:12px;font-weight:700;color:#b8c1d1;font-variant-numeric:tabular-nums;white-space:nowrap}
-#garageTabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:9px;background:rgba(255,255,255,0.06)}
+#garageTabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:10px;background:rgba(255,255,255,0.06);flex-wrap:wrap}
 .garTab{font-family:var(--font-disp);font-weight:700;font-size:12px;letter-spacing:.05em;padding:6px 14px;border-radius:7px;border:0;background:transparent;color:#9ba3b4;cursor:pointer;white-space:nowrap;transition:background .12s ease,color .12s ease}
-.garTab.active{background:var(--accent);color:#fff}
-#garageHeadRight{display:flex;align-items:center;gap:10px;flex-shrink:0}
-#garageCloseBtn{font-weight:700;font-size:12px;padding:6px 12px;border-radius:8px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.22);color:#eef2f7;cursor:pointer;white-space:nowrap}
-#garageCloseBtn:hover{border-color:var(--gold)}
+.garTab:hover{color:#fff}
+.garTab.active{background:linear-gradient(135deg,#ff7a3d 0%,var(--accent) 100%);color:#fff}
 
-#garageLockBanner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:10px;background:rgba(212,61,38,0.18);border:1px solid rgba(245,184,46,0.45);flex-wrap:wrap}
+#garageVehPane,#garagePaintPane{display:flex;align-items:center;justify-content:center;padding:4px 0}
+#garageVehPane.hidden,#garagePaintPane.hidden,#garagePerfPane.hidden,#garageVisPane.hidden{display:none!important}
+
+#garageLockBanner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border-radius:10px;background:rgba(212,61,38,0.18);border:1px solid rgba(245,184,46,0.45);flex-wrap:wrap}
 #garageLockBanner.hidden{display:none!important}
-#garageLockText{font-size:12.5px;font-weight:700;color:#ffe6c2}
-#garageUnlockBtn{font-family:var(--font-disp);font-weight:700;font-size:12.5px;padding:8px 16px;border-radius:8px;border:0;background:var(--accent-hi);color:#fff;cursor:pointer;white-space:nowrap}
-#garageUnlockBtn:disabled{opacity:.52;cursor:not-allowed;background:#3a3e48}
+#garageLockText{font-size:12px;font-weight:700;color:#ffe6c2;flex:1;min-width:180px}
+#garageUnlockBtn{font-family:var(--font-disp);font-weight:700;font-size:12.5px;padding:8px 16px;border-radius:8px;border:1px solid rgba(255,213,106,0.5);background:var(--accent-hi);color:#fff;cursor:pointer;white-space:nowrap;transition:transform .1s ease,background .12s ease}
+#garageUnlockBtn.locked{background:rgba(245,184,46,0.12);border-style:dashed;border-color:rgba(245,184,46,0.55);color:#ffd580}
+#garageUnlockBtn:active{transform:scale(.96)}
 
-#garagePerfPane{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-#garagePerfPane.hidden,#garageVisPane.hidden{display:none!important}
-.upgRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.045);border:1px solid rgba(255,255,255,0.09)}
-.upgInfo{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+#garagePerfPane{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.upgRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:10px;background:rgba(255,255,255,0.045);border:1px solid rgba(255,255,255,0.09)}
+.upgInfo{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
 .upgTopLine{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
-.upgName{font-size:13px;font-weight:800;color:#f5f7fa}
-.upgLv{font-family:var(--font-mono);font-size:11.5px;font-weight:700;color:var(--gold);font-variant-numeric:tabular-nums;white-space:nowrap}
-.upgDesc{font-size:11px;color:#9ba3b4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.upgName{font-size:12.5px;font-weight:800;color:#f5f7fa}
+.upgLv{font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--gold);font-variant-numeric:tabular-nums;white-space:nowrap}
+.upgDesc{font-size:10.5px;color:#9ba3b4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .upgBars{display:flex;gap:3px;margin-top:2px}
 .upgPip{flex:1;height:4px;border-radius:2px;background:rgba(255,255,255,0.14)}
-.upgPip.on{background:var(--gold)}
-.upgBtn{font-family:var(--font-mono);font-weight:700;font-size:11.5px;padding:8px 12px;min-width:92px;border-radius:8px;border:1px solid rgba(245,184,46,0.45);background:rgba(245,184,46,0.12);color:#ffe6a8;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums;transition:transform .12s ease,background .12s ease}
+.upgPip.on{background:#ff944d}
+.upgBtn{font-family:var(--font-mono);font-weight:700;font-size:11.5px;padding:8px 12px;min-width:92px;border-radius:8px;border:1px solid rgba(245,184,46,0.55);background:rgba(245,184,46,0.16);color:#ffe6a8;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums;transition:transform .12s ease,background .12s ease,border-color .12s ease}
 .upgBtn:hover:not(:disabled){background:var(--accent-hi);border-color:#ffd56a;color:#fff}
-.upgBtn:disabled{opacity:.48;cursor:not-allowed}
+.upgBtn.locked{border-style:dashed;border-color:rgba(245,184,46,0.42);background:rgba(255,255,255,0.05);color:#ffd580;opacity:.88}
+.upgBtn.locked:hover{background:rgba(245,184,46,0.14);color:#ffe6a8}
+.upgBtn:disabled{opacity:.55;cursor:default}
 .upgBtn.maxed{background:rgba(53,208,127,0.14);border-color:rgba(53,208,127,0.45);color:#7effb8;opacity:1}
 
-#garageVisPane{display:flex;flex-direction:column;gap:10px}
-.visRow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.08)}
+#garageVisPane{display:flex;flex-direction:column;gap:8px}
+.visRow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.08)}
 .visRow:last-child{border-bottom:0}
 .visLabel{font-size:12px;font-weight:800;color:#cfd6e4;min-width:88px}
 .visBtns{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1}
-.visOptBtn{font-weight:700;font-size:11.5px;padding:6px 11px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.05);color:#d7dce6;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums}
-.visOptBtn.active{background:var(--accent);border-color:#ffd56a;color:#fff}
-.visOptBtn:disabled{opacity:.46;cursor:not-allowed}
+.visOptBtn{font-weight:700;font-size:11.5px;padding:6px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.06);color:#e2e7f0;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums;transition:background .12s ease,border-color .12s ease}
+.visOptBtn.active{background:linear-gradient(135deg,#ff7a3d 0%,var(--accent) 100%);border-color:#ffd56a;color:#fff}
+.visOptBtn.locked{border-style:dashed;border-color:rgba(245,184,46,0.42);color:#ffd580;opacity:.88}
+.visOptBtn:disabled{opacity:.5;cursor:default}
 
-#garageMsg{font-size:11.5px;font-weight:700;color:#ffd878;min-height:15px}
+#garageMsg{font-size:11.5px;font-weight:700;color:#ffd878;min-height:15px;flex:1;text-align:right}
 #garageMsg.err{color:#ff8a7a}
+
+@keyframes btnShake{
+  0%,100%{transform:translateX(0)}
+  20%,60%{transform:translateX(-4px)}
+  40%,80%{transform:translateX(4px)}
+}
+.shake{animation:btnShake .28s ease}
 
 /* ── Level card mission & bounty line ── */
 .lvlMission{font-size:9.5px;font-weight:700;color:#ffd580;line-height:1.2;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
@@ -883,33 +959,43 @@ canvas{display:block;width:100%;height:100%;touch-action:none;transform:translat
 .lvlBounty{font-size:9.5px;font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums}
 
 @media (max-width:960px){
-  #lobbyDock{padding:6px 10px;gap:6px 8px}
-  #vehicleGroup{padding-right:8px}
-  #lobbyStats{padding:0 8px;gap:10px}
-  #lobbyGarageBtn,#lobbyLevelsBtn,#lobbyPlayBtn{padding:7px 12px;font-size:11.5px}
-  .swatch{width:19px;height:19px}
+  #lobbyDock{padding:8px 12px;gap:8px 12px}
+  #lobbyGarageBtn,#lobbyLevelsBtn,#lobbyPlayBtn{padding:8px 14px;font-size:12px}
 }
 @media (max-width:740px){
+  #lobbyDock{justify-content:center;gap:8px;padding:8px 11px}
+  #lobbySummary{justify-content:center}
   #garagePerfPane{grid-template-columns:1fr}
-  #garagePanel{max-height:46vh;padding:9px 11px}
-  #lobbyGarageBtn,#lobbyLevelsBtn,#lobbyPlayBtn{padding:7px 11px;font-size:11.5px}
+  #garagePanel{max-height:44vh;padding:9px 11px}
+  #garageMsg{text-align:left;width:100%;flex:none}
+  .vehBtn{padding:8px 16px;min-width:96px;font-size:12px}
+  .swatch{width:30px;height:30px}
 }
 @media (max-height:460px){
   #lobby{padding:calc(env(safe-area-inset-top,0px) + 6px) calc(env(safe-area-inset-right,0px) + 10px) calc(env(safe-area-inset-bottom,0px) + 6px) calc(env(safe-area-inset-left,0px) + 10px)}
   #lobbyLogo{width:32px;height:32px}
   #lobbySub{display:none}
   #lobbyStageBadge{max-width:34vw;font-size:10.5px}
-  #garagePanel{max-height:44vh;padding:7px 10px;gap:5px}
+  #lobbyDock{padding:6px 12px;gap:6px 12px;flex-wrap:nowrap}
+  #lobbyStats{gap:10px}
+  #lobbyGarageBtn,#lobbyLevelsBtn,#lobbyPlayBtn{padding:7px 14px;font-size:11.5px}
+  #garageTopBar{gap:6px}
+  #garageCloseBtn,#garagePlayBtn{padding:6px 12px;font-size:11.5px}
+  #garageTitleWrap{padding:3px 9px}
+  #garageVehTitle{font-size:13.5px}
+  #garagePowerMeta{font-size:10px}
+  #garageWallet{padding:5px 9px;font-size:12px}
+  #garagePanel{max-height:40vh;padding:7px 10px;gap:5px}
   #garageHead{padding-bottom:5px;gap:6px}
+  .garTab{padding:5px 11px;font-size:11px}
+  #garageMsg{font-size:10.5px}
   #garagePerfPane{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-  .upgRow{padding:6px 8px;gap:6px}
+  .upgRow{padding:5px 8px;gap:6px}
   .upgDesc{display:none}
-  .upgBtn{padding:6px 8px;min-width:74px;font-size:10.5px}
-  .visRow{padding:4px 0;gap:6px}
-  #lobbyDock{padding:5px 8px;gap:4px 8px}
-  .vehBtn{padding:5px 8px;font-size:10.5px}
-  .swatch{width:18px;height:18px}
-  #lobbyStats{display:none}
+  .upgBtn{padding:5px 8px;min-width:74px;font-size:10.5px}
+  .visRow{padding:3px 0;gap:6px}
+  .vehBtn{padding:6px 14px;min-width:92px;font-size:11.5px}
+  .swatch{width:28px;height:28px}
 }
 
 /* ── Active Cockpit Camera Toggle ── */
