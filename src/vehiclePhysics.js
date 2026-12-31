@@ -607,7 +607,7 @@ function updateGearbox(s, fwdSpeed, gas, brk, sinFwd, waterDeep, dt, gearThresho
 function getStoneObstacleHeight(o, isArr, oRad) {
   if (!isArr && o.height !== undefined) return o.height;
   if (!isArr && o.sH !== undefined) return Math.max(0.2, o.sH * 0.85);
-  return Math.max(0.25, oRad * 1.45);
+  return oRad < LARGE_ROCK_MIN_RADIUS ? Math.max(0.18, oRad * 0.85) : Math.max(0.25, oRad * 1.45);
 }
 
 function sampleWheelBumpHeight(smallStones, wx, wz, dampMult, clearance = CAR_GROUND_CLEARANCE) {
@@ -728,6 +728,14 @@ function resolveObstacles(s, query, dt) {
   const vehArmorMult = query.armorDamageMult !== undefined ? clamp(query.armorDamageMult, 0.25, 1.5) : 1.0;
   const vehDetachMult = query.detachThresholdMult !== undefined ? clamp(query.detachThresholdMult, 1.0, 2.0) : 1.0;
   const vehStoneDamp = query.stoneBumpDampMult !== undefined ? clamp(query.stoneBumpDampMult, 0.35, 1.2) : 1.0;
+  const vehMassKg = query.massKg !== undefined ? clamp(query.massKg, 1100, 4200) : 1850;
+  const massRatio = clamp(vehMassKg / 1850, 0.75, 1.85);
+  const ramImpactMult = 0.85 + 0.15 * massRatio;
+  const hitStunMassScale = 1 / Math.pow(massRatio, 0.35);
+  const obbHalfW = query.obbHalfW !== undefined ? clamp(query.obbHalfW, 0.9, 2.2) : CAR_OBB_HALF_W;
+  const obbHalfL = query.obbHalfL !== undefined ? clamp(query.obbHalfL, 1.4, 3.0) : CAR_OBB_HALF_L;
+  const obbInnerW = obbHalfW - CAR_OBB_CORNER_R;
+  const obbInnerL = obbHalfL - CAR_OBB_CORNER_R;
 
   let candidates = obsList;
   if (obsList.length > 64) {
@@ -735,7 +743,7 @@ function resolveObstacles(s, query, dt) {
     if (grid) {
       _obsQueryBuf.length = 0;
       const gCell = grid.cellSize;
-      const queryReach = CAR_OBB_HALF_L + 3.2 + grid.maxRad;
+      const queryReach = obbHalfL + 3.2 + grid.maxRad;
       const gMinX = Math.floor((nx - queryReach) / gCell);
       const gMaxX = Math.floor((nx + queryReach) / gCell);
       const gMinZ = Math.floor((nz - queryReach) / gCell);
@@ -788,7 +796,7 @@ function resolveObstacles(s, query, dt) {
       if (stoneHeight <= stoneClearance) {
         const dxS = nx - ox;
         const dzS = nz - oz;
-        const reachS = CAR_OBB_HALF_L + oRad + 0.25;
+        const reachS = obbHalfL + oRad + 0.25;
         if (dxS * dxS + dzS * dzS < reachS * reachS && !s.airborne) {
           const sp = Math.hypot(s.vel.x, s.vel.z);
           if (sp > 0.6) {
@@ -868,7 +876,7 @@ function resolveObstacles(s, query, dt) {
 
     const dxCoarse = nx - ox;
     const dzCoarse = nz - oz;
-    const maxReach = effRad + CAR_OBB_HALF_L + 0.15;
+    const maxReach = effRad + obbHalfL + 0.15;
     if (dxCoarse * dxCoarse + dzCoarse * dzCoarse >= maxReach * maxReach) continue;
     if (yLo > oTopY + 0.15 || yHi < oBaseY + 0.12) continue;
 
@@ -877,16 +885,16 @@ function resolveObstacles(s, query, dt) {
     const ocZ = oz - nz;
     const relRight = ocX * rx + ocZ * rz;
     const relFwd = ocX * fx + ocZ * fz;
-    const clampedR = clamp(relRight, -CAR_OBB_INNER_W, CAR_OBB_INNER_W);
-    const clampedF = clamp(relFwd, -CAR_OBB_INNER_L, CAR_OBB_INNER_L);
+    const clampedR = clamp(relRight, -obbInnerW, obbInnerW);
+    const clampedF = clamp(relFwd, -obbInnerL, obbInnerL);
     const offR = relRight - clampedR;
     const offF = relFwd - clampedF;
     const minDist = effRad + CAR_OBB_CORNER_R;
 
     let coreDist, nLocalR, nLocalF;
     if (offR === 0 && offF === 0) {
-      const dR = CAR_OBB_INNER_W - Math.abs(relRight);
-      const dF = CAR_OBB_INNER_L - Math.abs(relFwd);
+      const dR = obbInnerW - Math.abs(relRight);
+      const dF = obbInnerL - Math.abs(relFwd);
       if (dR < dF) {
         nLocalR = relRight >= 0 ? -1 : 1;
         nLocalF = 0;
@@ -930,8 +938,8 @@ function resolveObstacles(s, query, dt) {
       const vHoriz = Math.hypot(s.vel.x, s.vel.z);
       const outDirX = vHoriz > 0.35 ? s.vel.x / vHoriz : (vn < 0 ? -nmx : fx);
       const outDirZ = vHoriz > 0.35 ? s.vel.z / vHoriz : (vn < 0 ? -nmz : fz);
-      const launchImpact = Math.max(4.8, vHoriz * 1.15);
-      const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
+      const launchImpact = Math.max(4.8, vHoriz * 1.15) * ramImpactMult;
+      const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, obbHalfW, obbHalfL);
 
       if (isDisplaced) {
         if (!isArr && o.hitCooldown <= 0) {
@@ -978,7 +986,7 @@ function resolveObstacles(s, query, dt) {
         const brokenBranches = (!isArr && o.branchesBroken) || 0;
         const branchHit = treeInBranchY && coreDist < treeBranchR + CAR_OBB_CORNER_R;
         const leafHit = coreDist < treeLeafR + CAR_OBB_CORNER_R;
-        const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
+        const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, obbHalfW, obbHalfL);
 
         if (branchHit && brokenBranches < maxBranches && speedMag >= 2.2 && (isArr || !(o.branchCooldown > 0))) {
           if (!isArr) {
@@ -1040,7 +1048,7 @@ function resolveObstacles(s, query, dt) {
 
     if (isDisplaced) {
       if (oType === 'foliage') continue;
-      const shoveForce = Math.max(2.2, Math.hypot(s.vel.x, s.vel.z) * 0.85);
+      const shoveForce = Math.max(2.2, Math.hypot(s.vel.x, s.vel.z) * 0.85) * ramImpactMult;
       const pushOut = Math.min(solidPen * 0.45, 0.35);
       nx += nmx * pushOut;
       nz += nmz * pushOut;
@@ -1057,7 +1065,7 @@ function resolveObstacles(s, query, dt) {
         s.hitEvents.push({
           obstacle: o, type: oType, permanent: false, broken: true, shove: true, hp: 0,
           impact: shoveForce, dirX: outDirX, dirZ: outDirZ, hitX: solidHitX, hitZ: solidHitZ,
-          zone: classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L),
+          zone: classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, obbHalfW, obbHalfL),
           debrisColor: getMaterialProps(oType).debrisColor, debrisCount: 3, hardness: getMaterialProps(oType).hardness,
         });
       }
@@ -1087,7 +1095,7 @@ function resolveObstacles(s, query, dt) {
         continue;
       }
 
-      const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp });
+      const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp, radius: oRad });
       const canDamage = isFixedRock ? true : isDamageableObstacle(oType, effRad);
       const scaledCarDamageAdd = canDamage ? rawRes.carDamageAdd * (isFixedRock ? rockClearanceDmgMult : 1.0) : 0.0;
       const res = isPermanent
@@ -1111,7 +1119,7 @@ function resolveObstacles(s, query, dt) {
             hitStun: canDamage ? rawRes.hitStun : 0.0,
           };
       const cross = fx * nmz - fz * nmx;
-      const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, CAR_OBB_HALF_W, CAR_OBB_HALF_L);
+      const hitZone = classifyHitZone(contactRight, contactFwd, nLocalR, nLocalF, obbHalfW, obbHalfL);
 
       if (!isArr && !isPermanent) {
         o.hp = res.nextHp;
@@ -1140,13 +1148,13 @@ function resolveObstacles(s, query, dt) {
         nx += nmx * (solidPen + 0.14);
         nz += nmz * (solidPen + 0.14);
         const rSeed = seedFromState(ox, oz, s.a, impact);
-        const recoil = clamp(-vnIn * 0.12, 0.35, 1.35);
+        const recoil = clamp(-vnIn * 0.12, 0.35, 1.35) / Math.pow(massRatio, 0.25);
         s.vel.x = vtX * res.tangentKeep + nmx * recoil;
         s.vel.z = vtZ * res.tangentKeep + nmz * recoil;
         if (s.airborne) {
           if (s.vel.y > 0) s.vel.y *= 0.18;
           else s.vel.y *= 0.62;
-          const spinKick = clamp(impact * 0.22, 0.8, 4.4);
+          const spinKick = clamp(impact * 0.22, 0.8, 4.4) / Math.pow(massRatio, 0.3);
           s.angVel.x = clamp(s.angVel.x + (contactFwd >= 0 ? -1 : 1) * spinKick * 0.85, -7.0, 7.0);
           s.angVel.z = clamp(s.angVel.z + (cross !== 0 ? Math.sign(cross) : (rSeed > 0.5 ? 1 : -1)) * spinKick * 0.95, -7.5, 7.5);
           s.angVel.y = clamp(s.angVel.y + cross * spinKick * 0.8, -5.8, 5.8);
@@ -1156,7 +1164,7 @@ function resolveObstacles(s, query, dt) {
       } else {
         nx += nmx * (solidPen + (canDamage ? 0.04 : 0.0));
         nz += nmz * (solidPen + (canDamage ? 0.04 : 0.0));
-        const minRockDeflect = canDamage && impact > 3.5 ? clamp(impact * 0.16, 0.6, 4.2) : 0;
+        const minRockDeflect = canDamage && impact > 3.5 ? clamp(impact * 0.16, 0.6, 4.2) / Math.sqrt(massRatio) : 0;
         const bounceN = Math.max(-vnIn * res.restitution, minRockDeflect);
         s.vel.x = vtX * res.tangentKeep + nmx * bounceN;
         s.vel.z = vtZ * res.tangentKeep + nmz * bounceN;
@@ -1167,7 +1175,7 @@ function resolveObstacles(s, query, dt) {
       }
 
       if (res.damagedNow || res.brokenNow || res.carDamageAdd > 0.005) {
-        if (res.hitStun > 0) s.hitStun = Math.max(s.hitStun, res.hitStun);
+        if (res.hitStun > 0) s.hitStun = Math.max(s.hitStun, res.hitStun * hitStunMassScale);
         if (canDamage && res.carDamageAdd > 0.005) {
           const dMult = query.damageMult !== undefined ? query.damageMult : 1.0;
           const dmgAdd = res.carDamageAdd * dMult * vehArmorMult;
@@ -1234,6 +1242,18 @@ function stepSub(s, input, query, dt) {
   // Dynamic vehicle specs & garage upgrades
   const vehMaxSpeedMs = query.maxSpeedMs !== undefined ? clamp(query.maxSpeedMs, MAX_SPEED_MS, 240 / 3.6) : MAX_SPEED_MS;
   const vehPowerMult = query.powerMult !== undefined ? clamp(query.powerMult, 0.6, 2.5) : 1.0;
+  const vehMassKg = query.massKg !== undefined ? clamp(query.massKg, 1100, 4200) : 1850;
+  const massRatio = clamp(vehMassKg / 1850, 0.75, 1.85);
+  const massWeightMult = 1 + (massRatio - 1) * 0.42;
+  const effMass = VEHICLE_MASS * massWeightMult;
+  const effInertiaX = INERTIA_X * massWeightMult;
+  const effInertiaY = INERTIA_Y * (1 + (massRatio - 1) * 0.25);
+  const effInertiaZ = INERTIA_Z * massWeightMult;
+  const effSpringK = SPRING_K * massWeightMult;
+  const effBumpK = BUMP_K * massWeightMult;
+  const effDamperBump = DAMPER_BUMP * massWeightMult;
+  const effDamperRebound = DAMPER_REBOUND * massWeightMult;
+  const effAntiRollK = ANTI_ROLL_K * massWeightMult;
   const vehGripMult = query.gripMult !== undefined ? clamp(query.gripMult, 0.75, 1.75) : 1.0;
   const vehMudDragMult = query.mudDragMult !== undefined ? clamp(query.mudDragMult, 0.5, 1.2) : 1.0;
   const vehArmorMult = query.armorDamageMult !== undefined ? clamp(query.armorDamageMult, 0.25, 1.5) : 1.0;
@@ -1295,8 +1315,8 @@ function stepSub(s, input, query, dt) {
 
   // Reset forces & torques (heavy gravity + speed-based aerodynamic downforce)
   const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
-  const downforceN = VEHICLE_MASS * Math.min(DOWNFORCE_MAX_G, DOWNFORCE_COEFF * horizSpeed * horizSpeed);
-  vSet(_F, 0, -PHYS_G * VEHICLE_MASS - downforceN, 0);
+  const downforceN = effMass * Math.min(DOWNFORCE_MAX_G, DOWNFORCE_COEFF * horizSpeed * horizSpeed);
+  vSet(_F, 0, -PHYS_G * effMass - downforceN, 0);
   vSet(_T, 0, 0, 0);
 
   const mounts = query.wheelMounts || s.mounts || DEFAULT_WHEEL_MOUNTS;
@@ -1313,7 +1333,7 @@ function stepSub(s, input, query, dt) {
   const inDeepWater = !road && roughWaterDepth >= DEEP_WATER_THRESHOLD;
   if (!s.wasInDeepWater && inDeepWater && Math.abs(fwdSpeed) > 1.8) {
     const depthFactor = clamp((roughWaterDepth - DEEP_WATER_THRESHOLD) / 0.64, 0.28, 1.0);
-    const entryCut = clamp((Math.abs(fwdSpeed) / 22.0) * (0.28 + 0.34 * depthFactor), 0.14, 0.58);
+    const entryCut = clamp((Math.abs(fwdSpeed) / 22.0) * (0.28 + 0.34 * depthFactor) / Math.pow(massRatio, 0.28), 0.12, 0.58);
     s.vel.x *= 1.0 - entryCut;
     s.vel.z *= 1.0 - entryCut;
     const impactPow = clamp((Math.abs(fwdSpeed) / 16.0) * (0.45 + 0.55 * depthFactor), 0.0, 1.8);
@@ -1349,8 +1369,9 @@ function stepSub(s, input, query, dt) {
   const throttleRamp = 0.78 + 0.22 * (s.throttleSmooth || 0);
   const gearProgress = clamp((Math.abs(fwdSpeed) - 7.5) / Math.max(8, vehMaxSpeedMs - 7.5), 0, 1);
   const torqueCurve = 0.96 - 0.58 * Math.pow(gearProgress, 0.78);
+  const lowEndTorqueBoost = 1 + Math.max(0, vehPowerMult - 1.25) * 0.45 * (1 - gearProgress);
   const hillAssist = sinFwd > 0.12 ? 1.0 + clamp(sinFwd * 0.95, 0, 0.52) : 1.0;
-  const engineForceWheel = 10400 * throttleRamp * torqueCurve * hillAssist * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
+  const engineForceWheel = 10400 * massWeightMult * lowEndTorqueBoost * throttleRamp * torqueCurve * hillAssist * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
 
   // === Reference Code 1 four-wheel spring-damper suspension loop ===
   const eps = 0.26;
@@ -1419,12 +1440,12 @@ function stepSub(s, input, query, dt) {
       const oppKey = key[0] + (key[1] === 'L' ? 'R' : 'L');
       const curSelfComp = clamp((s.wheelY[key] || 0) + REST_COMP, 0, WHEEL_COMP_MAX);
       const curOppComp = clamp((s.wheelY[oppKey] || 0) + REST_COMP, 0, WHEEL_COMP_MAX);
-      const antiRollF = (curSelfComp - curOppComp) * ANTI_ROLL_K;
-      const bump = comp > BUMP_COMP_LIMIT ? (comp - BUMP_COMP_LIMIT) * BUMP_K : 0;
+      const antiRollF = (curSelfComp - curOppComp) * effAntiRollK;
+      const bump = comp > BUMP_COMP_LIMIT ? (comp - BUMP_COMP_LIMIT) * effBumpK : 0;
       const dampForce = vDotN < 0
-        ? -(onHardRock ? DAMPER_BUMP * 1.18 : DAMPER_BUMP) * Math.max(vDotN, -2.5)
-        : -DAMPER_REBOUND * vDotN;
-      const rockSpring = onHardRock ? SPRING_K * 1.14 : SPRING_K;
+        ? -(onHardRock ? effDamperBump * 1.18 : effDamperBump) * Math.max(vDotN, -2.5)
+        : -effDamperRebound * vDotN;
+      const rockSpring = onHardRock ? effSpringK * 1.14 : effSpringK;
       const N = Math.max(0, rockSpring * comp + bump + antiRollF + dampForce);
       if (N > maxWheelN) maxWheelN = N;
 
@@ -1449,7 +1470,7 @@ function stepSub(s, input, query, dt) {
       const wSurf = onHardRock ? SURFACE_PROPS.rocky : SURFACE_PROPS[resolveSurface(query, _a.x, _a.z, wg)];
       const wMu = wSurf.mu * stageGripScale * vehGripMult * waterInfo.muMult * s.landGripRecover;
       // Load sensitivity: a heavily loaded tyre gains less grip than its extra load
-      const load = N / (VEHICLE_MASS * PHYS_G * 0.25);
+      const load = N / (effMass * PHYS_G * 0.25);
       const loadSens = clamp(1.08 - 0.05 * load, 0.86, 1.06);
       const lim = 1.1 * wMu * N * loadSens;
       const latLim = lim * LAT_GRIP_MULT * (m.front ? 1.10 : 0.96);
@@ -1465,7 +1486,7 @@ function stepSub(s, input, query, dt) {
         longF += Math.min(engineForceWheel, rollDragWheel * vDotF + 0.15 * AIR_DRAG_QUAD * vDotF * vDotF);
       }
       if (brk) {
-        const bMag = vDotF > 1 ? 13200 * speedBrakeScale * (0.78 + 0.22 * s.brakePressure) : 5600 * Math.min(1.4, vehPowerMult);
+        const bMag = vDotF > 1 ? 13200 * massWeightMult * speedBrakeScale * (0.78 + 0.22 * s.brakePressure) : 5600 * massWeightMult * Math.min(1.4, vehPowerMult);
         longF -= bMag;
       }
       const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 75 : 0;
@@ -1550,8 +1571,8 @@ function stepSub(s, input, query, dt) {
 
   // Mid-air pitch & roll control torques (scaled for heavy chassis inertia)
   if (!touching && !bodyTouching) {
-    _tLocal.x += (gas - brk) * 5200;          // Gas = nose up, Brake = nose down
-    _tLocal.z += -targetClamped * 3800;       // Right = roll right, Left = roll left
+    _tLocal.x += (gas - brk) * 5200 * massWeightMult;          // Gas = nose up, Brake = nose down
+    _tLocal.z += -targetClamped * 3800 * massWeightMult;       // Right = roll right, Left = roll left
   } else if (touching >= 2 && s.hitStun <= 0 && !s.flipped) {
     // Variable yaw assist coupled strictly to the smoothed steered wheel angle (zero center snap)
     const steerRatio = clamp(s.st, -1, 1);
@@ -1563,25 +1584,25 @@ function stepSub(s, input, query, dt) {
       const steerDirSign = fwdSpeed >= -0.4 ? 1 : -1;
       const movingOrGas = Math.abs(fwdSpeed) > 0.25 || !!gas;
       const targetYawVel = -steerRatio * steerDirSign * (1.76 * spdNorm + (movingOrGas ? 0.24 : 0)) / (1 + Math.abs(fwdSpeed) * 0.011);
-      const yawAssistTorque = (targetYawVel - s.angVel.y) * INERTIA_Y * 5.8 * steerDemand;
-      _tLocal.y += clamp(yawAssistTorque, -24000, 24000);
+      const yawAssistTorque = (targetYawVel - s.angVel.y) * effInertiaY * 5.8 * steerDemand;
+      _tLocal.y += clamp(yawAssistTorque, -24000 * massWeightMult, 24000 * massWeightMult);
     }
     // Gentle pitch/roll damping keeps fast high-speed turns silky and level
-    _tLocal.x -= s.angVel.x * INERTIA_X * 1.4;
-    _tLocal.z -= s.angVel.z * INERTIA_Z * 2.2;
+    _tLocal.x -= s.angVel.x * effInertiaX * 1.4;
+    _tLocal.z -= s.angVel.z * effInertiaZ * 2.2;
   }
 
   // Integrate angular velocity & damping
-  s.angVel.x += (_tLocal.x / INERTIA_X) * dt;
-  s.angVel.y += (_tLocal.y / INERTIA_Y) * dt;
-  s.angVel.z += (_tLocal.z / INERTIA_Z) * dt;
+  s.angVel.x += (_tLocal.x / effInertiaX) * dt;
+  s.angVel.y += (_tLocal.y / effInertiaY) * dt;
+  s.angVel.z += (_tLocal.z / effInertiaZ) * dt;
   const angDamp = Math.max(0, 1 - (touching || bodyTouching ? 2.1 : 0.15) * dt);
   s.angVel.x *= angDamp;
   s.angVel.y *= angDamp;
   s.angVel.z *= angDamp;
 
   // Integrate linear velocity & position
-  const invM = 1 / VEHICLE_MASS;
+  const invM = 1 / effMass;
   s.vel.x += _F.x * invM * dt;
   s.vel.y += _F.y * invM * dt;
   s.vel.z += _F.z * invM * dt;

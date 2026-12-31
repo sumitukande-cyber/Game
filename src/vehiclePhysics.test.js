@@ -623,22 +623,22 @@ test('barrels and wooden boxes fly away on light touch with zero slowdown and ze
 });
 
 test('playtest: displaced rigid obstacle stays solid at live position and shoves on second impact', () => {
-  const displacedRock = {
+  const displacedObstacle = {
     x: 0, z: -20, curX: 0, curZ: -6.0, curGroundY: 0,
-    r: 1.1, type: 'rock', hp: 0, broken: true, hitCooldown: 0,
+    r: 1.1, type: 'terrace', hp: 0, broken: true, hitCooldown: 0,
   };
   const car = createVehicleState(0, -1.5, 0, 0);
   car.vz = -14;
   car.v = 14;
   let gotShove = false;
   for (let i = 0; i < 15; i++) {
-    stepVehiclePhysics(car, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [displacedRock], activeCollapses: [displacedRock] }), 0.02);
-    if (car.hitEvents.some((e) => e.shove && e.obstacle === displacedRock)) {
+    stepVehiclePhysics(car, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({ obstacles: [displacedObstacle], activeCollapses: [displacedObstacle] }), 0.02);
+    if (car.hitEvents.some((e) => e.shove && e.obstacle === displacedObstacle)) {
       gotShove = true;
       break;
     }
   }
-  assert.equal(gotShove, true, 'second pass into displaced rock must collide rigidly and emit shove event');
+  assert.equal(gotShove, true, 'second pass into displaced obstacle must collide rigidly and emit shove event');
 });
 
 test('small stones pass smoothly under wheels with zero blocking and zero damage', () => {
@@ -894,4 +894,30 @@ test('smooth variable steering scales monotonically from gentle lane nudge to fu
   assert.ok(full.yaw > 0.25, `full lock turning strength must stay strong, got ${full.yaw.toFixed(3)}`);
 });
 
+test('heavy high-torque Flagship SUV accelerates harder and respects 20%-larger OBB & rest height', () => {
+  const jeep = createVehicleState(0, 0, 0, 0);
+  const suv = createVehicleState(0, 0, 0, 0);
+  const suvQ = flatQuery({
+    onRoadAt: () => true,
+    surfaceAt: () => 'road',
+    massKg: 2950,
+    powerMult: 1.48,
+    gripMult: 1.12,
+    maxSpeedMs: 134 / 3.6,
+  });
+  runSteps(jeep, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' }), 60, 1 / 60);
+  runSteps(suv, { gas: 1, brk: 0, steerTarget: 0 }, suvQ, 60, 1 / 60);
+  assert.ok(suv.v > jeep.v * 1.15, `high-torque SUV (${suv.v.toFixed(2)} m/s) must pull stronger off the line than stock Jeep (${jeep.v.toFixed(2)} m/s)`);
+  assert.ok(Math.abs(suv.y) < 0.03, `heavy SUV rest height must stay grounded at y=0, got y=${suv.y.toFixed(4)}`);
 
+  const frontSuv = createVehicleState(0, 0.5, 0, 0);
+  frontSuv.vz = -14;
+  frontSuv.v = 14;
+  stepVehiclePhysics(frontSuv, { gas: 0, brk: 0, steerTarget: 0 }, flatQuery({
+    massKg: 2950,
+    obbHalfW: 1.50,
+    obbHalfL: 2.33,
+    obstacles: [{ x: 0, z: -2.8, r: 1.0, type: 'rock', hp: 1 }],
+  }), 0.03);
+  assert.ok(Math.abs(frontSuv.z - (-2.8)) >= 1.0 + 2.33 - 0.05, `20%-larger SUV front bumper must stop outside scaled OBB edge`);
+});

@@ -30,7 +30,7 @@ html,body{
 }
 canvas{display:block;width:100%;height:100%;touch-action:none;transform:translateZ(0);backface-visibility:hidden}
 
-/* ── Modern Studio Splash Reveal (always full viewport before JS boots) ── */
+/* ── Landscape Studio Splash Reveal (rotates 90deg in portrait viewports just like #stage) ── */
 body[data-state="loading"] #stage{
   visibility:hidden;
   opacity:0;
@@ -38,7 +38,8 @@ body[data-state="loading"] #stage{
 }
 #splashScreen{
   position:fixed;
-  inset:0;
+  left:0;
+  top:0;
   width:100vw;
   height:100vh;
   height:100dvh;
@@ -48,14 +49,30 @@ body[data-state="loading"] #stage{
   justify-content:center;
   overflow:hidden;
   box-sizing:border-box;
-  background:radial-gradient(ellipse at 50% 38%,#1b2230 0%,#0b0d13 62%,#06070a 100%);
+  transform-origin:0 0;
+  background:radial-gradient(ellipse at 50% 42%,#1b2230 0%,#0b0d13 64%,#06070a 100%);
   transition:opacity .55s cubic-bezier(0.22,1,0.36,1),visibility .55s ease,transform .55s cubic-bezier(0.22,1,0.36,1);
+}
+@media (orientation:portrait){
+  #splashScreen{
+    width:100vh;
+    width:100dvh;
+    height:100vw;
+    transform:translateX(100vw) rotate(90deg);
+  }
+  #splashScreen.hide{
+    transform:translateX(100vw) rotate(90deg) scale(1.03);
+  }
 }
 #splashScreen.hide{
   opacity:0;
   visibility:hidden;
   pointer-events:none;
-  transform:scale(1.03);
+}
+@media (orientation:landscape){
+  #splashScreen.hide{
+    transform:scale(1.03);
+  }
 }
 #splashGrid{
   position:absolute;
@@ -65,8 +82,8 @@ body[data-state="loading"] #stage{
     linear-gradient(to right,rgba(255,255,255,0.03) 1px,transparent 1px),
     linear-gradient(to bottom,rgba(255,255,255,0.03) 1px,transparent 1px);
   background-size:48px 48px;
-  mask-image:radial-gradient(circle at 50% 48%,rgba(0,0,0,0.85) 0%,transparent 75%);
-  -webkit-mask-image:radial-gradient(circle at 50% 48%,rgba(0,0,0,0.85) 0%,transparent 75%);
+  mask-image:radial-gradient(ellipse at 50% 48%,rgba(0,0,0,0.85) 0%,transparent 78%);
+  -webkit-mask-image:radial-gradient(ellipse at 50% 48%,rgba(0,0,0,0.85) 0%,transparent 78%);
 }
 #splashCrest{
   position:absolute;
@@ -74,27 +91,29 @@ body[data-state="loading"] #stage{
   right:0;
   bottom:0;
   width:100%;
-  height:40%;
-  min-height:130px;
+  height:36%;
+  min-height:110px;
   pointer-events:none;
 }
 #splashCenter{
   position:relative;
   z-index:2;
   display:flex;
-  flex-direction:column;
+  flex-direction:row;
   align-items:center;
-  text-align:center;
-  padding:20px 24px;
-  gap:10px;
-  max-width:94vw;
+  justify-content:center;
+  text-align:left;
+  padding:20px 34px;
+  gap:24px;
+  max-width:92%;
   box-sizing:border-box;
   animation:splashReveal .7s cubic-bezier(0.16,1,0.3,1) both;
 }
 #splashEmblemRing{
   position:relative;
-  width:clamp(72px,16vw,96px);
-  height:clamp(72px,16vw,96px);
+  width:clamp(80px,13vmin,112px);
+  height:clamp(80px,13vmin,112px);
+  flex-shrink:0;
   border-radius:22px;
   padding:3px;
   background:linear-gradient(135deg,rgba(245,184,46,0.9) 0%,rgba(212,61,38,0.85) 55%,rgba(255,255,255,0.18) 100%);
@@ -108,10 +127,22 @@ body[data-state="loading"] #stage{
   object-fit:cover;
   background:#090b10;
 }
+#splashDivider{
+  width:1px;
+  height:clamp(68px,11vmin,94px);
+  background:linear-gradient(180deg,transparent,rgba(245,184,46,0.52),transparent);
+  flex-shrink:0;
+}
+#splashMeta{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:7px;
+  min-width:0;
+}
 #splashTag{
-  margin-top:4px;
   font-family:var(--font-disp);
-  font-size:clamp(9.5px,2.4vw,11.5px);
+  font-size:clamp(10px,1.7vmin,12px);
   font-weight:700;
   letter-spacing:.24em;
   color:#f5b82e;
@@ -120,20 +151,20 @@ body[data-state="loading"] #stage{
 #splashTitle{
   margin:0;
   font-family:var(--font-disp);
-  font-size:clamp(24px,6.8vw,50px);
+  font-size:clamp(28px,6vmin,54px);
   font-weight:700;
   letter-spacing:.12em;
-  line-height:1.06;
+  line-height:1.02;
   color:#ffffff;
   text-shadow:0 8px 28px rgba(0,0,0,0.65);
-  text-wrap:balance;
+  white-space:nowrap;
 }
 #splashRule{
   position:relative;
-  width:min(320px,68vw);
+  width:min(380px,48vw);
   height:2px;
   border-radius:999px;
-  background:rgba(255,255,255,0.12);
+  background:rgba(255,255,255,0.14);
   overflow:hidden;
   margin:2px 0;
 }
@@ -147,12 +178,12 @@ body[data-state="loading"] #stage{
   animation:splashLightSweep 1.35s cubic-bezier(0.4,0,0.2,1) infinite;
 }
 #splashSub{
-  font-size:clamp(9.5px,2.3vw,11px);
+  font-size:clamp(9.5px,1.55vmin,11.5px);
   font-weight:700;
   letter-spacing:.14em;
   color:#a8b2c4;
   text-transform:uppercase;
-  line-height:1.35;
+  line-height:1.3;
 }
 @keyframes splashReveal{
   from{opacity:0;transform:translateY(14px) scale(0.97)}
@@ -293,8 +324,8 @@ body[data-state="loading"] #stage{
   font-weight:700;
   letter-spacing:.06em;
   text-transform:uppercase;
-  padding:10px 22px;
-  min-width:118px;
+  padding:9px 18px;
+  min-width:104px;
   border-radius:11px;
   border:1.5px solid rgba(255,255,255,0.18);
   background:rgba(255,255,255,0.06);
@@ -893,7 +924,7 @@ body[data-state="loading"] #stage{
 #garagePlayBtn:active{transform:scale(.95)}
 
 #garagePanel{
-  align-self:center;margin-top:auto;width:min(880px,96vw);max-height:42vh;
+  align-self:center;margin-top:auto;width:min(880px,96%);max-height:min(44vh,calc(var(--stage-h,100vh) * 0.46));
   display:flex;flex-direction:column;gap:9px;padding:11px 14px;border-radius:15px;
   background:rgba(12,15,20,0.92);border:1px solid rgba(255,122,61,0.55);
   box-shadow:0 14px 36px rgba(0,0,0,0.65);pointer-events:auto;box-sizing:border-box;
@@ -968,14 +999,18 @@ body[data-state="loading"] #stage{
   #garagePerfPane{grid-template-columns:1fr}
   #garagePanel{max-height:44vh;padding:9px 11px}
   #garageMsg{text-align:left;width:100%;flex:none}
-  .vehBtn{padding:8px 16px;min-width:96px;font-size:12px}
+  .vehBtn{padding:7px 13px;min-width:82px;font-size:11.5px}
   .swatch{width:30px;height:30px}
 }
 @media (max-height:460px){
+  #splashEmblemRing{width:70px;height:70px;border-radius:16px}
+  #splashLogo{border-radius:14px}
+  #splashDivider{height:60px}
+  #splashTitle{font-size:28px}
   #lobby{padding:calc(env(safe-area-inset-top,0px) + 6px) calc(env(safe-area-inset-right,0px) + 10px) calc(env(safe-area-inset-bottom,0px) + 6px) calc(env(safe-area-inset-left,0px) + 10px)}
   #lobbyLogo{width:32px;height:32px}
   #lobbySub{display:none}
-  #lobbyStageBadge{max-width:34vw;font-size:10.5px}
+  #lobbyStageBadge{max-width:34%;font-size:10.5px}
   #lobbyDock{padding:6px 12px;gap:6px 12px;flex-wrap:nowrap}
   #lobbyStats{gap:10px}
   #lobbyGarageBtn,#lobbyLevelsBtn,#lobbyPlayBtn{padding:7px 14px;font-size:11.5px}
@@ -985,7 +1020,7 @@ body[data-state="loading"] #stage{
   #garageVehTitle{font-size:13.5px}
   #garagePowerMeta{font-size:10px}
   #garageWallet{padding:5px 9px;font-size:12px}
-  #garagePanel{max-height:40vh;padding:7px 10px;gap:5px}
+  #garagePanel{max-height:min(44vh,calc(var(--stage-h,100vh) * 0.45));padding:7px 10px;gap:5px}
   #garageHead{padding-bottom:5px;gap:6px}
   .garTab{padding:5px 11px;font-size:11px}
   #garageMsg{font-size:10.5px}
@@ -994,9 +1029,39 @@ body[data-state="loading"] #stage{
   .upgDesc{display:none}
   .upgBtn{padding:5px 8px;min-width:74px;font-size:10.5px}
   .visRow{padding:3px 0;gap:6px}
-  .vehBtn{padding:6px 14px;min-width:92px;font-size:11.5px}
+  .vehBtn{padding:6px 12px;min-width:80px;font-size:11px}
   .swatch{width:28px;height:28px}
 }
+body.is-tall #splashEmblemRing{width:70px;height:70px;border-radius:16px}
+body.is-tall #splashLogo{border-radius:14px}
+body.is-tall #splashDivider{height:60px}
+body.is-tall #splashTitle{font-size:28px}
+body.is-tall #splashRule{width:min(300px,46vh)}
+body.is-tall #lobby{padding:8px 12px}
+body.is-tall #lobbyLogo{width:32px;height:32px}
+body.is-tall #lobbySub{display:none}
+body.is-tall #lobbyStageBadge{max-width:34%;font-size:10.5px}
+body.is-tall #lobbyDock{width:96%;padding:6px 12px;gap:6px 12px;flex-wrap:nowrap}
+body.is-tall #lobbyStats{gap:10px}
+body.is-tall #lobbyGarageBtn,body.is-tall #lobbyLevelsBtn,body.is-tall #lobbyPlayBtn{padding:7px 14px;font-size:11.5px}
+body.is-tall #garageTopBar{gap:6px}
+body.is-tall #garageCloseBtn,body.is-tall #garagePlayBtn{padding:6px 12px;font-size:11.5px}
+body.is-tall #garageTitleWrap{padding:3px 9px}
+body.is-tall #garageVehTitle{font-size:13.5px}
+body.is-tall #garagePowerMeta{font-size:10px}
+body.is-tall #garageWallet{padding:5px 9px;font-size:12px}
+body.is-tall #garagePanel{width:96%;max-height:calc(var(--stage-h,360px) * 0.46);padding:7px 10px;gap:5px}
+body.is-tall #garageHead{padding-bottom:5px;gap:6px}
+body.is-tall .garTab{padding:5px 11px;font-size:11px}
+body.is-tall #garageMsg{font-size:10.5px}
+body.is-tall #garagePerfPane{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+body.is-tall .upgRow{padding:5px 8px;gap:6px}
+body.is-tall .upgDesc{display:none}
+body.is-tall .upgBtn{padding:5px 8px;min-width:74px;font-size:10.5px}
+body.is-tall .visRow{padding:3px 0;gap:6px}
+body.is-tall .vehBtn{padding:6px 12px;min-width:80px;font-size:11px}
+body.is-tall .swatch{width:28px;height:28px}
+body.is-tall #lvlGrid{grid-template-columns:repeat(3,minmax(110px,1fr));max-height:calc(var(--stage-h,360px) * 0.56)}
 
 /* ── Active Cockpit Camera Toggle ── */
 #camBtn.active{background:var(--accent);border-color:#ffd56a;color:#fff}

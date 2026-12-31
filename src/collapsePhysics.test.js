@@ -95,7 +95,7 @@ test('computeDamageVisualState escalates cracks, hood pop, smoke, fire, and wrec
 });
 
 test('every rigid element shifts on impact, stays displaced for 10-20s, and auto-returns cleanly', () => {
-  for (const type of ['post', 'pine', 'rock', 'terrace', 'cliff']) {
+  for (const type of ['post', 'pine', 'fence', 'terrace', 'cliff', 'crate', 'barrel']) {
     const delay = getRestoreDelayForType(type);
     assert.ok(delay >= RESTORE_MIN_SEC && delay <= RESTORE_MAX_SEC, `${type} restoreDelay (${delay}) outside 10-20s`);
     const body = createCollapseBody({ type, impactSpeed: 14, dirX: 1, dirZ: 0, broken: type !== 'cliff', dmgRatio: 0.8 });
@@ -113,6 +113,12 @@ test('every rigid element shifts on impact, stays displaced for 10-20s, and auto
     assert.equal(body.restored, true, `${type} must finish restoring within 20s`);
     assert.equal(body.returnEase, 0, `${type} returnEase must reach 0 (original pose)`);
     assert.ok(totalReal >= RESTORE_MIN_SEC && totalReal <= RESTORE_MAX_SEC, `${type} total restore time ${totalReal.toFixed(2)}s must stay within 10-20s`);
+  }
+  for (const fixedType of ['rock', 'cairn']) {
+    const fixedBody = createCollapseBody({ type: fixedType, impactSpeed: 14, dirX: 1, dirZ: 0, broken: true, dmgRatio: 0.8 });
+    stepCollapseBody(fixedBody, 0.02);
+    assert.equal(fixedBody.slideDist, 0, `${fixedType} must remain fixed terrain`);
+    assert.equal(fixedBody.settled, true, `${fixedType} must remain settled`);
   }
 });
 

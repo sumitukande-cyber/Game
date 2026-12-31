@@ -341,8 +341,11 @@ let cachedGasRect=null,cachedBrkRect=null,cachedWhRect=null;
 const clamp0=(n,a,b)=>Math.max(a,Math.min(b,n));
 function fit(){
   tall=innerHeight>innerWidth;
+  document.body.classList.toggle('is-tall',tall);
   const W=tall?innerHeight:innerWidth,H=tall?innerWidth:innerHeight,s=$('stage').style;
   s.width=W+'px';s.height=H+'px';
+  s.setProperty('--stage-w',W+'px');
+  s.setProperty('--stage-h',H+'px');
   s.transform=tall?'translateX('+innerWidth+'px) rotate(90deg)':'none';
   const presetMaxH=QUALITY_PRESETS[qualityPreset]?QUALITY_PRESETS[qualityPreset].maxHeight:900;
   const tierMaxH=(!isMobile&&!isLowEnd&&gpuScaler.tier===2)?Math.max(curTargetHeight,900):curTargetHeight;
@@ -1377,9 +1380,11 @@ forestMap.physQuery.activeCollapses=activeCollapses;
 
 const baseJeep=createRealisticJeep(scene,0xe05a1b,'12',{metalTex,tireTex,wearTex,rearMudMap,sidewallMap,ensureUV2});scene.add(sun.target);
 baseJeep.setEnvironmentState(0,0.16);
-const extraVehicles=await loadExtraVehicles(scene,{
-  maxAniso,isLowEnd,
-});
+const cockpitInterior=createCockpitInterior();
+const [extraVehicles]=await Promise.all([
+  loadExtraVehicles(scene,{maxAniso,isLowEnd}),
+  cockpitInterior.loadSuvCockpit('./models/suv-cockpit.glb'),
+]);
 const garageState=loadGarageState();
 const vehicles={jeep:baseJeep,...extraVehicles};
 Object.entries(vehicles).forEach(([vid,v])=>{
@@ -1395,7 +1400,6 @@ let car=vehicles[activeVehicleId]||baseJeep;
 Object.entries(vehicles).forEach(([vid,v])=>{v.root.visible=vid===activeVehicleId});
 
 // Persistent Left-Hand Drive 3D Cockpit Interior mounted directly inside active `car.body`
-const cockpitInterior=createCockpitInterior();
 let cameraMode='chase';
 try{if(localStorage.getItem('kr_cam_mode')==='interior')cameraMode='interior'}catch(_){}
 function syncCockpitGlass(veh,isInterior){
@@ -1410,6 +1414,7 @@ function syncCockpitGlass(veh,isInterior){
     for(let i=0;i<ch.length;i++){
       const c=ch[i];
       if(c===cockpitInterior.root||c.name==='cockpitInterior')continue;
+      if(veh.id==='flagship'&&c===veh.hoodPivot&&cockpitInterior.isSuvCockpitLoaded&&cockpitInterior.isSuvCockpitLoaded())continue;
       if(isInterior){
         if(!c.userData._savedForInt){
           c.userData._origVisInt=c.visible;
@@ -1547,6 +1552,9 @@ function syncVehicleSpecsToQueries(){
     stoneBumpDampMult:activeVehicleSpecs.stoneBumpDampMult,
     gearThresholds:activeVehicleSpecs.gearThresholds,
     wheelMounts:car&&car.wheelMounts?car.wheelMounts:null,
+    obbHalfW:car&&car.obbHalfW!==undefined?car.obbHalfW:undefined,
+    obbHalfL:car&&car.obbHalfL!==undefined?car.obbHalfL:undefined,
+    groundClearance:car&&car.groundClearance!==undefined?car.groundClearance:undefined,
   };
   Object.assign(physQuery,specFields);
   Object.assign(forestMap.physQuery,specFields);
@@ -1950,7 +1958,8 @@ function renderGarage(){
       row.className='upgRow';
       let statSummary=def.shortDesc;
       if(key==='engine'){
-        const nextKmh=isMax?specs.maxSpeedKmh:(activeVehicleId==='buggy'?def.speedStepsBuggy[curLv+1]:def.speedStepsStandard[curLv+1]);
+        const speedArr=activeVehicleId==='buggy'?def.speedStepsBuggy:(activeVehicleId==='flagship'?def.speedStepsFlagship:def.speedStepsStandard);
+        const nextKmh=isMax?specs.maxSpeedKmh:speedArr[curLv+1];
         statSummary=isMax?`Top speed maxed at ${specs.maxSpeedKmh} km/h`:`${specs.maxSpeedKmh} → ${nextKmh} km/h & stronger torque`;
       }else if(key==='armor'){
         const pct=Math.round((1-def.damageMults[curLv])*100);
@@ -2619,7 +2628,7 @@ const up=id=>{
   if(lobbyDrag&&lobbyDrag.id===id)lobbyDrag=null;
   if(fingers.delete(id))update();
 };
-const ignoreTarget=t=>!t||!t.closest||t.closest('#over')||t.closest('#wreckBar')||t.closest('.hBtn')||t.closest('#hud')||t.closest('#lobbyDock')||t.closest('#lobbyBrand')||t.closest('#lobbyTopRight')||t.closest('#splashScreen');
+const ignoreTarget=t=>!t||!t.closest||t.closest('#over')||t.closest('#wreckBar')||t.closest('.hBtn')||t.closest('#hud')||t.closest('#lobbyDock')||t.closest('#lobbyBrand')||t.closest('#lobbyTopRight')||t.closest('#garagePanel')||t.closest('#garageTopBar')||t.closest('#selfRightBar')||t.closest('#splashScreen');
 const touchKey=t=>'t:'+t.identifier;
 const onPedalTouchStart=forcedKind=>e=>{
   if(e.cancelable)e.preventDefault();
@@ -2649,7 +2658,7 @@ const eachMove=fn=>e=>{
   let any=false;
   for(const t of e.changedTouches){
     const k=touchKey(t);
-    if(fingers.has(k)||(lobbyDrag&&lobbyDrag.id===k)||hitPedalKind(t.clientX,t.clientY,16)!=='none'){
+    if(fingers.has(k)||(lobbyDrag&&lobbyDrag.id===k)||(run&&!inLobby&&hitPedalKind(t.clientX,t.clientY,16)!=='none')){
       any=true;fn(k,t);
     }
   }
@@ -2768,7 +2777,7 @@ function loop(now=performance.now()){
      car.axles.rear.rotation.z=0;
    }
    lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-realDt*8));
-   const isCompactH=innerHeight<480;
+   const isCompactH=(tall?innerWidth:innerHeight)<480;
    const orbitR=garageOpen?(isCompactH?9.2:8.6):8.4;
    const lookY=garageOpen?(isCompactH?0.12:0.42):0.85;
    const cx=Math.sin(lobbyAngle)*Math.cos(lobbyPitch)*orbitR;
@@ -3169,8 +3178,9 @@ function loop(now=performance.now()){
      _aoQuat.setFromUnitVectors(_aoUp,_aoNrm);
      _aoYawQuat.setFromAxisAngle(_aoUp,vs.a);
      jeepAO.quaternion.copy(_aoQuat).multiply(_aoYawQuat);
+     const vScale=car.visualScale||1.0;
      const scPad=1+Math.min(0.45,airGap*0.25);
-     jeepAO.scale.set(3.15*scPad,1,5.15*scPad);
+     jeepAO.scale.set(3.15*vScale*scPad,1,5.15*vScale*scPad);
      jeepAOMat.opacity=0.52*cgFade;
    }
    const wKeys=['FL','FR','RL','RR'];
@@ -3196,7 +3206,7 @@ function loop(now=performance.now()){
        const stYaw=vs.a+(wi<2?(vs.wheelSteerRad||0):0);
        _aoYawQuat.setFromAxisAngle(_aoUp,stYaw);
        wao.m.quaternion.copy(_aoQuat).multiply(_aoYawQuat);
-       wao.m.scale.set(0.76,1,1.10);
+       wao.m.scale.set(0.76*(car.visualScale||1.0),1,1.10*(car.visualScale||1.0));
        wao.mat.opacity=0.68*wFade;
      }
    }

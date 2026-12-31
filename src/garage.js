@@ -39,6 +39,20 @@ export const VEHICLE_BASE_SPECS = {
     ownedByDefault: true,
     defaultColor: 0x2f5a38,
   },
+  flagship: {
+    id: 'flagship',
+    label: 'Flagship SUV',
+    driveLabel: '4×4',
+    baseSpeedKmh: 134,
+    maxSpeedKmh: MAX_UPGRADED_SPEED_KMH,
+    powerMult: 1.48,
+    massKg: 2950,
+    gripMult: 1.12,
+    armorMult: 0.78, // heavy 20%-larger reinforced flagship chassis resists rock impacts
+    unlockPrice: 0,
+    ownedByDefault: true,
+    defaultColor: 0x0f1216,
+  },
   buggy: {
     id: 'buggy',
     label: 'Off-Road Buggy',
@@ -63,6 +77,7 @@ export const UPGRADE_DEFS = {
     costs: [1100, 1900, 3000, 4600, 6800],
     torqueMults: [1.00, 1.12, 1.25, 1.38, 1.52, 1.68],
     speedStepsStandard: [119, 141, 163, 185, 208, 230],
+    speedStepsFlagship: [134, 153, 172, 191, 210, 230],
     speedStepsBuggy: [160, 174, 188, 202, 216, 230],
   },
   armor: {
@@ -119,11 +134,12 @@ function clampInt(v, min, max) {
 export function createDefaultGarageState() {
   return {
     wallet: 0,
-    ownedVehicles: ['jeep', 'pickup'],
+    ownedVehicles: ['jeep', 'pickup', 'flagship'],
     claimedMissions: {},
     upgrades: {
       jeep: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       pickup: { engine: 0, armor: 0, suspension: 0, tires: 0 },
+      flagship: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       buggy: { engine: 0, armor: 0, suspension: 0, tires: 0 },
     },
     ownedVisuals: {
@@ -134,6 +150,7 @@ export function createDefaultGarageState() {
     visuals: {
       jeep: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       pickup: { rims: 'stock', spoiler: 'none', lift: 'stock' },
+      flagship: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       buggy: { rims: 'stock', spoiler: 'none', lift: 'stock' },
     },
   };
@@ -145,7 +162,7 @@ export function sanitizeGarageState(raw) {
 
   base.wallet = Math.max(0, Math.floor(Number(raw.wallet) || 0));
 
-  const owned = new Set(['jeep', 'pickup']);
+  const owned = new Set(['jeep', 'pickup', 'flagship']);
   if (Array.isArray(raw.ownedVehicles)) {
     for (const id of raw.ownedVehicles) {
       if (VEHICLE_BASE_SPECS[id]) owned.add(id);
@@ -234,7 +251,12 @@ export function resolveVehicleSpecs(vehicleId, state) {
   const susLv = clampInt(u.suspension, 0, MAX_UPGRADE_LEVEL);
   const tireLv = clampInt(u.tires, 0, MAX_UPGRADE_LEVEL);
 
-  const speedTable = base.id === 'buggy' ? UPGRADE_DEFS.engine.speedStepsBuggy : UPGRADE_DEFS.engine.speedStepsStandard;
+  const speedTable =
+    base.id === 'buggy'
+      ? UPGRADE_DEFS.engine.speedStepsBuggy
+      : base.id === 'flagship'
+        ? UPGRADE_DEFS.engine.speedStepsFlagship
+        : UPGRADE_DEFS.engine.speedStepsStandard;
   const maxSpeedKmh = speedTable[engLv];
   const maxSpeedMs = maxSpeedKmh / 3.6;
 

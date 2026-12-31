@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 
-function createSpoilerGroup(vehicleId, styleId) {
+function createSpoilerGroup(vehicleId, styleId, bodyScale = 1.0) {
   if (!styleId || styleId === 'none') return null;
 
   const group = new THREE.Group();
@@ -31,11 +31,14 @@ function createSpoilerGroup(vehicleId, styleId) {
   const cfg =
     vehicleId === 'pickup'
       ? { y: 2.26, z: 0.78, w: 1.62 }
-      : vehicleId === 'buggy'
-        ? { y: 2.08, z: 1.18, w: 1.72 }
-        : { y: 2.34, z: 1.46, w: 1.56 };
+      : vehicleId === 'flagship'
+        ? { y: 1.91, z: 2.12, w: 1.64 }
+        : vehicleId === 'buggy'
+          ? { y: 2.08, z: 1.18, w: 1.72 }
+          : { y: 2.34, z: 1.46, w: 1.56 };
 
-  group.position.set(0, cfg.y, cfg.z);
+  group.position.set(0, cfg.y * bodyScale, cfg.z * bodyScale);
+  group.scale.setScalar(bodyScale);
 
   const pylonH = styleId === 'rally' ? 0.32 : 0.18;
   for (const sx of [-cfg.w * 0.32, cfg.w * 0.32]) {
@@ -89,6 +92,7 @@ function collectRimMaterials(car) {
         if (!m || seen.has(m)) continue;
         const mn = (m.name || '').toLowerCase();
         const isRim =
+          Boolean(m.userData && m.userData.__isWheelRim) ||
           mn.includes('alloy') ||
           mn.includes('rim') ||
           mn.includes('wheel_metal') ||
@@ -141,7 +145,7 @@ export function applyVehicleVisualTuning(car, vehicleId, visuals) {
       });
       car._spoilerGroup = null;
     }
-    const nextGroup = createSpoilerGroup(vehicleId, wantSpoiler);
+    const nextGroup = createSpoilerGroup(vehicleId, wantSpoiler, car.visualScale || 1.0);
     if (nextGroup && car.body) {
       car.body.add(nextGroup);
       car._spoilerGroup = nextGroup;

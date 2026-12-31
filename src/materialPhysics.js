@@ -228,7 +228,7 @@ export function getMaterialProps(type) {
  * @param {number} p.headOn        [0..1] cosine alignment with surface normal
  * @param {number} p.prevHp        Remaining obstacle integrity [0..1]
  */
-export function resolveMaterialImpact({ type = 'rock', impactSpeed = 0, headOn = 1, prevHp = 1.0 }) {
+export function resolveMaterialImpact({ type = 'rock', impactSpeed = 0, headOn = 1, prevHp = 1.0, radius = 1.0 }) {
   const mat = getMaterialProps(type);
   const effectiveForce = impactSpeed * (0.45 + 0.55 * headOn);
 
@@ -256,7 +256,7 @@ export function resolveMaterialImpact({ type = 'rock', impactSpeed = 0, headOn =
 
   if (brokenNow) {
     // Smashing right through a soft/medium element preserves momentum proportional to its softness!
-    const allowDmg = isDamageableObstacle(type);
+    const allowDmg = isDamageableObstacle(type, radius);
     return {
       passThrough: true,
       brokenNow: true,
@@ -273,7 +273,7 @@ export function resolveMaterialImpact({ type = 'rock', impactSpeed = 0, headOn =
 
   // Solid impact against surviving hard material (rock, cliff, timber tree, masonry)
   const hardScale = 0.42 + 0.58 * mat.hardness;
-  const allowDamage = isDamageableObstacle(type);
+  const allowDamage = isDamageableObstacle(type, radius);
   return {
     passThrough: !mat.solid,
     brokenNow: false,

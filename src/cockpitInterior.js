@@ -1,17 +1,11 @@
 /**
- * Detailed 3D Off-Road Buggy Cockpit Interior (Left-Hand Drive).
+ * Detailed 3D Off-Road Cockpit Interior (Left-Hand Drive).
  *
- * Adapted directly from the uploaded buggy cockpit reference:
- *  - Beveled stitched leather dashboard, carbon-fiber fascia & gauge binnacle hood
- *  - Brushed metal air vents with slats & fascia bolts
- *  - Live 1024x384 canvas instrument panel (0–230 km/h speedometer, 0–8k rpm tach, gear & odometer)
- *  - Live 512x320 center off-road GPS screen (contours, route & live distance to next gate)
- *  - 5 toggle switches (first racing red)
- *  - Leather steering wheel with 90 amber stitch marks, red 12-o'clock stripe, 3 metal spokes & carbon hub
- *  - Carbon center console, live-shifting gear stick with leather knob & boot, handbrake lever
- *  - Twin leather bucket seats with racing-red side bolsters
- *  - Tubular roll cage, painted doors with side mirrors, windscreen header, steel floor & vented hood
- *  - Rain wipers (sweep automatically in Dense Forest rain)
+ * Supports:
+ *  - Procedural off-road buggy/4x4 rally cockpit (Jeep, Pickup, Off-Road Buggy)
+ *  - Dedicated GLB Flagship SUV luxury cockpit (`suv-cockpit.glb`) with live animated
+ *    steering wheel, live instrument cluster readout, live center off-road GPS screen,
+ *    gear shifter kinematics, and rain wipers.
  *
  * Mounted directly inside `car.body` so it inherits every suspension bounce, pitch, roll,
  * and full 360° flip/tumble from the rigid-body vehicle physics solver.
@@ -22,10 +16,39 @@
  *  - Up: +Y
  */
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+const GLB_MAGIC = 0x46546c67;
+const GLB_JSON_CHUNK = 0x4e4f534a;
+
+function validateSelfContainedGlb(buf, url) {
+  if (!buf || buf.byteLength < 28) throw new Error(`Invalid GLB header in ${url}`);
+  const dv = new DataView(buf);
+  const magic = dv.getUint32(0, true);
+  const version = dv.getUint32(4, true);
+  const totalLen = dv.getUint32(8, true);
+  if (magic !== GLB_MAGIC || version !== 2 || totalLen < 28 || totalLen > buf.byteLength) {
+    throw new Error(`Corrupt or unsupported GLB container in ${url}`);
+  }
+  const jsonLen = dv.getUint32(12, true);
+  const jsonType = dv.getUint32(16, true);
+  if (jsonType !== GLB_JSON_CHUNK || jsonLen <= 0 || 20 + jsonLen > buf.byteLength) {
+    throw new Error(`Invalid JSON chunk in ${url}`);
+  }
+  const jsonText = new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen));
+  const gltfJson = JSON.parse(jsonText);
+  for (const list of [gltfJson.buffers, gltfJson.images]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (entry && typeof entry.uri === 'string' && !entry.uri.startsWith('data:')) {
+        throw new Error(`Blocked external URI in ${url}: ${entry.uri}`);
+      }
+    }
+  }
+}
 
 const VEHICLE_COCKPIT_CAL = {
   jeep: {
-    // Reference eye inside cockpit local space is (-0.35, 1.24, 0.82)
     localEye: { x: -0.35, y: 1.24, z: 0.82 },
     pitchOffset: -0.14,
     offset: { x: 0, y: 0.36, z: -0.34 },
@@ -40,6 +63,15 @@ const VEHICLE_COCKPIT_CAL = {
     scale: 1.02,
     paintHex: 0x274159,
     cageHex: 0x232629,
+  },
+  flagship: {
+    // Dedicated suv-cockpit.glb scaled to match 1.20x muscular Flagship SUV body
+    localEye: { x: -0.45, y: 1.32, z: 0.16 },
+    pitchOffset: -0.12,
+    offset: { x: 0, y: 0.36, z: -0.24 },
+    scale: 1.20,
+    paintHex: 0x0f1216,
+    cageHex: 0x22262c,
   },
   buggy: {
     localEye: { x: -0.35, y: 1.24, z: 0.82 },
@@ -129,6 +161,15 @@ export function createCockpitInterior() {
   root.name = 'cockpitInterior';
   root.visible = false;
 
+  const procGroup = new THREE.Group();
+  procGroup.name = 'proceduralCockpitRig';
+  root.add(procGroup);
+
+  const suvRig = new THREE.Group();
+  suvRig.name = 'suvCockpitGlbRig';
+  suvRig.visible = false;
+  root.add(suvRig);
+
   const grain = makeNoiseTex(95, 118, 3);
   const carbonTex = makeCarbonTex();
 
@@ -185,7 +226,7 @@ export function createCockpitInterior() {
     }),
   };
 
-  function add(geo, m, x = 0, y = 0, z = 0, p = root) {
+  function add(geo, m, x = 0, y = 0, z = 0, p = procGroup) {
     const o = new THREE.Mesh(geo, m);
     o.position.set(x, y, z);
     o.castShadow = false;
@@ -194,7 +235,7 @@ export function createCockpitInterior() {
     return o;
   }
 
-  function slab(w, h, d, r, m, x, y, z, p = root) {
+  function slab(w, h, d, r, m, x, y, z, p = procGroup) {
     const s = new THREE.Shape();
     const a = Math.max(0.001, w / 2 - r);
     const b = Math.max(0.001, h / 2 - r);
@@ -214,7 +255,7 @@ export function createCockpitInterior() {
     return add(g, m, x, y, z, p);
   }
 
-  function tube(pts, r, m, p = root) {
+  function tube(pts, r, m, p = procGroup) {
     const curve = new THREE.CatmullRomCurve3(
       pts.map((a) => new THREE.Vector3(a[0], a[1], a[2])),
       false,
@@ -228,7 +269,6 @@ export function createCockpitInterior() {
   slab(1.70, 0.30, 0.22, 0.06, M.leather, 0, 0.82, -0.12);
   slab(1.62, 0.17, 0.02, 0.04, M.carbon, 0, 0.80, 0.005);
   slab(0.56, 0.09, 0.24, 0.04, M.leather, -0.35, 1.00, -0.10);
-  // Lower footwell bulkhead so ground never leaks under the dashboard
   add(new THREE.BoxGeometry(1.72, 0.56, 0.12), M.leather, 0, 0.46, -0.18);
 
   for (const x of [-0.78, -0.08, 0.78]) {
@@ -251,13 +291,13 @@ export function createCockpitInterior() {
   const panelTex = new THREE.CanvasTexture(panelCanvas);
   panelTex.encoding = THREE.sRGBEncoding;
   panelTex.anisotropy = 4;
-  add(
-    new THREE.PlaneGeometry(0.46, 0.172),
-    new THREE.MeshBasicMaterial({ map: panelTex }),
-    -0.35,
-    0.925,
-    0.04
-  );
+  const panelMat = new THREE.MeshBasicMaterial({
+    map: panelTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  add(new THREE.PlaneGeometry(0.46, 0.172), panelMat, -0.35, 0.925, 0.04);
 
   function drawDial(cx, val, max, name, redFrac, unitTxt) {
     pg.save();
@@ -293,7 +333,6 @@ export function createCockpitInterior() {
       }
     }
 
-    // Center digital value + caption
     pg.fillStyle = '#ffd670';
     pg.font = '800 32px system-ui, sans-serif';
     pg.fillText(unitTxt, 0, 56);
@@ -301,7 +340,6 @@ export function createCockpitInterior() {
     pg.font = 'bold 22px system-ui, sans-serif';
     pg.fillText(name, 0, 96);
 
-    // Glowing orange needle
     const clamped = Math.max(0, Math.min(max, val));
     pg.rotate(2.36 + (clamped / max) * 4.71);
     pg.fillStyle = '#ff6a1f';
@@ -331,7 +369,6 @@ export function createCockpitInterior() {
     drawDial(236, kmh, 230, 'km/h', 0.85, String(Math.round(kmh)));
     drawDial(788, rpmK, 8.0, 'x1000 rpm', 0.80, rpmK.toFixed(1));
 
-    // Center live gear & odometer badge
     pg.fillStyle = '#121518';
     pg.fillRect(436, 56, 152, 272);
     pg.strokeStyle = dmg >= 0.6 ? '#ff4a3d' : '#f2b92e';
@@ -369,20 +406,19 @@ export function createCockpitInterior() {
   const mapTex = new THREE.CanvasTexture(mapCanvas);
   mapTex.encoding = THREE.sRGBEncoding;
   mapTex.anisotropy = 4;
+  const mapMat = new THREE.MeshBasicMaterial({
+    map: mapTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
   slab(0.30, 0.20, 0.04, 0.02, M.steel, 0.18, 0.86, 0.02);
-  add(
-    new THREE.PlaneGeometry(0.27, 0.17),
-    new THREE.MeshBasicMaterial({ map: mapTex }),
-    0.18,
-    0.86,
-    0.055
-  );
+  add(new THREE.PlaneGeometry(0.27, 0.17), mapMat, 0.18, 0.86, 0.055);
 
   function renderGps(label, distM, dmg, braking) {
     mg.fillStyle = '#0d1a14';
     mg.fillRect(0, 0, 512, 320);
 
-    // Topographic contour lines
     mg.strokeStyle = '#2f5a43';
     mg.lineWidth = 2;
     for (let i = 0; i < 9; i++) {
@@ -390,7 +426,6 @@ export function createCockpitInterior() {
       mg.ellipse(360, 95, 30 + i * 28, 18 + i * 20, 0.4, 0, Math.PI * 2);
       mg.stroke();
     }
-    // Winding amber rally track
     mg.strokeStyle = '#ffb020';
     mg.lineWidth = 10;
     mg.lineCap = 'round';
@@ -399,7 +434,7 @@ export function createCockpitInterior() {
     mg.bezierCurveTo(130, 180, 330, 240, 300, 120);
     mg.lineTo(380, 42);
     mg.stroke();
-    // Vehicle cursor dot
+
     mg.fillStyle = '#ffffff';
     mg.beginPath();
     mg.arc(165, 224, 10, 0, Math.PI * 2);
@@ -409,13 +444,11 @@ export function createCockpitInterior() {
     mg.arc(165, 224, 6, 0, Math.PI * 2);
     mg.fill();
 
-    // Live distance readout
     const dStr = Number.isFinite(distM) && distM >= 0 ? `${Math.round(distM)} m` : '---';
     mg.fillStyle = '#ffffff';
     mg.font = 'bold 34px system-ui, sans-serif';
     mg.fillText(`${label} ${dStr}`, 22, 46);
 
-    // Status pills along bottom bar
     mg.fillStyle = 'rgba(0,0,0,0.55)';
     mg.fillRect(16, 266, 480, 38);
     mg.font = 'bold 20px system-ui, sans-serif';
@@ -448,23 +481,20 @@ export function createCockpitInterior() {
   const tilt = new THREE.Group();
   tilt.position.set(-0.35, 0.78, 0.24);
   tilt.rotation.x = -0.35;
-  root.add(tilt);
+  procGroup.add(tilt);
 
   const wheelGroup = new THREE.Group();
   tilt.add(wheelGroup);
 
   add(new THREE.TorusGeometry(0.19, 0.024, 18, 64), M.leather, 0, 0, 0, wheelGroup);
-  // 90 amber stitch marks around inner wheel rim
   const stitchGeo = new THREE.BoxGeometry(0.004, 0.011, 0.003);
   for (let i = 0; i < 90; i++) {
     const a = (i / 90) * Math.PI * 2;
     const st = add(stitchGeo, M.stitch, Math.cos(a) * 0.172, Math.sin(a) * 0.172, 0.016, wheelGroup);
     st.rotation.z = a + 1;
   }
-  // Red 12-o'clock centering stripe
   const stripe = add(new THREE.TorusGeometry(0.19, 0.0255, 12, 10, 0.22), M.red, 0, 0, 0, wheelGroup);
   stripe.rotation.z = Math.PI / 2 - 0.11;
-  // 3 brushed metal spokes
   for (const a of [0, Math.PI, -Math.PI / 2]) {
     const sp = add(new THREE.BoxGeometry(0.15, 0.035, 0.014), M.metal, Math.cos(a) * 0.1, Math.sin(a) * 0.1, 0, wheelGroup);
     sp.rotation.z = a;
@@ -482,7 +512,7 @@ export function createCockpitInterior() {
 
   const shifterGroup = new THREE.Group();
   shifterGroup.position.set(0.04, 0.50, 0.28);
-  root.add(shifterGroup);
+  procGroup.add(shifterGroup);
   tube([[0, 0, 0], [-0.01, 0.20, 0.04]], 0.013, M.metal, shifterGroup);
   add(new THREE.SphereGeometry(0.038, 22, 16), M.leather, -0.01, 0.22, 0.043, shifterGroup);
   add(new THREE.ConeGeometry(0.07, 0.10, 18, 1, true), M.leather, 0.04, 0.56, 0.29);
@@ -496,7 +526,6 @@ export function createCockpitInterior() {
     for (const s of [-0.18, 0.18]) {
       slab(0.08, 0.09, 0.45, 0.035, M.red, x + s, 0.43, 0.65);
     }
-    // Passenger shoulder bolster for strong depth cue
     if (x > 0) {
       slab(0.42, 0.56, 0.11, 0.05, M.leather, x, 0.72, 0.90);
       for (const s of [-0.18, 0.18]) {
@@ -540,7 +569,6 @@ export function createCockpitInterior() {
     M.steel
   );
 
-  // Hood + twin hood scoop vents
   const hood = slab(1.50, 0.04, 1.10, 0.015, M.paint, 0, 0.80, -0.82);
   hood.rotation.x = 0.08;
   for (const x of [-0.40, 0.40]) {
@@ -548,18 +576,133 @@ export function createCockpitInterior() {
     vent.rotation.x = 0.08;
   }
 
-  // Twin wipers resting at base of windscreen (animated automatically during forest rain)
   const wiperL = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, -0.32, 0.96, -0.24);
   const wiperR = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, 0.30, 0.96, -0.24);
   wiperL.rotation.z = 0.06;
   wiperR.rotation.z = 0.06;
 
-  // Initial paint of live canvases so first frame is never blank
+  // Live handles for dedicated Flagship SUV GLB cockpit
+  let suvRigLoaded = false;
+  let suvWheelGroup = null;
+  let suvShifterGroup = null;
+  let suvWiperL = null;
+  let suvWiperR = null;
+
+  async function loadSuvCockpit(url = './models/suv-cockpit.glb') {
+    if (suvRigLoaded) return true;
+    try {
+      const res = await fetch(url, { cache: 'default' });
+      if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+      const buf = await res.arrayBuffer();
+      validateSelfContainedGlb(buf, url);
+      const loader = new GLTFLoader();
+      const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
+      const gltf = await new Promise((resolve, reject) => {
+        loader.parse(buf, baseDir, resolve, (e) => reject(e instanceof Error ? e : new Error(String(e))));
+      });
+
+      const sceneObj = gltf.scene;
+      sceneObj.traverse((obj) => {
+        if (!obj.isMesh) return;
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m) continue;
+          const mn = (m.name || '').toLowerCase();
+          if (mn.includes('glossblack')) {
+            m.roughness = 0.14;
+            m.metalness = 0.42;
+            m.envMapIntensity = 1.45;
+          } else if (mn.includes('leather')) {
+            m.roughness = 0.56;
+            m.envMapIntensity = 0.85;
+          } else if (mn.includes('titanium') || mn.includes('gunmetal')) {
+            m.metalness = 0.82;
+            m.roughness = 0.26;
+            m.envMapIntensity = 1.35;
+          } else if (mn.includes('red')) {
+            m.emissiveIntensity = 0.85;
+          } else if (mn.includes('whiteled')) {
+            m.emissiveIntensity = 1.2;
+          }
+        }
+      });
+
+      suvRig.add(sceneObj);
+      suvRig.updateMatrixWorld(true);
+
+      // Hide static dials/needles & static map bars so crisp live CanvasTextures take over cleanly
+      const hideNames = new Set(['dial', 'dial.001', 'needle', 'needle.001']);
+      sceneObj.traverse((obj) => {
+        const nm = (obj.name || '').toLowerCase();
+        if (hideNames.has(nm) || nm.startsWith('map_line')) {
+          obj.visible = false;
+        }
+      });
+
+      // Dark backing on cluster & centre_screen bezel panes + overlay live CanvasTextures
+      const clusterNode = sceneObj.getObjectByName('cluster');
+      if (clusterNode && clusterNode.isMesh) {
+        clusterNode.material = new THREE.MeshStandardMaterial({ color: 0x050709, roughness: 0.22, metalness: 0.1 });
+      }
+      const centreNode = sceneObj.getObjectByName('centre_screen');
+      if (centreNode && centreNode.isMesh) {
+        centreNode.material = new THREE.MeshStandardMaterial({ color: 0x060a0d, roughness: 0.18, metalness: 0.12 });
+      }
+
+      const suvClusterPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.352, 0.172), panelMat);
+      suvClusterPlane.position.set(-0.45, 1.02, -0.468);
+      suvRig.add(suvClusterPlane);
+
+      const suvGpsPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.30, 0.172), mapMat);
+      suvGpsPlane.position.set(0.08, 1.02, -0.468);
+      suvRig.add(suvGpsPlane);
+
+      // Group tilted steering wheel nodes around column axis (-0.45, 0.83, -0.27)
+      const suvTilt = new THREE.Group();
+      suvTilt.position.set(-0.45, 0.83, -0.27);
+      suvTilt.rotation.x = -0.32;
+      suvRig.add(suvTilt);
+      suvWheelGroup = new THREE.Group();
+      suvTilt.add(suvWheelGroup);
+      suvRig.updateMatrixWorld(true);
+
+      for (const wName of ['wheel_rim', 'hub', 'spoke', 'spoke.001', 'spoke.002', 'marker']) {
+        const wNode = sceneObj.getObjectByName(wName);
+        if (wNode) suvWheelGroup.attach(wNode);
+      }
+
+      // Live shifting gear selector
+      const shifterNode = sceneObj.getObjectByName('shifter');
+      if (shifterNode) {
+        suvShifterGroup = new THREE.Group();
+        suvShifterGroup.position.set(-0.04, 0.59, -0.20);
+        suvRig.add(suvShifterGroup);
+        suvRig.updateMatrixWorld(true);
+        suvShifterGroup.attach(shifterNode);
+      }
+
+      // Windshield wipers near SUV cowl base
+      suvWiperL = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, -0.34, 1.03, -0.78, suvRig);
+      suvWiperR = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, 0.28, 1.03, -0.78, suvRig);
+      suvWiperL.rotation.z = 0.06;
+      suvWiperR.rotation.z = 0.06;
+
+      suvRigLoaded = true;
+      applyVehicleCalibration(_activeVeh);
+      return true;
+    } catch (err) {
+      console.warn(`Could not load SUV cockpit ${url}:`, err?.message || err);
+      return false;
+    }
+  }
+
   renderPanel(0, 0.9, '1', 0, 0, 0);
   renderGps('Route', 0, 0, false);
 
   let _smoothSteer = 0;
-  let _activeVeh = 'buggy';
+  let _activeVeh = 'jeep';
   let _wiperPhase = 0;
   let _panelTimer = 0;
   let _gpsTimer = 0;
@@ -573,33 +716,44 @@ export function createCockpitInterior() {
     root.scale.setScalar(cal.scale);
     M.paint.color.setHex(cal.paintHex);
     M.steel.color.setHex(cal.cageHex);
+
+    const useSuvGlb = vehicleId === 'flagship' && suvRigLoaded;
+    procGroup.visible = !useSuvGlb;
+    suvRig.visible = useSuvGlb;
   }
 
   function update(dt, steerTarget, vs, inRain = false, telemetry = null) {
     const safeDt = Math.max(0.001, Math.min(0.1, dt || 0.016));
-    // Live steering wheel rotation (±1.25 turns feel)
     const targetRot = -(steerTarget || 0) * 2.15;
     _smoothSteer += (targetRot - _smoothSteer) * (1 - Math.exp(-safeDt * 18));
     wheelGroup.rotation.z = _smoothSteer;
+    if (suvWheelGroup) suvWheelGroup.rotation.z = _smoothSteer;
 
-    // Live gear stick shift motion
     const isRev = Boolean(vs && (vs.reversing || vs.gear < 0));
     const g = (vs && vs.gear) || 1;
-    shifterGroup.rotation.x = isRev ? -0.20 : g % 2 === 1 ? 0.14 : -0.14;
-    shifterGroup.rotation.z = isRev ? -0.16 : g <= 2 ? 0.09 : g <= 4 ? 0 : -0.09;
+    const sxRot = isRev ? -0.20 : g % 2 === 1 ? 0.14 : -0.14;
+    const szRot = isRev ? -0.16 : g <= 2 ? 0.09 : g <= 4 ? 0 : -0.09;
+    shifterGroup.rotation.x = sxRot;
+    shifterGroup.rotation.z = szRot;
+    if (suvShifterGroup) {
+      suvShifterGroup.rotation.x = sxRot * 0.7;
+      suvShifterGroup.rotation.z = szRot * 0.7;
+    }
 
-    // Rain wipers
     if (inRain) {
       _wiperPhase += safeDt * 3.1;
       const sweep = Math.sin(_wiperPhase) * 0.48 + 0.34;
       wiperL.rotation.z = sweep;
       wiperR.rotation.z = sweep;
+      if (suvWiperL) suvWiperL.rotation.z = sweep;
+      if (suvWiperR) suvWiperR.rotation.z = sweep;
     } else {
       wiperL.rotation.z = 0.06;
       wiperR.rotation.z = 0.06;
+      if (suvWiperL) suvWiperL.rotation.z = 0.06;
+      if (suvWiperR) suvWiperR.rotation.z = 0.06;
     }
 
-    // Smooth needle & readout updates (throttled ~30 Hz for fast mobile canvas uploads)
     const wantKmh = telemetry && Number.isFinite(telemetry.kmh) ? telemetry.kmh : Math.abs((vs && vs.v) || 0) * 3.6;
     const wantRpmK = telemetry && Number.isFinite(telemetry.rpmK) ? telemetry.rpmK : 0.9;
     _curKmh += (wantKmh - _curKmh) * Math.min(1, safeDt * 14);
@@ -631,6 +785,8 @@ export function createCockpitInterior() {
   return {
     root,
     wheelGroup,
+    loadSuvCockpit,
+    isSuvCockpitLoaded: () => suvRigLoaded,
     applyVehicleCalibration,
     getCalibration: () => getCockpitCalibration(_activeVeh),
     getShakeAmount: () => (_curRpmK / 7.2) * 0.0018,

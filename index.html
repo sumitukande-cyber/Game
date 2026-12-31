@@ -14,8 +14,8 @@
 <link rel="apple-touch-icon" href="/assets/kashmir-rally-logo.png">
 </head>
 <body data-state="loading">
-<!-- Full-Screen Studio Reveal Splash Screen (only screen shown on boot/restart) -->
-<div id="splashScreen" role="presentation" aria-label="Kashmir Rally studio reveal">
+<!-- Full-Screen Landscape Studio Reveal Splash Screen (only screen shown on boot/restart) -->
+<div id="splashScreen" role="presentation" aria-label="Kashmir Rally landscape studio reveal">
   <div id="splashGrid" aria-hidden="true"></div>
   <svg id="splashCrest" viewBox="0 0 1200 280" preserveAspectRatio="none" aria-hidden="true">
     <path d="M0 280 L0 212 L150 132 L290 184 L445 78 L610 156 L770 62 L940 144 L1085 96 L1200 154 L1200 280 Z" fill="rgba(255,255,255,0.035)"/>
@@ -23,12 +23,15 @@
   </svg>
   <div id="splashCenter">
     <div id="splashEmblemRing">
-      <img id="splashLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally emblem" width="84" height="84" referrerpolicy="no-referrer">
+      <img id="splashLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally emblem" width="96" height="96" referrerpolicy="no-referrer">
     </div>
-    <div id="splashTag">ALPINE MOTORSPORT DIVISION</div>
-    <h1 id="splashTitle">KASHMIR RALLY</h1>
-    <div id="splashRule" aria-hidden="true"><span id="splashSweep"></span></div>
-    <div id="splashSub">HIMALAYAN VALLEY &amp; DENSE FOREST · 4×4 EXPEDITION</div>
+    <div id="splashDivider" aria-hidden="true"></div>
+    <div id="splashMeta">
+      <div id="splashTag">ALPINE MOTORSPORT DIVISION</div>
+      <h1 id="splashTitle">KASHMIR RALLY</h1>
+      <div id="splashRule" aria-hidden="true"><span id="splashSweep"></span></div>
+      <div id="splashSub">HIMALAYAN VALLEY &amp; DENSE FOREST · 4×4 EXPEDITION</div>
+    </div>
   </div>
 </div>
 
@@ -272,6 +275,7 @@
         <div id="vehicleBtns" role="group" aria-label="Select vehicle">
           <button type="button" class="vehBtn active" data-veh="jeep">Jeep</button>
           <button type="button" class="vehBtn" data-veh="pickup">Pickup</button>
+          <button type="button" class="vehBtn" data-veh="flagship">Flagship</button>
           <button type="button" class="vehBtn" data-veh="buggy">Buggy</button>
         </div>
       </div>
@@ -279,6 +283,7 @@
       <div id="garagePaintPane" class="hidden">
         <div id="paintSwatches" role="group" aria-label="Select 4x4 paint color">
           <button type="button" class="swatch active" data-color="#e05a1b" data-name="Expedition Orange" style="background:#e05a1b" aria-label="Expedition Orange"></button>
+          <button type="button" class="swatch" data-color="#0f1216" data-name="Obsidian Black" style="background:#0f1216" aria-label="Obsidian Black"></button>
           <button type="button" class="swatch" data-color="#3d4348" data-name="Gunmetal Grey" style="background:#3d4348" aria-label="Gunmetal Grey"></button>
           <button type="button" class="swatch" data-color="#4d5738" data-name="Expedition Olive" style="background:#4d5738" aria-label="Expedition Olive"></button>
           <button type="button" class="swatch" data-color="#b8321f" data-name="Crimson Red" style="background:#b8321f" aria-label="Crimson Red"></button>

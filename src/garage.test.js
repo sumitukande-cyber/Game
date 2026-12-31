@@ -18,11 +18,12 @@ import {
 } from './garage.js';
 import { LEVELS } from './levels.js';
 
-test('default garage starts with 0 CR, Jeep & Pickup owned, and Buggy locked at 18,500 CR', () => {
+test('default garage starts with 0 CR, Jeep/Pickup/Flagship owned, and Buggy locked at 18,500 CR', () => {
   const s = createDefaultGarageState();
   assert.equal(s.wallet, 0);
   assert.equal(isVehicleOwned(s, 'jeep'), true);
   assert.equal(isVehicleOwned(s, 'pickup'), true);
+  assert.equal(isVehicleOwned(s, 'flagship'), true);
   assert.equal(isVehicleOwned(s, 'buggy'), false);
   assert.equal(BUGGY_UNLOCK_PRICE, 18500);
 });
@@ -38,6 +39,7 @@ test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protect
   assert.equal(bad.wallet, 0);
   assert.equal(isVehicleOwned(bad, 'jeep'), true);
   assert.equal(isVehicleOwned(bad, 'pickup'), true);
+  assert.equal(isVehicleOwned(bad, 'flagship'), true);
   assert.equal(isVehicleOwned(bad, 'buggy'), false);
   assert.equal(bad.upgrades.jeep.engine, MAX_UPGRADE_LEVEL);
   assert.equal(bad.upgrades.jeep.armor, 0);
@@ -49,18 +51,26 @@ test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protect
   assert.equal(bad.visuals.jeep.lift, 'stock');
 });
 
-test('Jeep/Pickup scale from 119 → 230 km/h and Buggy starts at high-power 160 → 230 km/h', () => {
+test('Jeep/Pickup scale from 119 → 230 km/h, Flagship from 134 → 230 km/h, and Buggy starts at 160 → 230 km/h', () => {
   const s = createDefaultGarageState();
   const jeep0 = resolveVehicleSpecs('jeep', s);
+  const pickup0 = resolveVehicleSpecs('pickup', s);
+  const flagship0 = resolveVehicleSpecs('flagship', s);
   const buggy0 = resolveVehicleSpecs('buggy', s);
   assert.equal(jeep0.maxSpeedKmh, 119);
+  assert.equal(flagship0.maxSpeedKmh, 134);
+  assert.ok(flagship0.massKg >= 2800 && flagship0.massKg > pickup0.massKg, 'flagship must be the heaviest muscular SUV');
+  assert.ok(flagship0.powerMult >= 1.45 && flagship0.powerMult > jeep0.powerMult, 'flagship must deliver high V8 torque');
+  assert.ok(flagship0.armorDamageMult < jeep0.armorDamageMult, 'flagship reinforced chassis reduces impact damage');
   assert.equal(buggy0.maxSpeedKmh, 160);
   assert.ok(buggy0.powerMult > jeep0.powerMult * 1.35, 'buggy must have high base power');
   assert.ok(buggy0.massKg < jeep0.massKg, 'buggy must be lighter than jeep');
 
   s.upgrades.jeep.engine = MAX_UPGRADE_LEVEL;
+  s.upgrades.flagship.engine = MAX_UPGRADE_LEVEL;
   s.upgrades.buggy.engine = MAX_UPGRADE_LEVEL;
   assert.equal(resolveVehicleSpecs('jeep', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
+  assert.equal(resolveVehicleSpecs('flagship', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
   assert.equal(resolveVehicleSpecs('buggy', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
 });
 
