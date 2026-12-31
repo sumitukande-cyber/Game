@@ -74,12 +74,13 @@ const VEHICLE_COCKPIT_CAL = {
     cageHex: 0x22262c,
   },
   buggy: {
-    localEye: { x: -0.35, y: 1.24, z: 0.82 },
+    // Dedicated tubular Baja/Dakar Off-Road Buggy cockpit matching cobalt blue offroad_buggy.glb
+    localEye: { x: -0.34, y: 1.24, z: 0.90 },
     pitchOffset: -0.15,
     offset: { x: 0, y: 0.24, z: -0.26 },
-    scale: 0.96,
-    paintHex: 0x123c32,
-    cageHex: 0x2a2d30,
+    scale: 0.98,
+    paintHex: 0x1e4ea8,
+    cageHex: 0x262a30,
   },
 };
 
@@ -169,6 +170,11 @@ export function createCockpitInterior() {
   suvRig.name = 'suvCockpitGlbRig';
   suvRig.visible = false;
   root.add(suvRig);
+
+  const buggyRig = new THREE.Group();
+  buggyRig.name = 'buggyCockpitRig';
+  buggyRig.visible = false;
+  root.add(buggyRig);
 
   const grain = makeNoiseTex(95, 118, 3);
   const carbonTex = makeCarbonTex();
@@ -581,6 +587,330 @@ export function createCockpitInterior() {
   wiperL.rotation.z = 0.06;
   wiperR.rotation.z = 0.06;
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ── Dedicated Off-Road Buggy ("Baggi") Open-Air Tubular Rally Cockpit ──
+  // ═══════════════════════════════════════════════════════════════════════════
+  const B = {
+    cage: new THREE.MeshStandardMaterial({ color: 0x272c34, metalness: 0.76, roughness: 0.38, envMapIntensity: 1.0 }),
+    paint: new THREE.MeshPhysicalMaterial({ color: 0x1e4ea8, metalness: 0.52, roughness: 0.30, clearcoat: 0.95, clearcoatRoughness: 0.16, envMapIntensity: 1.15 }),
+    suede: new THREE.MeshStandardMaterial({ color: 0x191b1f, roughness: 0.92, bumpMap: grain, bumpScale: 0.003 }),
+    alum: new THREE.MeshStandardMaterial({ color: 0xc8ced6, metalness: 0.88, roughness: 0.30, envMapIntensity: 1.2 }),
+    spring: new THREE.MeshStandardMaterial({ color: 0xf5b822, metalness: 0.35, roughness: 0.34, envMapIntensity: 0.95 }),
+    harness: new THREE.MeshStandardMaterial({ color: 0xc9251c, roughness: 0.72 }),
+    wire: new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.86 }),
+  };
+
+  // Floorpan (stripped aluminum tub) + narrow carbon center spine tunnel
+  slab(1.66, 0.04, 1.56, 0.02, B.cage, 0, 0.22, 0.28, buggyRig);
+  slab(1.48, 0.015, 1.38, 0.02, B.alum, 0, 0.245, 0.26, buggyRig);
+  slab(0.22, 0.16, 0.96, 0.03, M.carbon, 0.02, 0.38, 0.28, buggyRig);
+  // Subtle ribbed floor tread strips for tactile stripped-race look
+  for (let i = 0; i < 6; i++) {
+    add(new THREE.BoxGeometry(0.46, 0.008, 0.024), B.cage, -0.34, 0.256, -0.05 + i * 0.13, buggyRig);
+    add(new THREE.BoxGeometry(0.46, 0.008, 0.024), B.cage, 0.38, 0.256, -0.05 + i * 0.13, buggyRig);
+  }
+
+  // Open-air tubular chromoly roll cage + gussets + side intrusion bars + roof X-brace
+  for (const s of [-1, 1]) {
+    // Main swept A-pillar -> roof rail -> rear B-pillar
+    tube(
+      [
+        [s * 0.82, 0.26, -0.26],
+        [s * 0.80, 0.92, -0.18],
+        [s * 0.66, 1.54, 0.14],
+        [s * 0.66, 1.58, 0.96],
+        [s * 0.72, 0.32, 1.06],
+      ],
+      0.030,
+      B.cage,
+      buggyRig
+    );
+    // Forward shock-tower brace tube curving down toward nose
+    tube(
+      [
+        [s * 0.80, 0.90, -0.18],
+        [s * 0.68, 0.76, -0.78],
+        [s * 0.50, 0.56, -1.28],
+      ],
+      0.024,
+      B.cage,
+      buggyRig
+    );
+    // Cobalt blue welded corner gusset on A-pillar top
+    const gusset = add(new THREE.BoxGeometry(0.018, 0.14, 0.14), B.paint, s * 0.66, 1.48, 0.20, buggyRig);
+    gusset.rotation.z = s * 0.26;
+    gusset.rotation.x = 0.22;
+    // Open side intrusion X-bars (no sedan doors!)
+    tube(
+      [
+        [s * 0.82, 0.62, -0.20],
+        [s * 0.78, 0.68, 0.98],
+      ],
+      0.024,
+      B.paint,
+      buggyRig
+    );
+    tube(
+      [
+        [s * 0.82, 0.44, -0.20],
+        [s * 0.78, 0.48, 0.98],
+      ],
+      0.022,
+      B.cage,
+      buggyRig
+    );
+    // Lower side sill rocker bar
+    tube(
+      [
+        [s * 0.82, 0.28, -0.22],
+        [s * 0.78, 0.28, 1.00],
+      ],
+      0.028,
+      B.cage,
+      buggyRig
+    );
+    // Compact rally side mirror mounted to A-pillar tube (glass pushed cleanly past housing bevel!)
+    const mArm = add(new THREE.BoxGeometry(0.11, 0.016, 0.016), B.cage, s * 0.87, 1.02, -0.14, buggyRig);
+    mArm.rotation.z = s * 0.24;
+    slab(0.13, 0.080, 0.022, 0.012, B.paint, s * 0.95, 1.05, -0.14, buggyRig);
+    add(new THREE.PlaneGeometry(0.105, 0.056), M.metal, s * 0.95, 1.05, -0.115, buggyRig);
+  }
+  // Upper windshield header tube + center overhead roof V-brace
+  tube(
+    [
+      [-0.66, 1.54, 0.14],
+      [0, 1.57, 0.10],
+      [0.66, 1.54, 0.14],
+    ],
+    0.030,
+    B.cage,
+    buggyRig
+  );
+  tube([[-0.64, 1.54, 0.14], [0, 1.58, 0.92]], 0.020, B.cage, buggyRig);
+  tube([[0.64, 1.54, 0.14], [0, 1.58, 0.92]], 0.020, B.cage, buggyRig);
+  // Subtle tinted polycarbonate header visor strip (keeps sky wide open!)
+  const sunStripMat = new THREE.MeshBasicMaterial({ color: 0x0b1628, transparent: true, opacity: 0.52, side: THREE.DoubleSide });
+  const sunStrip = add(new THREE.PlaneGeometry(1.30, 0.10), sunStripMat, 0, 1.50, 0.11, buggyRig);
+  sunStrip.rotation.x = 0.22;
+  // Compact overhead rear-view racing mirror (glass cleanly proud of beveled frame)
+  add(new THREE.BoxGeometry(0.018, 0.07, 0.018), B.cage, 0.0, 1.52, 0.12, buggyRig);
+  slab(0.20, 0.058, 0.020, 0.010, B.cage, 0.0, 1.46, 0.13, buggyRig);
+  add(new THREE.PlaneGeometry(0.176, 0.040), M.metal, 0.0, 1.46, 0.154, buggyRig);
+
+  // Tapered short cobalt-blue Baja nose cowling + exposed dual coilover shock towers!
+  const buggyHood = slab(0.84, 0.045, 0.98, 0.03, B.paint, 0, 0.72, -0.78, buggyRig);
+  buggyHood.rotation.x = 0.16;
+  // Matte black center hood scoop stripe
+  const hoodStripe = slab(0.24, 0.026, 0.86, 0.015, B.suede, 0, 0.752, -0.77, buggyRig);
+  hoodStripe.rotation.x = 0.16;
+  // Front tubular bull-bar crest peeking over nose
+  tube(
+    [
+      [-0.48, 0.58, -1.28],
+      [-0.32, 0.72, -1.32],
+      [0.32, 0.72, -1.32],
+      [0.48, 0.58, -1.28],
+    ],
+    0.022,
+    B.cage,
+    buggyRig
+  );
+  // Exposed left & right yellow coilover racing shocks + hoops peeking beyond fenders
+  for (const s of [-1, 1]) {
+    tube(
+      [
+        [s * 0.46, 0.62, -0.84],
+        [s * 0.64, 0.88, -0.84],
+        [s * 0.78, 0.64, -0.84],
+      ],
+      0.018,
+      B.cage,
+      buggyRig
+    );
+    const damper = add(new THREE.CylinderGeometry(0.026, 0.026, 0.40, 12), B.alum, s * 0.66, 0.68, -0.84, buggyRig);
+    damper.rotation.z = s * 0.14;
+    for (let k = 0; k < 6; k++) {
+      const coil = add(new THREE.TorusGeometry(0.040, 0.0085, 8, 18), B.spring, s * (0.655 + k * 0.004), 0.56 + k * 0.042, -0.84, buggyRig);
+      coil.rotation.x = Math.PI / 2;
+      coil.rotation.y = s * 0.14;
+    }
+    // Reservoir canister clipped beside shock
+    add(new THREE.CylinderGeometry(0.020, 0.020, 0.16, 10), B.paint, s * 0.60, 0.76, -0.78, buggyRig);
+  }
+
+  // Minimalist tubular dash bar (sits cleanly behind console pods so it never clips faces)
+  tube(
+    [
+      [-0.80, 0.86, -0.14],
+      [0, 0.86, -0.14],
+      [0.80, 0.86, -0.14],
+    ],
+    0.026,
+    B.cage,
+    buggyRig
+  );
+  // Lower splash bulkhead behind nose
+  slab(1.52, 0.46, 0.06, 0.03, B.cage, 0, 0.52, -0.22, buggyRig);
+  // Sleek matte-dark motorsport driver instrument pod (raised slightly above steering wheel rim)
+  const pod = slab(0.54, 0.22, 0.09, 0.028, B.cage, -0.34, 0.96, -0.02, buggyRig);
+  pod.rotation.x = -0.08;
+  // Subtle cobalt-blue bezel accent strip along top rim
+  const podTrim = add(new THREE.BoxGeometry(0.46, 0.010, 0.012), B.paint, -0.34, 1.072, 0.028, buggyRig);
+  podTrim.rotation.x = -0.08;
+  // Glare visor brow over telemetry cluster
+  const brow = slab(0.50, 0.028, 0.14, 0.012, B.suede, -0.34, 1.088, -0.04, buggyRig);
+  brow.rotation.x = -0.06;
+
+  // Live 1024x384 Telemetry Cluster (cleanly proud of beveled pod face!)
+  const buggyCluster = add(new THREE.PlaneGeometry(0.44, 0.166), panelMat, -0.34, 0.962, 0.044, buggyRig);
+  buggyCluster.rotation.x = -0.08;
+
+  // Live RPM Shift-Light LED Bar mounted proudly above cluster (green -> amber -> red)
+  const buggyShiftLeds = [];
+  const ledColors = [0x22e06b, 0x22e06b, 0x22e06b, 0xffd026, 0xffa01a, 0xff3b2f, 0xff2218];
+  slab(0.28, 0.034, 0.020, 0.008, B.suede, -0.34, 1.096, 0.032, buggyRig);
+  for (let i = 0; i < 7; i++) {
+    const lm = new THREE.MeshBasicMaterial({ color: i < 3 ? 0x0e331e : i < 5 ? 0x3b2d0a : 0x3b110f });
+    const led = add(new THREE.CircleGeometry(0.0105, 12), lm, -0.34 + (i - 3) * 0.034, 1.096, 0.056, buggyRig);
+    buggyShiftLeds.push({ mesh: led, mat: lm, onHex: ledColors[i], dimHex: i < 3 ? 0x0e331e : i < 5 ? 0x3b2d0a : 0x3b110f, threshold: 0.40 + i * 0.08 });
+  }
+
+  // Brushed aluminum center switch plate with 6 toggle switches, red safety start button & rotary dial
+  const swPlate = slab(0.26, 0.18, 0.020, 0.014, B.alum, 0.05, 0.80, 0.012, buggyRig);
+  swPlate.rotation.x = -0.10;
+  for (let i = 0; i < 6; i++) {
+    const sx = -0.03 + (i % 3) * 0.052;
+    const sy = i < 3 ? 0.84 : 0.768;
+    const nut = add(new THREE.CylinderGeometry(0.011, 0.011, 0.010, 10), B.cage, sx, sy, 0.036, buggyRig);
+    nut.rotation.x = Math.PI / 2 - 0.10;
+    const tog = add(
+      new THREE.CylinderGeometry(0.005, 0.007, 0.038, 8),
+      i === 0 ? B.harness : M.metal,
+      sx,
+      sy,
+      0.054,
+      buggyRig
+    );
+    tog.rotation.x = i % 2 ? 1.15 : 1.95;
+  }
+  // Red engine START button
+  const startRing = add(new THREE.TorusGeometry(0.020, 0.005, 8, 18), B.cage, 0.135, 0.84, 0.038, buggyRig);
+  startRing.rotation.x = -0.10;
+  const startBtn = add(new THREE.CylinderGeometry(0.016, 0.016, 0.016, 16), B.harness, 0.135, 0.84, 0.042, buggyRig);
+  startBtn.rotation.x = Math.PI / 2 - 0.10;
+  // Rotary brake-bias / diff-lock knob
+  const knob = add(new THREE.CylinderGeometry(0.015, 0.017, 0.022, 12), B.paint, 0.135, 0.765, 0.040, buggyRig);
+  knob.rotation.x = Math.PI / 2 - 0.10;
+
+  // Angled Center-Right Live Off-Road GPS Tablet (reuses mapMat, positioned clear of HUD steering wheel)
+  const gpsMount = new THREE.Group();
+  gpsMount.position.set(0.16, 0.965, 0.028);
+  gpsMount.rotation.y = -0.18;
+  gpsMount.rotation.x = -0.08;
+  buggyRig.add(gpsMount);
+  slab(0.28, 0.180, 0.024, 0.014, B.cage, 0, 0, 0, gpsMount);
+  add(new THREE.PlaneGeometry(0.252, 0.154), mapMat, 0, 0, 0.028, gpsMount);
+
+  // Passenger tubular rally grab handle
+  tube(
+    [
+      [0.42, 0.84, -0.06],
+      [0.46, 0.84, 0.05],
+      [0.68, 0.84, 0.05],
+      [0.72, 0.84, -0.06],
+    ],
+    0.015,
+    B.paint,
+    buggyRig
+  );
+
+  // Exposed braided wiring cable loop tucking cleanly beneath driver pod
+  tube(
+    [
+      [-0.58, 0.86, -0.04],
+      [-0.52, 0.74, -0.10],
+      [-0.24, 0.74, -0.12],
+      [-0.08, 0.77, -0.08],
+    ],
+    0.0085,
+    B.wire,
+    buggyRig
+  );
+
+  // ── Flat-Bottom D-Shaped Suede/Carbon Competition Steering Wheel ──
+  const buggyTilt = new THREE.Group();
+  buggyTilt.position.set(-0.34, 0.76, 0.30);
+  buggyTilt.rotation.x = -0.28;
+  buggyRig.add(buggyTilt);
+
+  const buggyWheelGroup = new THREE.Group();
+  buggyTilt.add(buggyWheelGroup);
+
+  // Upper 280° suede rim arc + flat bottom bar (D-shape!)
+  const rimArc = add(new THREE.TorusGeometry(0.168, 0.021, 14, 42, Math.PI * 1.56), B.suede, 0, 0, 0, buggyWheelGroup);
+  rimArc.rotation.z = -Math.PI * 0.28;
+  const flatBot = add(new THREE.BoxGeometry(0.228, 0.036, 0.038), B.suede, 0, -0.128, 0, buggyWheelGroup);
+  flatBot.rotation.z = 0;
+  // Cobalt-blue 12 o'clock center marker stripe
+  const bStripe = add(new THREE.TorusGeometry(0.168, 0.0225, 10, 8, 0.20), B.paint, 0, 0, 0, buggyWheelGroup);
+  bStripe.rotation.z = Math.PI / 2 - 0.10;
+  // Brushed aluminum 3-spoke competition frame
+  for (const a of [0.12, Math.PI - 0.12, -Math.PI / 2]) {
+    const sp = add(new THREE.BoxGeometry(0.128, 0.030, 0.012), B.alum, Math.cos(a) * 0.082, Math.sin(a) * 0.082, -0.004, buggyWheelGroup);
+    sp.rotation.z = a;
+  }
+  // Carbon center hub + anodized cobalt cap + twin red thumb buttons
+  const bHub = add(new THREE.CylinderGeometry(0.048, 0.054, 0.036, 20), M.carbon, 0, 0, 0.008, buggyWheelGroup);
+  bHub.rotation.x = Math.PI / 2;
+  const bCap = add(new THREE.CylinderGeometry(0.020, 0.020, 0.010, 16), B.paint, 0, 0, 0.028, buggyWheelGroup);
+  bCap.rotation.x = Math.PI / 2;
+  for (const sx of [-0.072, 0.072]) {
+    const tBtn = add(new THREE.CylinderGeometry(0.011, 0.011, 0.016, 12), B.harness, sx, 0.008, 0.010, buggyWheelGroup);
+    tBtn.rotation.x = Math.PI / 2;
+  }
+  // Anodized aluminum paddle shifters tucked behind wheel rim
+  for (const sx of [-0.11, 0.11]) {
+    add(new THREE.BoxGeometry(0.036, 0.105, 0.008), B.alum, sx, 0.012, -0.032, buggyWheelGroup);
+  }
+  // Quick-release steering column shaft
+  const bCol = add(new THREE.CylinderGeometry(0.026, 0.028, 0.30, 14), B.cage, 0, 0, -0.17, buggyTilt);
+  bCol.rotation.x = Math.PI / 2;
+  const qrCollar = add(new THREE.CylinderGeometry(0.038, 0.038, 0.032, 16), B.paint, 0, 0, -0.048, buggyTilt);
+  qrCollar.rotation.x = Math.PI / 2;
+
+  // ── Tall Rally Sequential Shifter + Vertical Hydraulic Handbrake ──
+  const buggyShifterGroup = new THREE.Group();
+  buggyShifterGroup.position.set(0.01, 0.46, 0.24);
+  buggyRig.add(buggyShifterGroup);
+  tube([[0, 0, 0], [0, 0.30, 0.02]], 0.011, B.alum, buggyShifterGroup);
+  add(new THREE.CylinderGeometry(0.020, 0.017, 0.095, 14), B.harness, 0, 0.33, 0.024, buggyShifterGroup);
+  slab(0.09, 0.05, 0.12, 0.016, B.cage, 0.01, 0.46, 0.24, buggyRig);
+
+  // Tall vertical hydraulic drift handbrake beside shifter
+  tube([[0.11, 0.46, 0.36], [0.11, 0.72, 0.30]], 0.011, B.alum, buggyRig);
+  add(new THREE.CylinderGeometry(0.018, 0.018, 0.12, 12), B.paint, 0.11, 0.74, 0.295, buggyRig).rotation.x = 0.24;
+
+  // ── Twin Molded Race Bucket Seats with Bright Red 4-Point Harness Straps ──
+  for (const x of [-0.34, 0.40]) {
+    slab(0.42, 0.09, 0.46, 0.04, B.suede, x, 0.31, 0.64, buggyRig);
+    for (const s of [-0.19, 0.19]) {
+      slab(0.075, 0.13, 0.46, 0.03, B.paint, x + s, 0.39, 0.64, buggyRig);
+    }
+    if (x > 0) {
+      slab(0.40, 0.66, 0.09, 0.04, B.suede, x, 0.72, 0.89, buggyRig);
+      for (const s of [-0.18, 0.18]) {
+        slab(0.07, 0.56, 0.11, 0.028, B.cage, x + s, 0.74, 0.86, buggyRig);
+      }
+      // Twin red racing harness straps descending over passenger bucket seat
+      for (const hs of [-0.085, 0.085]) {
+        const strap = add(new THREE.BoxGeometry(0.044, 0.56, 0.014), B.harness, x + hs, 0.72, 0.83, buggyRig);
+        strap.rotation.x = -0.10;
+      }
+    }
+  }
+  // Rear harness crossbar behind seats
+  tube([[-0.70, 0.86, 1.00], [0.70, 0.86, 1.00]], 0.026, B.cage, buggyRig);
+
   // Live handles for dedicated Flagship SUV GLB cockpit
   let suvRigLoaded = false;
   let suvWheelGroup = null;
@@ -708,6 +1038,8 @@ export function createCockpitInterior() {
   let _gpsTimer = 0;
   let _curRpmK = 0.9;
   let _curKmh = 0;
+  let _lastPanelKey = '';
+  let _lastGpsKey = '';
 
   function applyVehicleCalibration(vehicleId = 'jeep') {
     _activeVeh = vehicleId;
@@ -716,10 +1048,14 @@ export function createCockpitInterior() {
     root.scale.setScalar(cal.scale);
     M.paint.color.setHex(cal.paintHex);
     M.steel.color.setHex(cal.cageHex);
+    B.paint.color.setHex(cal.paintHex);
+    B.cage.color.setHex(cal.cageHex);
 
     const useSuvGlb = vehicleId === 'flagship' && suvRigLoaded;
-    procGroup.visible = !useSuvGlb;
+    const useBuggy = vehicleId === 'buggy';
+    procGroup.visible = !useSuvGlb && !useBuggy;
     suvRig.visible = useSuvGlb;
+    buggyRig.visible = useBuggy;
   }
 
   function update(dt, steerTarget, vs, inRain = false, telemetry = null) {
@@ -727,6 +1063,7 @@ export function createCockpitInterior() {
     const targetRot = -(steerTarget || 0) * 2.15;
     _smoothSteer += (targetRot - _smoothSteer) * (1 - Math.exp(-safeDt * 18));
     wheelGroup.rotation.z = _smoothSteer;
+    buggyWheelGroup.rotation.z = _smoothSteer;
     if (suvWheelGroup) suvWheelGroup.rotation.z = _smoothSteer;
 
     const isRev = Boolean(vs && (vs.reversing || vs.gear < 0));
@@ -735,6 +1072,7 @@ export function createCockpitInterior() {
     const szRot = isRev ? -0.16 : g <= 2 ? 0.09 : g <= 4 ? 0 : -0.09;
     shifterGroup.rotation.x = sxRot;
     shifterGroup.rotation.z = szRot;
+    buggyShifterGroup.rotation.x = isRev ? -0.22 : g % 2 === 1 ? 0.18 : -0.18;
     if (suvShifterGroup) {
       suvShifterGroup.rotation.x = sxRot * 0.7;
       suvShifterGroup.rotation.z = szRot * 0.7;
@@ -759,24 +1097,41 @@ export function createCockpitInterior() {
     _curKmh += (wantKmh - _curKmh) * Math.min(1, safeDt * 14);
     _curRpmK += (wantRpmK - _curRpmK) * Math.min(1, safeDt * 14);
 
+    // Update live RPM shift-light LED bar inside the Off-Road Buggy cockpit
+    if (_activeVeh === 'buggy') {
+      const rpmFrac = Math.max(0, Math.min(1, (_curRpmK - 0.85) / 6.6));
+      for (let i = 0; i < buggyShiftLeds.length; i++) {
+        const l = buggyShiftLeds[i];
+        l.mat.color.setHex(rpmFrac >= l.threshold ? l.onHex : l.dimHex);
+      }
+    }
+
     _panelTimer += safeDt;
-    if (_panelTimer >= 0.032) {
+    if (_panelTimer >= 0.075) {
       _panelTimer = 0;
       const gearTxt = (telemetry && telemetry.gearTxt) || (isRev ? 'R' : String(g));
       const odoKm = (telemetry && telemetry.odoKm) || 0;
       const tripKm = (telemetry && telemetry.tripKm) || 0;
       const dmg = (telemetry && telemetry.damage) || (vs && vs.carDamage) || 0;
-      renderPanel(_curKmh, _curRpmK, gearTxt, odoKm, tripKm, dmg);
+      const pKey = `${Math.round(_curKmh)}|${_curRpmK.toFixed(1)}|${gearTxt}|${odoKm.toFixed(1)}|${tripKm.toFixed(2)}|${Math.round(dmg * 50)}`;
+      if (pKey !== _lastPanelKey) {
+        _lastPanelKey = pKey;
+        renderPanel(_curKmh, _curRpmK, gearTxt, odoKm, tripKm, dmg);
+      }
     }
 
     _gpsTimer += safeDt;
-    if (_gpsTimer >= 0.12) {
+    if (_gpsTimer >= 0.18) {
       _gpsTimer = 0;
       const label = (telemetry && telemetry.nextLabel) || 'Gate';
       const distM = telemetry && Number.isFinite(telemetry.nextDistM) ? telemetry.nextDistM : -1;
       const dmg = (telemetry && telemetry.damage) || (vs && vs.carDamage) || 0;
       const braking = Boolean((telemetry && telemetry.braking) || (vs && vs.braking));
-      renderGps(label, distM, dmg, braking);
+      const gKey = `${label}|${Math.round(distM)}|${Math.round(dmg * 50)}|${braking ? 1 : 0}`;
+      if (gKey !== _lastGpsKey) {
+        _lastGpsKey = gKey;
+        renderGps(label, distM, dmg, braking);
+      }
     }
   }
 

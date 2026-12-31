@@ -47,24 +47,17 @@ export function computeMotionBlurParams({ speed = 0, turnRate = 0, slip = 0, imp
 /**
  * Wraps Three.js rendering with background-only motion blur & 5:30 PM golden-hour grading.
  */
-export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 2 } = {}) {
+export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 2, initialBypass = false } = {}) {
   const dpr = Math.min(window.devicePixelRatio || 1, maxPixelRatio);
-  const rtW = Math.max(1, Math.floor(width * dpr));
-  const rtH = Math.max(1, Math.floor(height * dpr));
-
-  const target = new THREE.WebGLRenderTarget(rtW, rtH, {
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat,
-    depthBuffer: true,
-    stencilBuffer: false,
-  });
+  let rtW = Math.max(1, Math.floor(width * dpr));
+  let rtH = Math.max(1, Math.floor(height * dpr));
+  let target = null;
 
   const quadScene = new THREE.Scene();
   const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
   const uniforms = {
-    tDiffuse: { value: target.texture },
+    tDiffuse: { value: null },
     uTexel: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
     uCenter: { value: new THREE.Vector2(0.5, 0.37) },
     uStrength: { value: 0 },
@@ -75,6 +68,21 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     uSampleCount: { value: 6 },
     uBloomEnabled: { value: 1.0 },
   };
+
+  function ensureTarget() {
+    if (!target) {
+      target = new THREE.WebGLRenderTarget(rtW, rtH, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+      uniforms.tDiffuse.value = target.texture;
+    }
+    return target;
+  }
+  if (!initialBypass) ensureTarget();
 
   const mat = new THREE.ShaderMaterial({
     uniforms,
@@ -221,25 +229,26 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   quadScene.add(quad);
 
-  let postBypass = false;
+  let postBypass = Boolean(initialBypass);
 
   function setSize(w, h, ratio = dpr) {
-    const rw = Math.max(1, Math.floor(w * ratio));
-    const rh = Math.max(1, Math.floor(h * ratio));
+    rtW = Math.max(1, Math.floor(w * ratio));
+    rtH = Math.max(1, Math.floor(h * ratio));
     if (!postBypass) {
-      target.setSize(rw, rh);
+      ensureTarget().setSize(rtW, rtH);
     }
-    uniforms.uTexel.value.set(1 / rw, 1 / rh);
+    uniforms.uTexel.value.set(1 / rtW, 1 / rtH);
   }
 
   function render(scene, camera, params, impactFlash = 0) {
     if (postBypass) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.04;
+      renderer.toneMappingExposure = 1.06;
       renderer.setRenderTarget(null);
       renderer.render(scene, camera);
       return;
     }
+    const rt = ensureTarget();
     renderer.toneMapping = THREE.NoToneMapping;
 
     const prevStrength = uniforms.uStrength.value;
@@ -253,14 +262,14 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
     uniforms.uImpact.value = Math.max(0, Math.min(1.5, impactFlash));
 
     // Single crisp scene render + lightweight radial streak quad (no car-mask re-parenting pass!)
-    renderer.setRenderTarget(target);
+    renderer.setRenderTarget(rt);
     renderer.render(scene, camera);
     renderer.setRenderTarget(null);
     renderer.render(quadScene, quadCam);
   }
 
   function dispose() {
-    target.dispose();
+    if (target) target.dispose();
     mat.dispose();
     quad.geometry.dispose();
   }
@@ -268,8 +277,18 @@ export function createMotionBlurPost(renderer, width, height, { maxPixelRatio = 
   function setQuality({ blurSamples = 6, bloomEnabled = true, postBypass: nextBypass = false } = {}) {
     uniforms.uSampleCount.value = Math.max(4, Math.min(6, blurSamples));
     uniforms.uBloomEnabled.value = bloomEnabled ? 1.0 : 0.0;
-    postBypass = Boolean(nextBypass);
+    const wantBypass = Boolean(nextBypass);
+    if (wantBypass !== postBypass) {
+      postBypass = wantBypass;
+      if (!postBypass && !target) {
+        ensureTarget();
+      } else if (postBypass && target) {
+        target.dispose();
+        target = null;
+        uniforms.tDiffuse.value = null;
+      }
+    }
   }
 
-  return { render, setSize, setQuality, dispose, uniforms };
+  return { render, setSize, setQuality, dispose, uniforms, isBypassed: () => postBypass };
 }

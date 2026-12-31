@@ -422,10 +422,13 @@ export function createHDRISkyTexture(
     horRGB = [0.686, 0.835, 0.941],
     midRGB = [0.22, 0.56, 0.86],
     zenRGB = [0.08, 0.39, 0.76],
+    clearBlue = false,
+    cloudCoverage = 0,
+    compact = false,
   } = {}
 ) {
-  const width = 1024;
-  const height = 512;
+  const width = compact ? 512 : 1024;
+  const height = compact ? 256 : 512;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -455,6 +458,30 @@ export function createHDRISkyTexture(
 
   // Crisp sunlit alpine horizon matched 1:1 to active distance fog
   const [horR, horG, horB] = horRGB;
+
+  // Quantile-calibrated static cloud field so clearBlue sky hits exact requested coverage (e.g. 0.30)
+  const useStaticClouds = clearBlue && cloudCoverage > 0.005;
+  const sampleStaticCloudField = (u, v) => {
+    const warp = tileableFbm2D(u, v * 1.4, 3, 2, 0.50, 3109);
+    const puff = tileableFbm2D(u * 1.8 + warp * 0.05, v * 3.0 + warp * 0.03, 5, 4, 0.54, 3221);
+    const edge = tileableRidged2D(u * 2.6 - warp * 0.025, v * 4.2, 6, 3, 0.50, 3389);
+    const micro = tileableFbm2D(u * 5.0, v * 7.2, 8, 2, 0.48, 3467);
+    // Shift fBm [-1,1] centered nicely around 0.5 with soft billowing tops
+    return (puff * 0.5 + 0.5) * 0.68 + edge * 0.22 + (micro * 0.5 + 0.5) * 0.10;
+  };
+  let staticCloudThreshold = 0.64;
+  if (useStaticClouds) {
+    const cov = clamp(cloudCoverage, 0.02, 0.90);
+    const samples = [];
+    for (let si = 0; si < 32; si++) {
+      const sv = 0.14 + (si / 31) * 0.33; // ~elev 0.10..0.90 (visible sky hemisphere)
+      for (let sj = 0; sj < 64; sj++) {
+        samples.push(sampleStaticCloudField(sj / 64, sv));
+      }
+    }
+    samples.sort((a, b) => a - b);
+    staticCloudThreshold = samples[Math.min(samples.length - 1, Math.floor(samples.length * (1 - cov)))];
+  }
 
   for (let y = 0; y < height; y++) {
     const v = y / (height - 1);
@@ -488,6 +515,31 @@ export function createHDRISkyTexture(
 
       let r, g, b;
       if (dy >= 0) {
+        if (clearBlue) {
+          // Pure clear blue sky with zero solar glare, rays, cirrus wisps, or milky haze
+          r = skyR;
+          g = skyG;
+          b = skyB;
+          if (useStaticClouds) {
+            const horizFade = smoothstep((elev - 0.03) / 0.06);
+            if (horizFade > 0.002) {
+              const cf = sampleStaticCloudField(u, v);
+              const rawDen = smoothstep((cf - (staticCloudThreshold - 0.035)) / 0.11);
+              const den = rawDen * horizFade;
+              if (den > 0.004) {
+                // Sample slightly above (smaller v) to derive natural top-white to bottom-grey cumulus gradient
+                const cfUp = sampleStaticCloudField(u, Math.max(0.01, v - 0.022));
+                const thickness = clamp((cf - staticCloudThreshold) / 0.20, 0, 1);
+                const topLit = clamp(0.58 + (cf - cfUp) * 3.8 + (1.0 - thickness) * 0.24, 0, 1);
+                const greyShade = lerp(0.56, 1.0, smoothstep(topLit));
+                // Pure white sunlit tops smoothly grading into clean neutral grey cloud undersides
+                r = lerp(r, greyShade, den * 0.96);
+                g = lerp(g, greyShade, den * 0.96);
+                b = lerp(b, greyShade, den * 0.96);
+              }
+            }
+          }
+        } else {
         const sunDot = Math.max(0, dx * sx + dy * sy + dz * sz);
 
         // Subtle natural bright-daylight forward scatter around the solar hemisphere
@@ -598,6 +650,7 @@ export function createHDRISkyTexture(
             g = lerp(g, lerp(0.38, horG, mist * 0.80), nearSlope * 0.84);
             b = lerp(b, lerp(0.46, horB, mist * 0.80), nearSlope * 0.84);
           }
+        }
         }
       } else {
         r = gndR;

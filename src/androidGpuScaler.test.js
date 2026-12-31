@@ -4,6 +4,9 @@ import {
   createGpuScalerState,
   getGpuTierSettings,
   stepGpuScaler,
+  resetGpuScaler,
+  resolveTargetFrameMs,
+  checkFramePacing,
   computeRenderResolution,
 } from './androidGpuScaler.js';
 import { resolveAndroidBackAction } from './androidNative.js';
@@ -87,4 +90,58 @@ test('resolveAndroidBackAction prioritizes closing overlays, then returning to l
   assert.equal(resolveAndroidBackAction({ overlayOpen: true, inRace: true }), 'close-overlay');
   assert.equal(resolveAndroidBackAction({ overlayOpen: false, inRace: true }), 'exit-race');
   assert.equal(resolveAndroidBackAction({ overlayOpen: false, inRace: false }), 'exit-app');
+});
+
+test('resolveTargetFrameMs enforces even 60 FPS gameplay cap on desktop and mobile, and 30 FPS in lobby', () => {
+  assert.equal(resolveTargetFrameMs({ isSoftwareGl: true, isMobile: false, inLobby: false }), 0);
+  assert.ok(Math.abs(resolveTargetFrameMs({ isSoftwareGl: false, isMobile: false, inLobby: false }) - 1000 / 60) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ isSoftwareGl: false, isMobile: true, inLobby: false }) - 1000 / 60) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ isSoftwareGl: false, isMobile: false, inLobby: true }) - 1000 / 30) < 0.01);
+  assert.ok(Math.abs(resolveTargetFrameMs({ isSoftwareGl: false, isMobile: true, inLobby: true }) - 1000 / 30) < 0.01);
+});
+
+test('checkFramePacing holds ~60 FPS on 60 Hz, 144 Hz, and 240 Hz monitors without dropping to 48 FPS or bursting', () => {
+  const target = 1000 / 60;
+  for (const hz of [60, 120, 144, 240]) {
+    const step = 1000 / hz;
+    let nextDue = 0;
+    let rendered = 0;
+    for (let t = 0; t < 2000; t += step) {
+      const p = checkFramePacing(t, nextDue, target, 1.5);
+      nextDue = p.nextDueMs;
+      if (p.render) rendered++;
+    }
+    const fps = rendered / 2;
+    assert.ok(fps >= 58 && fps <= 62, `expected ~60 FPS on ${hz} Hz display, got ${fps}`);
+  }
+  // Tab-switch gap snaps forward instead of triggering burst catch-up frames
+  const afterTab = checkFramePacing(5000, 100, target, 1.5);
+  assert.equal(afterTab.render, true);
+  assert.ok(afterTab.nextDueMs >= 5000);
+});
+
+test('stepGpuScaler does NOT misread an intentional 30 FPS cap as a slow device', () => {
+  const s = createGpuScalerState({ baseDpr: 1.0, minDpr: 0.72, startTier: 2 });
+  for (let i = 0; i < 180; i++) {
+    stepGpuScaler(s, 33.4, { targetFrameMs: 1000 / 30, workMs: 8 });
+  }
+  assert.equal(s.tier, 2, 'capped 30 FPS frames hitting budget must not downgrade quality');
+
+  // If frames genuinely miss the 30 FPS cap (45 ms), quality still steps down
+  for (let i = 0; i < 180; i++) {
+    stepGpuScaler(s, 45.0, { targetFrameMs: 1000 / 30, workMs: 32 });
+  }
+  assert.ok(s.tier < 2, 'genuinely slow frames missing 30 FPS cap should still downgrade');
+});
+
+test('resetGpuScaler clears stale EMA and skip option ignores paused/lobby frames', () => {
+  const s = createGpuScalerState({ baseDpr: 1.0, minDpr: 0.72, startTier: 2 });
+  stepGpuScaler(s, 40, { skip: true });
+  assert.equal(s.sampleCount, 0);
+  for (let i = 0; i < 10; i++) stepGpuScaler(s, 40);
+  assert.ok(s.emaMs > 24);
+  resetGpuScaler(s, 2.0);
+  assert.equal(s.sampleCount, 0);
+  assert.equal(s.emaMs, 16.67);
+  assert.equal(s.cooldownSec, 2.0);
 });

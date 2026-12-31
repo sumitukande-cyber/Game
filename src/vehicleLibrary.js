@@ -15,6 +15,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { BufferGeometryUtils } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export const VEHICLE_CATALOG = [
   { id: 'jeep', label: 'Classic Jeep', driveLabel: '4×4', kmhLabel: '119', defaultColor: 0xe05a1b },
@@ -114,7 +115,133 @@ function countChildMeshes(node) {
   return count;
 }
 
-function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
+function normalizeForMerge(srcGeo, keepAttrs, matrix) {
+  const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+  for (const attrName of Object.keys(g.attributes)) {
+    if (!keepAttrs.includes(attrName)) g.deleteAttribute(attrName);
+  }
+  if (!g.attributes.normal) g.computeVertexNormals();
+  if (matrix) g.applyMatrix4(matrix);
+  return g;
+}
+
+/**
+ * Merge static meshes sharing identical single Materials inside `groupRoot` into
+ * one BufferGeometry per material while preserving world-relative transforms.
+ */
+function mergeStaticGroupMeshes(groupRoot) {
+  if (!groupRoot) return;
+  groupRoot.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(groupRoot.matrixWorld).invert();
+  const buckets = new Map();
+  const unmergeable = [];
+
+  groupRoot.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry || !obj.material) return;
+    if (Array.isArray(obj.material)) {
+      unmergeable.push(obj);
+      return;
+    }
+    const rel = new THREE.Matrix4().multiplyMatrices(invRoot, obj.matrixWorld);
+    let list = buckets.get(obj.material);
+    if (!list) {
+      list = [];
+      buckets.set(obj.material, list);
+    }
+    list.push({ mesh: obj, rel });
+  });
+
+  if (buckets.size === 0 && unmergeable.length === 0) return;
+  let needsMerge = false;
+  for (const list of buckets.values()) {
+    if (list.length > 1) {
+      needsMerge = true;
+      break;
+    }
+  }
+  if (!needsMerge) return;
+
+  const mergedMeshes = [];
+  for (const item of unmergeable) {
+    const rel = new THREE.Matrix4().multiplyMatrices(invRoot, item.matrixWorld);
+    item.geometry = item.geometry.clone().applyMatrix4(rel);
+    item.position.set(0, 0, 0);
+    item.rotation.set(0, 0, 0);
+    item.scale.set(1, 1, 1);
+    mergedMeshes.push(item);
+  }
+
+  for (const [mat, list] of buckets.entries()) {
+    if (list.length === 1) {
+      const { mesh, rel } = list[0];
+      mesh.geometry = mesh.geometry.clone().applyMatrix4(rel);
+      mesh.position.set(0, 0, 0);
+      mesh.rotation.set(0, 0, 0);
+      mesh.scale.set(1, 1, 1);
+      mergedMeshes.push(mesh);
+      continue;
+    }
+    const commonAttrs = ['position', 'normal'];
+    if (list.every((e) => e.mesh.geometry.attributes.uv)) commonAttrs.push('uv');
+    if (list.every((e) => e.mesh.geometry.attributes.uv2)) commonAttrs.push('uv2');
+    if (list.every((e) => e.mesh.geometry.attributes.color)) commonAttrs.push('color');
+
+    const normalized = list.map((e) => normalizeForMerge(e.mesh.geometry, commonAttrs, e.rel));
+    const mergedGeo = BufferGeometryUtils.mergeBufferGeometries(normalized, false);
+    for (const g of normalized) g.dispose();
+
+    if (mergedGeo) {
+      const m = new THREE.Mesh(mergedGeo, mat);
+      m.castShadow = list.some((e) => e.mesh.castShadow);
+      m.receiveShadow = list.some((e) => e.mesh.receiveShadow);
+      mergedMeshes.push(m);
+    } else {
+      for (const e of list) {
+        e.mesh.geometry = e.mesh.geometry.clone().applyMatrix4(e.rel);
+        e.mesh.position.set(0, 0, 0);
+        e.mesh.rotation.set(0, 0, 0);
+        e.mesh.scale.set(1, 1, 1);
+        mergedMeshes.push(e.mesh);
+      }
+    }
+  }
+
+  groupRoot.clear();
+  for (const m of mergedMeshes) groupRoot.add(m);
+  groupRoot.updateMatrixWorld(true);
+}
+
+/**
+ * Create a lightweight ~24-tri stepped hull shadow proxy so massive high-poly
+ * GLB chassis never flood the shadow-map pass with 100k+ triangles.
+ */
+function buildSteppedVehicleShadowProxy(sizeX, minY, maxY, sizeZ, centerX, centerZ) {
+  const totalH = Math.max(0.6, maxY - minY);
+  const lowerH = totalH * 0.48;
+  const upperH = totalH * 0.46;
+  const lowerBox = new THREE.BoxGeometry(sizeX * 0.92, lowerH, sizeZ * 0.94);
+  lowerBox.translate(centerX, minY + lowerH * 0.5, centerZ);
+  const upperBox = new THREE.BoxGeometry(sizeX * 0.80, upperH, sizeZ * 0.58);
+  upperBox.translate(centerX, minY + lowerH + upperH * 0.46, centerZ + sizeZ * 0.08);
+  const merged = BufferGeometryUtils.mergeBufferGeometries(
+    [lowerBox.toNonIndexed(), upperBox.toNonIndexed()],
+    false
+  );
+  lowerBox.dispose();
+  upperBox.dispose();
+  const proxyMat = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: false,
+  });
+  const proxy = new THREE.Mesh(merged, proxyMat);
+  proxy.name = 'shadowProxy';
+  proxy.castShadow = true;
+  proxy.receiveShadow = false;
+  proxy.renderOrder = -10;
+  return proxy;
+}
+
+function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = false, isMobile = false } = {}) {
   const root = new THREE.Group();
   root.name = `vehicle_${spec.id}`;
   root.visible = false;
@@ -289,10 +416,11 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
       if (mn === spec.paintMatName) {
         if (!m.userData.__krPhysicalPaint) {
           const isFlagshipGloss = spec.id === 'flagship';
-          const baseRough = isFlagshipGloss ? 0.12 : Math.min(0.36, Math.max(0.22, m.roughness ?? 0.28));
+          const useStandardPaint = isFlagshipGloss && (isMobile || isLowEnd);
+          const baseRough = isFlagshipGloss ? (useStandardPaint ? 0.10 : 0.12) : Math.min(0.36, Math.max(0.22, m.roughness ?? 0.28));
           const baseClearcoatRough = isFlagshipGloss ? 0.035 : 0.12;
-          const baseEnv = isFlagshipGloss ? 0.18 : 1.75;
-          const pMat = new THREE.MeshPhysicalMaterial({
+          const baseEnv = isFlagshipGloss ? (useStandardPaint ? 0.24 : 0.18) : 1.75;
+          const paintCfg = {
             name: m.name,
             color: isFlagshipGloss
               ? new THREE.Color(spec.defaultColor)
@@ -304,11 +432,16 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
             aoMap: m.aoMap || null,
             metalness: isFlagshipGloss ? 0.0 : Math.min(0.45, Math.max(0.28, m.metalness ?? 0.34)),
             roughness: baseRough,
-            clearcoat: isFlagshipGloss ? 0.72 : 0.88,
-            clearcoatRoughness: baseClearcoatRough,
-            reflectivity: isFlagshipGloss ? 0.28 : 1.0,
             envMapIntensity: baseEnv,
-          });
+          };
+          const pMat = useStandardPaint
+            ? new THREE.MeshStandardMaterial(paintCfg)
+            : new THREE.MeshPhysicalMaterial({
+                ...paintCfg,
+                clearcoat: isFlagshipGloss ? 0.72 : 0.88,
+                clearcoatRoughness: baseClearcoatRough,
+                reflectivity: isFlagshipGloss ? 0.28 : 1.0,
+              });
           m.userData.__krPhysicalPaint = pMat;
           paintMats.push(pMat);
           bodyRoughEntries.push({
@@ -390,10 +523,10 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
         }
       } else if (mn === 'satin') {
         if (spec.id === 'flagship') {
-          if (m.color) m.color.setHex(0x030304);
-          m.roughness = 0.46;
+          if (m.color) m.color.setHex(0x060708);
+          m.roughness = 0.58;
           m.metalness = 0.04;
-          m.envMapIntensity = 0.16;
+          m.envMapIntensity = 0.12;
         } else {
           m.roughness = 0.58;
           m.metalness = 0.28;
@@ -401,20 +534,20 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
         }
       } else if (mn === 'gloss') {
         if (spec.id === 'flagship') {
-          if (m.color) m.color.setHex(0x020202);
-          m.roughness = 0.14;
+          if (m.color) m.color.setHex(0x050608);
+          m.roughness = 0.28;
           m.metalness = 0.04;
-          m.envMapIntensity = 0.18;
+          m.envMapIntensity = 0.12;
         } else {
           m.roughness = 0.16;
           m.metalness = 0.55;
           m.envMapIntensity = 1.55;
         }
       } else if (spec.id === 'flagship' && (mn === 'trim' || mn === 'steel')) {
-        if (m.color) m.color.setHex(0x040405);
-        m.roughness = 0.34;
-        m.metalness = 0.10;
-        m.envMapIntensity = 0.18;
+        if (m.color) m.color.setHex(0x08090b);
+        m.roughness = 0.46;
+        m.metalness = 0.08;
+        m.envMapIntensity = 0.12;
       } else if (mn.includes('tyre') || mn.includes('rubber')) {
         m.roughness = 0.88;
         m.metalness = 0.0;
@@ -778,6 +911,43 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
   const bodyRestY = groundShiftY;
   body.position.y = bodyRestY;
 
+  // Collapse hundreds of static GLB sub-meshes by material into minimal draw calls
+  // while leaving articulated wheels, hood, mirrors, and bumpers cleanly separated.
+  mergeStaticGroupMeshes(modelWrap);
+  mergeStaticGroupMeshes(hoodPivot);
+  mergeStaticGroupMeshes(frontBumperPivot);
+  if (parts.rearBumper) mergeStaticGroupMeshes(parts.rearBumper);
+  if (parts.mirrorL) mergeStaticGroupMeshes(parts.mirrorL);
+  if (parts.mirrorR) mergeStaticGroupMeshes(parts.mirrorR);
+  if (parts.spareWheel) mergeStaticGroupMeshes(parts.spareWheel);
+  for (const k of ['FL', 'FR', 'RL', 'RR']) {
+    if (wheels[k] && wheels[k].spinGroup) mergeStaticGroupMeshes(wheels[k].spinGroup);
+  }
+
+  // Replace heavy high-poly vehicle shadow rendering with one ~24-tri stepped hull shadow proxy
+  if (spec.id === 'flagship' || isMobile || isLowEnd) {
+    root.updateMatrixWorld(true);
+    const hullBox = new THREE.Box3().setFromObject(body);
+    if (!hullBox.isEmpty()) {
+      const hSize = new THREE.Vector3();
+      const hCenter = new THREE.Vector3();
+      hullBox.getSize(hSize);
+      hullBox.getCenter(hCenter);
+      root.traverse((o) => {
+        if (o.isMesh) o.castShadow = false;
+      });
+      const proxy = buildSteppedVehicleShadowProxy(
+        hSize.x,
+        Math.max(0.28, hullBox.min.y - bodyRestY),
+        hullBox.max.y - bodyRestY,
+        hSize.z,
+        hCenter.x,
+        hCenter.z
+      );
+      body.add(proxy);
+    }
+  }
+
   scene.add(root);
 
   const api = {
@@ -807,16 +977,21 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
     headlightMat: resolvedHeadlightMat,
     brakeLightMat: resolvedBrakeMat,
     reverseLightMat,
-    setCrackStage(stage = 0) {
-      const s = Math.max(0, Math.min(3, stage | 0));
-      for (const g of glassMats) {
-        g.mat.opacity = Math.min(0.84, g.baseOpacity + s * 0.13);
-        g.mat.roughness = Math.min(0.68, g.baseRough + s * 0.18);
-        if (g.mat.color) {
-          g.mat.color.copy(g.baseColor).lerp(_crackTintColor, s * 0.22);
+    setCrackStage: (() => {
+      let lastCrackStage = -1;
+      return (stage = 0) => {
+        const s = Math.max(0, Math.min(3, stage | 0));
+        if (s === lastCrackStage) return;
+        lastCrackStage = s;
+        for (const g of glassMats) {
+          g.mat.opacity = Math.min(0.84, g.baseOpacity + s * 0.13);
+          g.mat.roughness = Math.min(0.68, g.baseRough + s * 0.18);
+          if (g.mat.color) {
+            g.mat.color.copy(g.baseColor).lerp(_crackTintColor, s * 0.22);
+          }
         }
-      }
-    },
+      };
+    })(),
     setDamageTint(sc = 1) {
       const f = Math.max(0.4, Math.min(1, sc));
       for (const m of paintMats) {
@@ -836,14 +1011,14 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
         m.color.setHex(hex);
         if (spec.id === 'flagship') {
           m.metalness = isDarkBlack ? 0.0 : 0.18;
-          m.clearcoat = isDarkBlack ? 0.72 : 0.88;
-          m.reflectivity = isDarkBlack ? 0.28 : 0.72;
-          m.envMapIntensity = isDarkBlack ? 0.18 : 0.75;
+          if ('clearcoat' in m) m.clearcoat = isDarkBlack ? 0.72 : 0.88;
+          if ('reflectivity' in m) m.reflectivity = isDarkBlack ? 0.28 : 0.72;
+          m.envMapIntensity = isDarkBlack ? ((isMobile || isLowEnd) ? 0.24 : 0.18) : 0.75;
         }
       }
       if (spec.id === 'flagship') {
         for (const entry of bodyRoughEntries) {
-          if (entry.isPaint) entry.baseEnv = isDarkBlack ? 0.18 : 0.75;
+          if (entry.isPaint) entry.baseEnv = isDarkBlack ? ((isMobile || isLowEnd) ? 0.24 : 0.18) : 0.75;
         }
       }
       if (!paintMats.length && api.paintMat && api.paintMat.color) {
@@ -899,7 +1074,7 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
  * Load all approved GLB vehicles (expedition_pickup.glb, suv-gloss-black.glb, offroad_buggy.glb).
  * Returns a map keyed by id: { pickup, flagship, buggy }.
  */
-export async function loadExtraVehicles(scene, { maxAniso = 2, isLowEnd = false, onProgress } = {}) {
+export async function loadExtraVehicles(scene, { maxAniso = 2, isLowEnd = false, isMobile = false, onProgress } = {}) {
   const loader = new GLTFLoader();
   const glbSpecs = VEHICLE_CATALOG.filter((v) => !!v.file);
   const out = {};
@@ -909,7 +1084,7 @@ export async function loadExtraVehicles(scene, { maxAniso = 2, isLowEnd = false,
     glbSpecs.map(async (spec) => {
       try {
         const gltf = await loadGlb(loader, spec.file);
-        out[spec.id] = buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso, isLowEnd });
+        out[spec.id] = buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso, isLowEnd, isMobile });
       } catch (err) {
         console.warn(`Could not load vehicle ${spec.file}:`, err?.message || err);
       }

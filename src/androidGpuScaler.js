@@ -15,6 +15,8 @@ const GPU_TIERS = [
     postBypass: true,  // direct-to-screen render (skips heavy offscreen RT copy)
     waterReflEvery: 0, // 0 = skip offscreen planar pass; Fresnel + evening sky dome shine
     vegDistScale: 0.80,
+    shadowRange: 12,
+    shadowStep: 1,     // keep shadow cadence steady every frame to avoid half-rate shadow judder
   },
   {
     name: 'balanced',
@@ -25,6 +27,8 @@ const GPU_TIERS = [
     postBypass: true,  // fast single-pass direct rendering on mobile
     waterReflEvery: 3, // planar water reflection every 3rd frame when close to water
     vegDistScale: 0.94,
+    shadowRange: 16,
+    shadowStep: 1,
   },
   {
     name: 'high',
@@ -35,6 +39,8 @@ const GPU_TIERS = [
     postBypass: false,
     waterReflEvery: 2,
     vegDistScale: 1.08,
+    shadowRange: 28,
+    shadowStep: 1,
   },
 ];
 
@@ -84,6 +90,58 @@ export function createGpuScalerState({
 }
 
 /**
+ * Resolve the target minimum frame interval (ms) for clean, even vsync pacing.
+ * - Software GL: 0 (throttled separately by afterDraw)
+ * - Lobby/Garage: 30 FPS (33.33 ms) to avoid idle GPU spin and heat
+ * - Gameplay (desktop & mobile): 60 FPS (16.67 ms) — prevents unbounded 144/240 Hz
+ *   desktop burn and 90/120 Hz mobile heat while avoiding uneven 45 FPS caps that
+ *   halve 60 Hz screens down to 30 FPS.
+ */
+export function resolveTargetFrameMs({
+  isSoftwareGl = false,
+  isMobile = false,
+  inLobby = false,
+} = {}) {
+  void isMobile;
+  if (isSoftwareGl) return 0;
+  if (inLobby) return 1000 / 30;
+  return 1000 / 60;
+}
+
+/**
+ * Accumulator-based frame pacing check so 60/120/144/240 Hz monitors hit a steady
+ * target FPS without dropping to 48 FPS on 144 Hz or bursting after tab switches.
+ */
+export function checkFramePacing(nowMs, nextDueMs, targetFrameMs, toleranceMs = 1.5) {
+  if (!(targetFrameMs > 0)) {
+    return { render: true, nextDueMs: 0 };
+  }
+  if (!(nextDueMs > 0)) {
+    return { render: true, nextDueMs: nowMs + targetFrameMs };
+  }
+  if (nowMs < nextDueMs - toleranceMs) {
+    return { render: false, nextDueMs };
+  }
+  let next = nextDueMs + targetFrameMs;
+  if (nowMs - next > targetFrameMs) {
+    // Tab switch or long hitch: snap forward instead of burst-rendering catch-up frames
+    next = nowMs + targetFrameMs;
+  }
+  return { render: true, nextDueMs: next };
+}
+
+/**
+ * Reset EMA/cooldown after quality preset changes or lobby-to-race transitions
+ * so stale capped/loading frames do not immediately downgrade quality.
+ */
+export function resetGpuScaler(state, cooldownSec = 2.0) {
+  state.emaMs = 16.67;
+  state.cooldownSec = cooldownSec;
+  state.sampleCount = 0;
+  return state;
+}
+
+/**
  * Compute concrete renderer parameters from the current scaler state.
  */
 export function getGpuTierSettings(state) {
@@ -103,21 +161,53 @@ export function getGpuTierSettings(state) {
     postBypass: Boolean(preset.postBypass),
     waterReflEvery: preset.waterReflEvery,
     vegDistScale: preset.vegDistScale,
+    shadowRange: preset.shadowRange,
+    shadowStep: preset.shadowStep,
   };
 }
 
 /**
  * Feed one measured frame delta (in milliseconds) into the scaler.
+ * Optional opts: { targetFrameMs, workMs, skip } prevent capped frames (e.g. 30 FPS)
+ * from being misread as a slow device and falsely downgrading quality.
  * Returns { changed, settings, renderWaterRefl }.
  */
-export function stepGpuScaler(state, frameMs) {
-  const dtMs = Number.isFinite(frameMs) ? clamp(frameMs, 4, 120) : 16.67;
-  const dtSec = dtMs * 0.001;
+export function stepGpuScaler(state, frameMs, opts = {}) {
+  const { targetFrameMs = 0, workMs = null, skip = false } = opts || {};
+  if (skip) {
+    const settings = getGpuTierSettings(state);
+    return { changed: false, settings, renderWaterRefl: false };
+  }
+
+  const rawDtMs = Number.isFinite(frameMs) ? clamp(frameMs, 4, 120) : 16.67;
+  const dtSec = rawDtMs * 0.001;
+
+  const hasSub60Cap = targetFrameMs > 17.5;
+  const hasWorkMs = Number.isFinite(workMs);
+  let effectiveMs = rawDtMs;
+  let allowPromote = true;
+
+  if (hasSub60Cap) {
+    const cpuOverloaded = hasWorkMs && workMs > targetFrameMs * 0.8;
+    const missedCap = rawDtMs > targetFrameMs + 4.5;
+    if (!missedCap && !cpuOverloaded) {
+      // Frame cleanly hit the intentional cap (e.g. 30 FPS) — hold steady, never downgrade
+      effectiveMs = 16.67;
+      allowPromote = false;
+    } else if (cpuOverloaded && !missedCap) {
+      effectiveMs = Math.max(25.5, rawDtMs);
+      allowPromote = false;
+    } else {
+      // Actually missed the cap budget
+      effectiveMs = Math.max(25.5, 24.0 + (rawDtMs - targetFrameMs));
+      allowPromote = false;
+    }
+  }
 
   state.frameCounter++;
   state.sampleCount++;
   const alpha = state.sampleCount < 6 ? 0.35 : 0.08;
-  state.emaMs = state.emaMs + (dtMs - state.emaMs) * alpha;
+  state.emaMs = state.emaMs + (effectiveMs - state.emaMs) * alpha;
 
   let changed = false;
   state.cooldownSec = Math.max(0, state.cooldownSec - dtSec);
@@ -127,11 +217,11 @@ export function stepGpuScaler(state, frameMs) {
     // Drop a tier promptly if frame time exceeds ~24 ms (< ~41 FPS) to keep 30–60 FPS rock steady
     if (state.emaMs > 24.0 && state.tier > 0) {
       state.tier -= 1;
-      state.cooldownSec = 2.5;
+      state.cooldownSec = 3.5;
       changed = true;
-    } else if (state.emaMs < 15.2 && state.tier < maxAllowedTier) {
+    } else if (allowPromote && state.emaMs < 15.2 && state.tier < maxAllowedTier) {
       state.tier += 1;
-      state.cooldownSec = 4.0;
+      state.cooldownSec = 6.0;
       changed = true;
     }
   }

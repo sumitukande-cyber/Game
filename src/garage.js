@@ -3,6 +3,8 @@
  * Zero Three.js / DOM dependencies — fully unit-tested with node:test.
  */
 
+import { TESTING_UNLOCK_ALL } from './levels.js';
+
 const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v1';
 export const BUGGY_UNLOCK_PRICE = 18500;
 export const MAX_UPGRADE_LEVEL = 5;
@@ -228,6 +230,7 @@ function saveGarageState(state) {
 
 export function isVehicleOwned(state, vehicleId) {
   if (!VEHICLE_BASE_SPECS[vehicleId]) return false;
+  if (TESTING_UNLOCK_ALL) return true;
   return Boolean(state && Array.isArray(state.ownedVehicles) && state.ownedVehicles.includes(vehicleId));
 }
 

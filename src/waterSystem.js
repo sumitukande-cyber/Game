@@ -12,9 +12,7 @@
  *   expanding concentric ripple rings
  */
 import * as THREE from 'three';
-import { WaterSim } from './waterSim.js';
 
-const MAX_RIPPLES = 16;
 const DEFAULT_WHEEL_OFFSETS = [
   { right: -0.98, fwd: 1.18 },
   { right: 0.98, fwd: 1.18 },
@@ -22,6 +20,65 @@ const DEFAULT_WHEEL_OFFSETS = [
   { right: 0.98, fwd: -1.16 },
 ];
 
+
+let _waterNoiseTex = null;
+
+function _wHash(ix, iy, seed) {
+  let n = ((ix * 374761393) ^ (iy * 668265263) ^ (seed * 1274126177)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function _wPeriodicNoise(u, v, period, seed) {
+  const x = u * period;
+  const y = v * period;
+  const ix0 = ((Math.floor(x) % period) + period) % period;
+  const iy0 = ((Math.floor(y) % period) + period) % period;
+  const ix1 = (ix0 + 1) % period;
+  const iy1 = (iy0 + 1) % period;
+  const fx = x - Math.floor(x);
+  const fy = y - Math.floor(y);
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = _wHash(ix0, iy0, seed);
+  const b = _wHash(ix1, iy0, seed);
+  const c = _wHash(ix0, iy1, seed);
+  const d = _wHash(ix1, iy1, seed);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+}
+
+function getWaterNoiseTex() {
+  if (_waterNoiseTex) return _waterNoiseTex;
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const inv = 1 / size;
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const o = (y * size + x) * 4;
+      const nR = _wPeriodicNoise(u, v, 16, 131);
+      const nG = _wPeriodicNoise(u, v, 16, 509);
+      const c1 = Math.abs(_wPeriodicNoise(u, v, 16, 131) * 2 - 1);
+      const c2 = Math.abs(_wPeriodicNoise(u * 2 + 0.19, v * 2 - 0.15, 16, 509) * 2 - 1);
+      const ridge = Math.max(0, Math.min(1, 1 - Math.min(c1, c2)));
+      const nB = Math.pow(ridge, 4.0);
+      const nA = _wPeriodicNoise(u, v, 16, 131) * 0.62 + _wPeriodicNoise(u * 2 + 0.11, v * 2 + 0.57, 16, 823) * 0.38;
+      data[o] = Math.round(nR * 255);
+      data[o + 1] = Math.round(nG * 255);
+      data[o + 2] = Math.round(nB * 255);
+      data[o + 3] = Math.round(nA * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  _waterNoiseTex = tex;
+  return tex;
+}
 
 export function createReactiveWater(
   scene,
@@ -35,8 +92,6 @@ export function createReactiveWater(
     fogNear = 66,
     fogFar = 290,
     fogDensity = 0.0076,
-    reflWidth = 512,
-    reflHeight = 256,
     segments = 120,
     depthRes = 256,
   }
@@ -96,44 +151,14 @@ export function createReactiveWater(
   depthTex.wrapT = THREE.ClampToEdgeWrapping;
   depthTex.needsUpdate = true;
 
-  const reflRT = new THREE.WebGLRenderTarget(reflWidth, reflHeight, {
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat,
-    depthBuffer: true,
-    stencilBuffer: false,
-  });
-  const reflCam = new THREE.PerspectiveCamera();
-  const _camPos = new THREE.Vector3();
-  const _lookDir = new THREE.Vector3();
-  const _reflDir = new THREE.Vector3();
-  const _up = new THREE.Vector3();
-  const _target = new THREE.Vector3();
-
-  const waterSim = new WaterSim({ nx: 160, nz: 96, cell: 0.125, originX: -10, originZ: -6 });
-  const simBytes = new Uint8Array(waterSim.nx * waterSim.nz * 4);
-  waterSim.packToRGBA(simBytes);
-  const simTex = new THREE.DataTexture(simBytes, waterSim.nx, waterSim.nz, THREE.RGBAFormat);
-  simTex.magFilter = THREE.LinearFilter;
-  simTex.minFilter = THREE.LinearFilter;
-  simTex.wrapS = THREE.ClampToEdgeWrapping;
-  simTex.wrapT = THREE.ClampToEdgeWrapping;
-  simTex.needsUpdate = true;
-
-  const ripples = Array.from({ length: MAX_RIPPLES }, () => new THREE.Vector4(0, 0, -999, 0));
-  let rippleHead = 0;
+  const waterNoiseTex = getWaterNoiseTex();
 
   const uniforms = {
     uTime: { value: 0 },
     uSize: { value: size },
     uWaterY: { value: waterLevel },
     uDepthMap: { value: depthTex },
-    uSimMap: { value: simTex },
-    uSimOrigin: { value: new THREE.Vector2(waterSim.originX, waterSim.originZ) },
-    uSimInvSpan: { value: new THREE.Vector2(1 / waterSim.spanX, 1 / waterSim.spanZ) },
-    uSimActive: { value: 0.0 },
-    uReflectionMap: { value: reflRT.texture },
-    uHasReflection: { value: 1.0 },
+    uNoiseMap: { value: waterNoiseTex },
     uSunDir: { value: sunDir.clone().normalize() },
     uFogColor: { value: new THREE.Color(fogColor) },
     uFogNear: { value: fogNear },
@@ -145,24 +170,12 @@ export function createReactiveWater(
     uCarSteer: { value: 0 },
     uCarDepth: { value: 0 },
     uCarInWater: { value: 0 },
-    uRipples: { value: ripples },
   };
 
   const vertexShader = /* glsl */ `
     uniform float uTime;
     uniform float uSize;
     uniform sampler2D uDepthMap;
-    uniform sampler2D uSimMap;
-    uniform vec2 uSimOrigin;
-    uniform vec2 uSimInvSpan;
-    uniform float uSimActive;
-    uniform vec2 uCarPos;
-    uniform vec2 uCarDir;
-    uniform float uCarSpeed;
-    uniform float uCarSteer;
-    uniform float uCarDepth;
-    uniform float uCarInWater;
-    uniform vec4 uRipples[${MAX_RIPPLES}];
 
     varying vec3 vWorldPos;
     varying float vDepth;
@@ -170,9 +183,6 @@ export function createReactiveWater(
     varying vec2 vFlow;
     varying float vWaveFoam;
     varying float vFogDepth;
-    varying vec4 vClipPos;
-    varying vec2 vSimUv;
-    varying float vSimEdge;
 
     // Multi-directional Gerstner-inspired swell displacement advected along local river current
     float baseWave(vec2 p, vec2 flow, float t, out float crestFoam) {
@@ -189,27 +199,6 @@ export function createReactiveWater(
       return h + chop;
     }
 
-    float interactiveWave(vec2 p, float t, out float foam) {
-      float h = 0.0;
-      foam = 0.0;
-
-      for (int i = 0; i < ${MAX_RIPPLES}; i++) {
-        vec4 rp = uRipples[i];
-        float age = t - rp.z;
-        if (age > 0.0 && age < 4.2 && rp.w > 0.01) {
-          float dist = length(p - rp.xy);
-          float radius = age * 4.1 + 0.50;
-          float band = dist - radius;
-          float env = exp(-band * band * 1.18) * exp(-age * 0.72) * rp.w;
-          float ring = sin(band * 6.8) * env * 0.19;
-          h += ring;
-          foam += env * smoothstep(0.12, 0.92, sin(band * 6.8) * 0.5 + 0.5) * 0.92;
-        }
-      }
-
-      return h;
-    }
-
     void main() {
       vec4 wp = modelMatrix * vec4(position, 1.0);
       vec2 uvD = wp.xz / uSize + 0.5;
@@ -220,45 +209,25 @@ export function createReactiveWater(
 
       float wetMask = smoothstep(0.0, 0.32, depth);
       float crestFoam = 0.0;
-      float carFoam = 0.0;
       float wBase = baseWave(wp.xz, flow, uTime, crestFoam) * (0.18 + 0.82 * wetMask);
-      float wCar = interactiveWave(wp.xz, uTime, carFoam) * smoothstep(0.0, 0.16, depth);
 
-      vec2 simUv = (wp.xz - uSimOrigin) * uSimInvSpan;
-      float inSimX = smoothstep(0.0, 0.08, simUv.x) * smoothstep(1.0, 0.92, simUv.x);
-      float inSimY = smoothstep(0.0, 0.08, simUv.y) * smoothstep(1.0, 0.92, simUv.y);
-      float simEdge = inSimX * inSimY * uSimActive;
-      float simH = 0.0;
-      float simFoam = 0.0;
-      if (simEdge > 0.001) {
-        vec4 simSample = texture2D(uSimMap, clamp(simUv, vec2(0.004), vec2(0.996)));
-        simH = (simSample.r * 0.48 - 0.20) * simEdge * smoothstep(0.0, 0.12, depth);
-        simFoam = simSample.g * 1.40 * simEdge * smoothstep(0.0, 0.12, depth);
-      }
-
-      wp.y += wBase + wCar + simH;
+      wp.y += wBase;
 
       vWorldPos = wp.xyz;
       vDepth = depth;
       vFlow = flow;
       vSlope = slope;
-      vWaveFoam = clamp(carFoam + crestFoam * wetMask + simFoam, 0.0, 1.95);
-      vSimUv = simUv;
-      vSimEdge = simEdge;
+      vWaveFoam = clamp(crestFoam * wetMask, 0.0, 1.95);
 
       vec4 mvPosition = viewMatrix * wp;
       vFogDepth = -mvPosition.z;
-      vClipPos = projectionMatrix * mvPosition;
-      gl_Position = vClipPos;
+      gl_Position = projectionMatrix * mvPosition;
     }
   `;
 
   const fragmentShader = /* glsl */ `
     uniform float uTime;
-    uniform sampler2D uSimMap;
-    uniform float uSimActive;
-    uniform sampler2D uReflectionMap;
-    uniform float uHasReflection;
+    uniform sampler2D uNoiseMap;
     uniform vec3 uSunDir;
     uniform vec3 uFogColor;
     uniform float uFogNear;
@@ -268,7 +237,6 @@ export function createReactiveWater(
     uniform vec2 uCarDir;
     uniform float uCarSpeed;
     uniform float uCarInWater;
-    uniform vec4 uRipples[${MAX_RIPPLES}];
 
     varying vec3 vWorldPos;
     varying float vDepth;
@@ -276,35 +244,17 @@ export function createReactiveWater(
     varying vec2 vFlow;
     varying float vWaveFoam;
     varying float vFogDepth;
-    varying vec4 vClipPos;
-    varying vec2 vSimUv;
-    varying float vSimEdge;
-
-    float hash(vec2 p) {
-      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-    }
 
     float vnoise(vec2 p) {
-      vec2 i = floor(p);
-      vec2 f = fract(p);
-      vec2 u = f * f * (3.0 - 2.0 * f);
-      return mix(
-        mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-        u.y
-      );
+      return texture2D(uNoiseMap, p * 0.0625).r;
     }
 
     float fbm2(vec2 p) {
-      return vnoise(p) * 0.62 + vnoise(p * 2.13 + vec2(1.7, 9.2)) * 0.38;
+      return texture2D(uNoiseMap, p * 0.0625).a;
     }
 
-    // Crisp cellular caustic ridge pattern without expensive nested loops
     float causticPattern(vec2 p) {
-      float n1 = abs(vnoise(p) * 2.0 - 1.0);
-      float n2 = abs(vnoise(p * 1.72 + vec2(3.1, -2.4)) * 2.0 - 1.0);
-      float ridge = 1.0 - min(n1, n2);
-      return pow(clamp(ridge, 0.0, 1.0), 4.0);
+      return texture2D(uNoiseMap, p * 0.0625).b;
     }
 
     // Dual-phase flow-advected wave normal gradient (zero stretching, seamless endless stream!)
@@ -370,29 +320,6 @@ export function createReactiveWater(
       float flowMag = length(vFlow);
       vec2 grad = flowWaveGrad(p, vFlow, uTime);
 
-      // Single-pass analytic ripple normals so sky/cloud reflections bend across every car wave ring
-      for (int i = 0; i < ${MAX_RIPPLES}; i++) {
-        vec4 rp = uRipples[i];
-        float age = uTime - rp.z;
-        if (age > 0.0 && age < 4.2 && rp.w > 0.01) {
-          vec2 d = p - rp.xy;
-          float dist = length(d) + 0.001;
-          float band = dist - (age * 4.1 + 0.50);
-          float env = exp(-band * band * 1.18) * exp(-age * 0.72) * rp.w;
-          float dhdr = cos(band * 6.8) * 6.8 * env * 0.105;
-          grad -= (d / dist) * dhdr;
-        }
-      }
-
-      // Blend high-res 0.125m WaterSim wave slope & foam normals directly onto reflection/lighting normal
-      float liveSimFoam = 0.0;
-      if (vSimEdge > 0.001 && uSimActive > 0.01) {
-        vec4 simTap = texture2D(uSimMap, clamp(vSimUv, vec2(0.004), vec2(0.996)));
-        vec2 simGrad = (simTap.ba * 2.0 - 1.0) * 1.2 * vSimEdge * smoothstep(0.0, 0.10, vDepth);
-        grad -= simGrad * 1.15;
-        liveSimFoam = simTap.g * 1.55 * vSimEdge * smoothstep(0.01, 0.14, vDepth);
-      }
-
       vec3 N = normalize(vec3(grad.x, 1.0, grad.y));
       vec3 V = normalize(cameraPosition - vWorldPos);
       float NdotV = clamp(dot(N, V), 0.0, 1.0);
@@ -425,15 +352,9 @@ export function createReactiveWater(
       float sss = pow(clamp(dot(V, -uSunDir + N * 0.55), 0.0, 1.0), 3.0) * (0.20 + vWaveFoam * 0.35);
       waterCol += vec3(0.08, 0.38, 0.40) * sss;
 
-      // Sky, clouds & mountains reflection (single-pass procedural + desktop planar mirror blend)
+      // Single-pass procedural sky, clouds & mountains reflection
       vec3 R = reflect(-V, N);
-      vec3 procRefl = evalProceduralSkyReflection(R, uSunDir);
-      vec2 ndc = vClipPos.xy / max(vClipPos.w, 0.001);
-      vec2 reflUv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-      vec2 distort = grad * (0.048 + 0.036 * shallowFade);
-      vec2 sampleUv = clamp(reflUv + distort, vec2(0.004), vec2(0.996));
-      vec3 planarCol = texture2D(uReflectionMap, sampleUv).rgb;
-      vec3 envRefl = mix(procRefl, planarCol, clamp(uHasReflection * 0.85, 0.0, 1.0));
+      vec3 envRefl = evalProceduralSkyReflection(R, uSunDir);
 
       // Subtle dynamic vehicle hull mirror reflection & contact ambient occlusion on water surface!
       if (uCarInWater > 0.01) {
@@ -477,11 +398,10 @@ export function createReactiveWater(
       float rapidStreak = smoothstep(0.56, 0.88, fbm2(vec2(p.x * 0.85, p.y * 2.1) - vFlow * (uTime * 1.45)));
       float rapidFoam = rapidMask * rapidStreak * 0.48;
 
-      // Vehicle bow wave & wake bubbly lace + aerated froth trail + WaterSim tire foam
+      // Vehicle crest bubbly lace + aerated froth
       float lace = smoothstep(0.14, 0.74, foamNoise * 0.60 + foamFine * 0.52 + 0.14);
       float aerated = smoothstep(0.22, 1.12, vWaveFoam) * 0.58;
-      float simLace = liveSimFoam * smoothstep(0.08, 0.65, foamFine * 0.65 + foamNoise * 0.45 + 0.25);
-      float carFoam = clamp(max(max(vWaveFoam * lace, aerated), simLace), 0.0, 1.0);
+      float carFoam = clamp(max(vWaveFoam * lace, aerated), 0.0, 1.0);
 
       float totalFoam = clamp(max(max(shoreFoam, carFoam), rapidFoam), 0.0, 1.0);
       vec3 foamShade = mix(vec3(0.82, 0.91, 0.97), vec3(1.00, 1.00, 1.00), clamp(dot(N, uSunDir) * 0.65 + 0.35, 0.0, 1.0));
@@ -515,11 +435,6 @@ export function createReactiveWater(
   mesh.position.y = waterLevel;
   scene.add(mesh);
 
-  function addRipple(wx, wz, strength = 1.0) {
-    ripples[rippleHead].set(wx, wz, uniforms.uTime.value, Math.min(1.7, Math.max(0.15, strength)));
-    rippleHead = (rippleHead + 1) % MAX_RIPPLES;
-  }
-
   function update(
     timeSec,
     carX,
@@ -545,49 +460,14 @@ export function createReactiveWater(
     uniforms.uCarInWater.value += ((inWater ? 1 : 0) - uniforms.uCarInWater.value) * 0.22;
   }
 
-  function surfaceAtWorld(x, z) {
-    return waterLevel + waterSim.surface(x, z);
-  }
-
-  function renderReflection(renderer, targetScene, mainCamera) {
-    mainCamera.getWorldPosition(_camPos);
-    if (_camPos.y <= waterLevel + 0.05) {
-      uniforms.uHasReflection.value = 0.0;
-      return;
-    }
-    uniforms.uHasReflection.value = 1.0;
-
-    reflCam.fov = mainCamera.fov;
-    reflCam.aspect = mainCamera.aspect;
-    reflCam.near = mainCamera.near;
-    reflCam.far = mainCamera.far;
-    reflCam.updateProjectionMatrix();
-
-    mainCamera.getWorldDirection(_lookDir);
-    _up.set(0, 1, 0).applyQuaternion(mainCamera.quaternion);
-
-    reflCam.position.set(_camPos.x, 2 * waterLevel - _camPos.y, _camPos.z);
-    _reflDir.set(_lookDir.x, -_lookDir.y, _lookDir.z);
-    _target.copy(reflCam.position).add(_reflDir);
-    reflCam.up.set(_up.x, _up.y, _up.z);
-    reflCam.lookAt(_target);
-    reflCam.updateMatrixWorld(true);
-
-    const prevRT = renderer.getRenderTarget();
-    mesh.visible = false;
-    renderer.setRenderTarget(reflRT);
-    renderer.clear(true, true, false);
-    renderer.render(targetScene, reflCam);
-    renderer.setRenderTarget(prevRT);
-    mesh.visible = true;
+  function surfaceAtWorld() {
+    return waterLevel;
   }
 
   return {
     mesh,
     uniforms,
-    addRipple,
     surfaceAtWorld,
     update,
-    renderReflection,
   };
 }

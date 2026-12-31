@@ -16,7 +16,7 @@ import {
   evaluateMissionStatus,
   awardStagePayout,
 } from './garage.js';
-import { LEVELS } from './levels.js';
+import { LEVELS, TESTING_UNLOCK_ALL } from './levels.js';
 
 test('default garage starts with 0 CR, Jeep/Pickup/Flagship owned, and Buggy locked at 18,500 CR', () => {
   const s = createDefaultGarageState();
@@ -24,7 +24,7 @@ test('default garage starts with 0 CR, Jeep/Pickup/Flagship owned, and Buggy loc
   assert.equal(isVehicleOwned(s, 'jeep'), true);
   assert.equal(isVehicleOwned(s, 'pickup'), true);
   assert.equal(isVehicleOwned(s, 'flagship'), true);
-  assert.equal(isVehicleOwned(s, 'buggy'), false);
+  assert.equal(isVehicleOwned(s, 'buggy'), TESTING_UNLOCK_ALL ? true : false);
   assert.equal(BUGGY_UNLOCK_PRICE, 18500);
 });
 
@@ -40,7 +40,7 @@ test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protect
   assert.equal(isVehicleOwned(bad, 'jeep'), true);
   assert.equal(isVehicleOwned(bad, 'pickup'), true);
   assert.equal(isVehicleOwned(bad, 'flagship'), true);
-  assert.equal(isVehicleOwned(bad, 'buggy'), false);
+  assert.equal(isVehicleOwned(bad, 'buggy'), TESTING_UNLOCK_ALL ? true : false);
   assert.equal(bad.upgrades.jeep.engine, MAX_UPGRADE_LEVEL);
   assert.equal(bad.upgrades.jeep.armor, 0);
   assert.equal(bad.upgrades.jeep.suspension, 2);
@@ -76,14 +76,19 @@ test('Jeep/Pickup scale from 119 → 230 km/h, Flagship from 134 → 230 km/h, a
 
 test('Buggy purchase, upgrades, and visual tuning enforce wallet funds strictly', () => {
   const s = createDefaultGarageState();
-  assert.equal(purchaseVehicle(s, 'buggy').ok, false);
-  assert.equal(purchaseUpgrade(s, 'buggy', 'engine').ok, false);
+  if (!TESTING_UNLOCK_ALL) {
+    assert.equal(purchaseVehicle(s, 'buggy').ok, false);
+    assert.equal(purchaseUpgrade(s, 'buggy', 'engine').ok, false);
 
-  s.wallet = 25000;
-  const buyBuggy = purchaseVehicle(s, 'buggy');
-  assert.equal(buyBuggy.ok, true);
-  assert.equal(isVehicleOwned(s, 'buggy'), true);
-  assert.equal(s.wallet, 25000 - BUGGY_UNLOCK_PRICE);
+    s.wallet = 25000;
+    const buyBuggy = purchaseVehicle(s, 'buggy');
+    assert.equal(buyBuggy.ok, true);
+    assert.equal(isVehicleOwned(s, 'buggy'), true);
+    assert.equal(s.wallet, 25000 - BUGGY_UNLOCK_PRICE);
+  } else {
+    s.wallet = 25000;
+    assert.equal(isVehicleOwned(s, 'buggy'), true);
+  }
 
   const upg = purchaseUpgrade(s, 'jeep', 'engine');
   assert.equal(upg.ok, true);

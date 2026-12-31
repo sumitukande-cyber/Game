@@ -1,16 +1,20 @@
 import * as THREE from 'three';
 
-const N = 48, MAX = 1500, LIFE = 3;
+const LIFE = 3;
 
 export class WaterFX {
   constructor(scene, waterY = 0) {
-    this.waterY = waterY; this.t = 0; this.r = 0; this.p = 0;
-    this.timer = 0; this.wasIn = false;
-    this._o = { x: 0, z: 0 };
-
     const isPhone = typeof navigator !== 'undefined' &&
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-    const segs = isPhone ? 96 : 144;
+    const N = isPhone ? 12 : 48;
+    const MAX = isPhone ? 600 : 1500;
+    const segs = isPhone ? 48 : 144;
+
+    this.maxRipples = N;
+    this.maxSpray = MAX;
+    this.waterY = waterY; this.t = 0; this.r = 0; this.p = 0;
+    this.timer = 0; this.wasIn = false; this._hasAliveSpray = false;
+    this._o = { x: 0, z: 0 };
 
     // Waves: a see-through grid that follows the car
     this.ripples = Array.from({ length: N }, () => new THREE.Vector4(0, 0, -100, 0));
@@ -85,21 +89,23 @@ export class WaterFX {
   }
 
   reset() {
-    for (let i = 0; i < N; i++) this.ripples[i].set(0, 0, -100, 0);
+    for (let i = 0; i < this.maxRipples; i++) this.ripples[i].set(0, 0, -100, 0);
     this.life.fill(0);
     this.timer = 0;
     this.wasIn = false;
+    this._hasAliveSpray = false;
+    this._hadSpray = false;
     this.waves.visible = false;
     this.spray.visible = false;
     this.spray.geometry.attributes.life.needsUpdate = true;
   }
 
   ripple(x, z, strength) {
-    this.ripples[this.r++ % N].set(x, z, this.t, strength);
+    this.ripples[this.r++ % this.maxRipples].set(x, z, this.t, strength);
   }
 
   emit(o, dx, dz, out, up) {
-    const i = this.p++ % MAX, k = i * 3;
+    const i = this.p++ % this.maxSpray, k = i * 3;
     this.pos[k]     = o.x + Math.random() - 0.5;
     this.pos[k + 1] = this.waterY + 0.1;
     this.pos[k + 2] = o.z + Math.random() - 0.5;
@@ -107,13 +113,12 @@ export class WaterFX {
     this.vel[k + 1] = up * (0.5 + Math.random());
     this.vel[k + 2] = dz * out + (Math.random() - 0.5) * 2;
     this.life[i] = 0.6 + Math.random() * 0.8;
+    this._hasAliveSpray = true;
   }
 
   // car: Object3D, velocity: Vector3 (m/s), inWater: boolean
   update(dt, car, velocity, inWater) {
     this.t += dt; this.timer += dt;
-    this.waves.material.uniforms.uT.value = this.t;
-    this.waves.position.set(car.position.x, this.waterY + 0.03, car.position.z);
 
     const c = car.position;
     const speed = Math.hypot(velocity.x, velocity.z);
@@ -124,7 +129,8 @@ export class WaterFX {
     if (inWater && !this.wasIn && speed > 4) {
       const force = Math.min(speed / 15, 1.5);
       this.ripple(c.x, c.z, 0.8 * force);
-      for (let n = 0; n < 500 * force; n++) {
+      const burstCount = Math.min(this.maxSpray, Math.round((this.maxSpray / 3) * force));
+      for (let n = 0; n < burstCount; n++) {
         const a = Math.random() * Math.PI * 2;
         this.emit(c, Math.cos(a) + fx, Math.sin(a) + fz, 4 * force, 7 * force);
       }
@@ -149,7 +155,7 @@ export class WaterFX {
     }
 
     let hasActiveRipples = false;
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i < this.maxRipples; i++) {
       const rp = this.ripples[i];
       if (rp.w > 0.001) {
         const age = this.t - rp.z;
@@ -160,9 +166,18 @@ export class WaterFX {
       }
     }
     this.waves.visible = hasActiveRipples;
+    if (hasActiveRipples) {
+      this.waves.material.uniforms.uT.value = this.t;
+      this.waves.position.set(c.x, this.waterY + 0.03, c.z);
+    }
+
+    if (!this._hasAliveSpray && !this._hadSpray) {
+      this.spray.visible = false;
+      return;
+    }
 
     let aliveCount = 0;
-    for (let i = 0; i < MAX; i++) {
+    for (let i = 0; i < this.maxSpray; i++) {
       if (this.life[i] <= 0) continue;
       const k = i * 3;
       this.life[i] -= dt;
@@ -174,6 +189,7 @@ export class WaterFX {
         aliveCount++;
       }
     }
+    this._hasAliveSpray = aliveCount > 0;
     this.spray.visible = aliveCount > 0;
     if (aliveCount > 0 || this._hadSpray) {
       this.spray.geometry.attributes.position.needsUpdate = true;

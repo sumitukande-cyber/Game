@@ -63,7 +63,6 @@ export function createStaticEnvProps(parent, {
   waterCenters = null,
   worldHalf = 285,
   seed = 9013,
-  contactAOMat = null,
 } = {}) {
   const group = new THREE.Group();
   group.name = 'static_env_props';
@@ -536,204 +535,105 @@ export function createStaticEnvProps(parent, {
     return { stemGeo, bloomGeo };
   }
 
-  // Old procedural pebbles & granite boulders removed — replaced with fixed equal-count stone-collection.glb
-  // 3) Stone kilometer bollards (1 draw call)
-  if (bollardItems.length) {
-    const kGeo = new THREE.CylinderGeometry(0.14, 0.19, 0.92, 6);
-    kGeo.translate(0, 0.46, 0);
-    const kMat = new THREE.MeshStandardMaterial({
-      map: makeBollardTexture(),
-      roughness: 0.86,
-      metalness: 0.02,
-    });
-    const kMesh = new THREE.InstancedMesh(kGeo, kMat, bollardItems.length);
-    kMesh.castShadow = false;
-    kMesh.receiveShadow = false;
-    kMesh.matrixAutoUpdate = false;
-    for (let i = 0; i < bollardItems.length; i++) {
-      const it = bollardItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.setScalar(it.s);
-      dummy.updateMatrix();
-      kMesh.setMatrixAt(i, dummy.matrix);
+  const chunkSize = 72;
+  const propChunkMap = new Map();
+  const getPropChunk = (x, z, y) => {
+    const gx = Math.floor(x / chunkSize);
+    const gz = Math.floor(z / chunkSize);
+    const key = `${gx},${gz}`;
+    let ch = propChunkMap.get(key);
+    if (!ch) {
+      ch = {
+        cx: (gx + 0.5) * chunkSize,
+        cz: (gz + 0.5) * chunkSize,
+        minY: Infinity,
+        maxY: -Infinity,
+        layers: [],
+        bollards: [],
+        logs: [],
+        cattails: [],
+        ferns: [],
+        broadleafs: [],
+        flowers: [],
+        grassTufts: [],
+      };
+      propChunkMap.set(key, ch);
     }
-    kMesh.instanceMatrix.needsUpdate = true;
-    kMesh.frustumCulled = false;
-    group.add(kMesh);
-  }
+    if (y < ch.minY) ch.minY = y;
+    if (y > ch.maxY) ch.maxY = y;
+    return ch;
+  };
+  for (let i = 0; i < bollardItems.length; i++) getPropChunk(bollardItems[i].x, bollardItems[i].z, bollardItems[i].y).bollards.push(bollardItems[i]);
+  for (let i = 0; i < logItems.length; i++) getPropChunk(logItems[i].x, logItems[i].z, logItems[i].y).logs.push(logItems[i]);
+  for (let i = 0; i < cattailItems.length; i++) getPropChunk(cattailItems[i].x, cattailItems[i].z, cattailItems[i].y).cattails.push(cattailItems[i]);
+  for (let i = 0; i < fernItems.length; i++) getPropChunk(fernItems[i].x, fernItems[i].z, fernItems[i].y).ferns.push(fernItems[i]);
+  for (let i = 0; i < broadleafItems.length; i++) getPropChunk(broadleafItems[i].x, broadleafItems[i].z, broadleafItems[i].y).broadleafs.push(broadleafItems[i]);
+  for (let i = 0; i < flowerItems.length; i++) getPropChunk(flowerItems[i].x, flowerItems[i].z, flowerItems[i].y).flowers.push(flowerItems[i]);
+  for (let i = 0; i < grassTuftItems.length; i++) getPropChunk(grassTuftItems[i].x, grassTuftItems[i].z, grassTuftItems[i].y).grassTufts.push(grassTuftItems[i]);
 
-  // 4) Stacked weathered pine logs (1 draw call)
+  // Shared geometries & materials across all 72m spatial chunks
+  let kGeo = null, kMat = null;
+  if (bollardItems.length) {
+    kGeo = new THREE.CylinderGeometry(0.14, 0.19, 0.92, 6);
+    kGeo.translate(0, 0.46, 0);
+    kMat = new THREE.MeshStandardMaterial({ map: makeBollardTexture(), roughness: 0.86, metalness: 0.02 });
+  }
+  let lGeo = null, lMat = null;
   if (logItems.length) {
-    const lGeo = new THREE.CylinderGeometry(0.16, 0.19, 2.35, 7);
+    lGeo = new THREE.CylinderGeometry(0.16, 0.19, 2.35, 7);
     lGeo.rotateX(Math.PI / 2);
-    const lMat = new THREE.MeshStandardMaterial({
-      color: 0x684b32,
-      roughness: 0.92,
-      metalness: 0.0,
-      map: woodTex ? woodTex.map : null,
-      normalMap: woodTex ? woodTex.normalMap : null,
+    lMat = new THREE.MeshStandardMaterial({
+      color: 0x684b32, roughness: 0.92, metalness: 0.0,
+      map: woodTex ? woodTex.map : null, normalMap: woodTex ? woodTex.normalMap : null,
       normalScale: new THREE.Vector2(0.75, 0.75),
     });
-    const lMesh = new THREE.InstancedMesh(lGeo, lMat, logItems.length);
-    lMesh.castShadow = false;
-    lMesh.receiveShadow = false;
-    lMesh.matrixAutoUpdate = false;
-    for (let i = 0; i < logItems.length; i++) {
-      const it = logItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.setScalar(it.s);
-      dummy.updateMatrix();
-      lMesh.setMatrixAt(i, dummy.matrix);
-    }
-    lMesh.instanceMatrix.needsUpdate = true;
-    lMesh.frustumCulled = false;
-    group.add(lMesh);
   }
-
-  // 5) Riparian Cattails & River Reeds (2 draw calls: emerald stems + velvety brown spikes)
+  let catStemGeo = null, catHeadGeo = null, catStemMat = null, catHeadMat = null;
   if (cattailItems.length) {
-    const { stemGeo, headGeo } = makeCattailGeos();
-    const stemMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.62,
-      metalness: 0.0,
-      envMapIntensity: 0.54,
-      side: THREE.DoubleSide,
+    const geos = makeCattailGeos();
+    catStemGeo = geos.stemGeo;
+    catHeadGeo = geos.headGeo;
+    catStemMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.0,
+      envMapIntensity: 0.54, side: THREE.DoubleSide,
     });
-    applyFoliageTranslucencyShader(stemMat, { wrap: 0.46, translucency: 0.34, underFill: 0.28 });
-    const headMat = new THREE.MeshStandardMaterial({ color: 0x483427, roughness: 0.96, metalness: 0.0 });
-    const stemMesh = new THREE.InstancedMesh(stemGeo, stemMat, cattailItems.length);
-    const headMesh = new THREE.InstancedMesh(headGeo, headMat, cattailItems.length);
-    stemMesh.castShadow = stemMesh.receiveShadow = false;
-    headMesh.castShadow = headMesh.receiveShadow = false;
-    stemMesh.matrixAutoUpdate = headMesh.matrixAutoUpdate = false;
-    stemMesh.frustumCulled = headMesh.frustumCulled = false;
-    for (let i = 0; i < cattailItems.length; i++) {
-      const it = cattailItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.set(it.sx, it.sy, it.sx);
-      dummy.updateMatrix();
-      stemMesh.setMatrixAt(i, dummy.matrix);
-      headMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone, it.tone, it.tone);
-      stemMesh.setColorAt(i, tint);
-    }
-    stemMesh.instanceMatrix.needsUpdate = true;
-    headMesh.instanceMatrix.needsUpdate = true;
-    if (stemMesh.instanceColor) stemMesh.instanceColor.needsUpdate = true;
-    group.add(stemMesh, headMesh);
+    applyFoliageTranslucencyShader(catStemMat, { wrap: 0.46, translucency: 0.34, underFill: 0.28 });
+    catHeadMat = new THREE.MeshStandardMaterial({ color: 0x483427, roughness: 0.96, metalness: 0.0 });
   }
-
-  // 6) Himalayan Layered Ferns (1 draw call)
+  let fGeo = null, fMat = null;
   if (fernItems.length) {
-    const fGeo = makeFernGeo();
-    const fMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.62,
-      metalness: 0.0,
-      envMapIntensity: 0.56,
-      side: THREE.DoubleSide,
+    fGeo = makeFernGeo();
+    fMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.0,
+      envMapIntensity: 0.56, side: THREE.DoubleSide,
     });
     applyFoliageTranslucencyShader(fMat, { wrap: 0.48, translucency: 0.38, underFill: 0.32 });
-    const fMesh = new THREE.InstancedMesh(fGeo, fMat, fernItems.length);
-    fMesh.castShadow = fMesh.receiveShadow = false;
-    fMesh.matrixAutoUpdate = false;
-    fMesh.frustumCulled = false;
-    for (let i = 0; i < fernItems.length; i++) {
-      const it = fernItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.setScalar(it.s);
-      dummy.updateMatrix();
-      fMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone * 0.94, it.tone * 1.02, it.tone * 0.88);
-      fMesh.setColorAt(i, tint);
-    }
-    fMesh.instanceMatrix.needsUpdate = true;
-    if (fMesh.instanceColor) fMesh.instanceColor.needsUpdate = true;
-    group.add(fMesh);
   }
-
-  // 7) Broadleaf Elephant-Ear / Pond Margin Plants (1 draw call)
+  let blGeo = null, blMat = null;
   if (broadleafItems.length) {
-    const blGeo = makeBroadleafGeo();
-    const blMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.44,
-      metalness: 0.04,
-      envMapIntensity: 0.64,
-      side: THREE.DoubleSide,
+    blGeo = makeBroadleafGeo();
+    blMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, vertexColors: true, roughness: 0.44, metalness: 0.04,
+      envMapIntensity: 0.64, side: THREE.DoubleSide,
     });
     applyFoliageTranslucencyShader(blMat, { wrap: 0.44, translucency: 0.32, underFill: 0.28 });
-    const blMesh = new THREE.InstancedMesh(blGeo, blMat, broadleafItems.length);
-    blMesh.castShadow = blMesh.receiveShadow = false;
-    blMesh.matrixAutoUpdate = false;
-    blMesh.frustumCulled = false;
-    for (let i = 0; i < broadleafItems.length; i++) {
-      const it = broadleafItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.setScalar(it.s);
-      dummy.updateMatrix();
-      blMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone, it.tone * 1.04, it.tone * 0.94);
-      blMesh.setColorAt(i, tint);
-    }
-    blMesh.instanceMatrix.needsUpdate = true;
-    if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
-    group.add(blMesh);
   }
-
-  // 8) Alpine Wildflower Clumps (2 draw calls: stems + 4-palette Himalayan blooms)
+  let flStemGeo = null, flBloomGeo = null, flStMat = null, flBlMat = null;
+  const flowerPalette = [0x6e98f2, 0xf2c94c, 0xb084e6, 0xf5f2ea];
   if (flowerItems.length) {
-    const { stemGeo, bloomGeo } = makeWildflowerGeos();
-    const stMat = new THREE.MeshStandardMaterial({
-      color: 0x456f2e,
-      roughness: 0.68,
-      metalness: 0.0,
-      envMapIntensity: 0.48,
-      side: THREE.DoubleSide,
+    const geos = makeWildflowerGeos();
+    flStemGeo = geos.stemGeo;
+    flBloomGeo = geos.bloomGeo;
+    flStMat = new THREE.MeshStandardMaterial({
+      color: 0x456f2e, roughness: 0.68, metalness: 0.0, envMapIntensity: 0.48, side: THREE.DoubleSide,
     });
-    applyFoliageTranslucencyShader(stMat, { wrap: 0.46, translucency: 0.34, underFill: 0.28 });
-    const blMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.54,
-      metalness: 0.0,
-      envMapIntensity: 0.52,
-      side: THREE.DoubleSide,
+    applyFoliageTranslucencyShader(flStMat, { wrap: 0.46, translucency: 0.34, underFill: 0.28 });
+    flBlMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, roughness: 0.54, metalness: 0.0, envMapIntensity: 0.52, side: THREE.DoubleSide,
     });
-    applyFoliageTranslucencyShader(blMat, { wrap: 0.50, translucency: 0.40, underFill: 0.30 });
-    const stMesh = new THREE.InstancedMesh(stemGeo, stMat, flowerItems.length);
-    const blMesh = new THREE.InstancedMesh(bloomGeo, blMat, flowerItems.length);
-    stMesh.castShadow = stMesh.receiveShadow = false;
-    blMesh.castShadow = blMesh.receiveShadow = false;
-    stMesh.matrixAutoUpdate = blMesh.matrixAutoUpdate = false;
-    stMesh.frustumCulled = blMesh.frustumCulled = false;
-    const flowerPalette = [0x6e98f2, 0xf2c94c, 0xb084e6, 0xf5f2ea]; // Himalayan blue poppy, buttercup, aster, edelweiss
-    for (let i = 0; i < flowerItems.length; i++) {
-      const it = flowerItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.setScalar(it.s);
-      dummy.updateMatrix();
-      stMesh.setMatrixAt(i, dummy.matrix);
-      blMesh.setMatrixAt(i, dummy.matrix);
-      tint.setHex(flowerPalette[it.pal % flowerPalette.length]);
-      blMesh.setColorAt(i, tint);
-    }
-    stMesh.instanceMatrix.needsUpdate = true;
-    blMesh.instanceMatrix.needsUpdate = true;
-    if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
-    group.add(stMesh, blMesh);
+    applyFoliageTranslucencyShader(flBlMat, { wrap: 0.50, translucency: 0.40, underFill: 0.30 });
   }
-
-  // 9) Grounded Roadside & Meadow Grass Tufts (1 draw call)
+  let gtGeo = null, gtMat = null;
   if (grassTuftItems.length) {
     const gPos = [], gNrm = [], gCol = [], gIdx = [];
     const blades = 7;
@@ -745,10 +645,8 @@ export function createStaticEnvProps(parent, {
       const ox = dx * 0.08, oz = dz * 0.08;
       const h = 0.42 + (b % 3) * 0.14;
       const spread = 0.22 + (b % 2) * 0.10;
-      const wBase = 0.042;
-      const wMid = 0.024;
-      gPos.push(ox + sx * wBase, 0, oz + sz * wBase);
-      gPos.push(ox - sx * wBase, 0, oz - sz * wBase);
+      const wBase = 0.042, wMid = 0.024;
+      gPos.push(ox + sx * wBase, 0, oz + sz * wBase, ox - sx * wBase, 0, oz - sz * wBase);
       gPos.push(ox + dx * spread * 0.48 + sx * wMid, h * 0.56, oz + dz * spread * 0.48 + sz * wMid);
       gPos.push(ox + dx * spread * 0.48 - sx * wMid, h * 0.56, oz + dz * spread * 0.48 - sz * wMid);
       gPos.push(ox + dx * spread, h, oz + dz * spread);
@@ -757,38 +655,172 @@ export function createStaticEnvProps(parent, {
       gIdx.push(gv, gv + 1, gv + 3, gv, gv + 3, gv + 2, gv + 2, gv + 3, gv + 4);
       gv += 5;
     }
-    const gtGeo = new THREE.BufferGeometry();
+    gtGeo = new THREE.BufferGeometry();
     gtGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
     gtGeo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
     gtGeo.setAttribute('color', new THREE.Float32BufferAttribute(gCol, 3));
     gtGeo.setIndex(gIdx);
-    const gtMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.64,
-      metalness: 0.0,
-      envMapIntensity: 0.52,
-      side: THREE.DoubleSide,
+    gtMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, vertexColors: true, roughness: 0.64, metalness: 0.0,
+      envMapIntensity: 0.52, side: THREE.DoubleSide,
     });
     applyFoliageTranslucencyShader(gtMat, { wrap: 0.48, translucency: 0.38, underFill: 0.32 });
-    const gtMesh = new THREE.InstancedMesh(gtGeo, gtMat, grassTuftItems.length);
-    gtMesh.castShadow = gtMesh.receiveShadow = false;
-    gtMesh.matrixAutoUpdate = false;
-    gtMesh.frustumCulled = false;
-    for (let i = 0; i < grassTuftItems.length; i++) {
-      const it = grassTuftItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.ry, 0);
-      dummy.scale.set(it.sx, it.sy, it.sx);
-      dummy.updateMatrix();
-      gtMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone * 0.96, it.tone * 1.04, it.tone * 0.86);
-      gtMesh.setColorAt(i, tint);
-    }
-    gtMesh.instanceMatrix.needsUpdate = true;
-    if (gtMesh.instanceColor) gtMesh.instanceColor.needsUpdate = true;
-    group.add(gtMesh);
   }
+
+  const propChunks = [];
+  propChunkMap.forEach((ch) => {
+    if (ch.bollards.length && kGeo) {
+      const kMesh = new THREE.InstancedMesh(kGeo, kMat, ch.bollards.length);
+      kMesh.castShadow = kMesh.receiveShadow = false;
+      kMesh.matrixAutoUpdate = kMesh.frustumCulled = false;
+      for (let i = 0; i < ch.bollards.length; i++) {
+        const it = ch.bollards[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.setScalar(it.s);
+        dummy.updateMatrix();
+        kMesh.setMatrixAt(i, dummy.matrix);
+      }
+      kMesh.instanceMatrix.needsUpdate = true;
+      group.add(kMesh);
+      ch.layers.push({ mesh: kMesh, maxDist: isLowEnd ? 180 : 260 });
+    }
+    if (ch.logs.length && lGeo) {
+      const lMesh = new THREE.InstancedMesh(lGeo, lMat, ch.logs.length);
+      lMesh.castShadow = lMesh.receiveShadow = false;
+      lMesh.matrixAutoUpdate = lMesh.frustumCulled = false;
+      for (let i = 0; i < ch.logs.length; i++) {
+        const it = ch.logs[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.setScalar(it.s);
+        dummy.updateMatrix();
+        lMesh.setMatrixAt(i, dummy.matrix);
+      }
+      lMesh.instanceMatrix.needsUpdate = true;
+      group.add(lMesh);
+      ch.layers.push({ mesh: lMesh, maxDist: isLowEnd ? 170 : 240 });
+    }
+    if (ch.cattails.length && catStemGeo) {
+      const stemMesh = new THREE.InstancedMesh(catStemGeo, catStemMat, ch.cattails.length);
+      const headMesh = new THREE.InstancedMesh(catHeadGeo, catHeadMat, ch.cattails.length);
+      stemMesh.castShadow = stemMesh.receiveShadow = false;
+      headMesh.castShadow = headMesh.receiveShadow = false;
+      stemMesh.matrixAutoUpdate = headMesh.matrixAutoUpdate = false;
+      stemMesh.frustumCulled = headMesh.frustumCulled = false;
+      for (let i = 0; i < ch.cattails.length; i++) {
+        const it = ch.cattails[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.set(it.sx, it.sy, it.sx);
+        dummy.updateMatrix();
+        stemMesh.setMatrixAt(i, dummy.matrix);
+        headMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(it.tone, it.tone, it.tone);
+        stemMesh.setColorAt(i, tint);
+      }
+      stemMesh.instanceMatrix.needsUpdate = true;
+      headMesh.instanceMatrix.needsUpdate = true;
+      if (stemMesh.instanceColor) stemMesh.instanceColor.needsUpdate = true;
+      group.add(stemMesh, headMesh);
+      ch.layers.push({ mesh: stemMesh, maxDist: isLowEnd ? 145 : 210 });
+      ch.layers.push({ mesh: headMesh, maxDist: isLowEnd ? 145 : 210 });
+    }
+    if (ch.ferns.length && fGeo) {
+      const fMesh = new THREE.InstancedMesh(fGeo, fMat, ch.ferns.length);
+      fMesh.castShadow = fMesh.receiveShadow = false;
+      fMesh.matrixAutoUpdate = fMesh.frustumCulled = false;
+      for (let i = 0; i < ch.ferns.length; i++) {
+        const it = ch.ferns[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.setScalar(it.s);
+        dummy.updateMatrix();
+        fMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(it.tone * 0.94, it.tone * 1.02, it.tone * 0.88);
+        fMesh.setColorAt(i, tint);
+      }
+      fMesh.instanceMatrix.needsUpdate = true;
+      if (fMesh.instanceColor) fMesh.instanceColor.needsUpdate = true;
+      group.add(fMesh);
+      ch.layers.push({ mesh: fMesh, maxDist: isLowEnd ? 120 : 175 });
+    }
+    if (ch.broadleafs.length && blGeo) {
+      const blMesh = new THREE.InstancedMesh(blGeo, blMat, ch.broadleafs.length);
+      blMesh.castShadow = blMesh.receiveShadow = false;
+      blMesh.matrixAutoUpdate = blMesh.frustumCulled = false;
+      for (let i = 0; i < ch.broadleafs.length; i++) {
+        const it = ch.broadleafs[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.setScalar(it.s);
+        dummy.updateMatrix();
+        blMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(it.tone, it.tone * 1.04, it.tone * 0.94);
+        blMesh.setColorAt(i, tint);
+      }
+      blMesh.instanceMatrix.needsUpdate = true;
+      if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
+      group.add(blMesh);
+      ch.layers.push({ mesh: blMesh, maxDist: isLowEnd ? 120 : 175 });
+    }
+    if (ch.flowers.length && flStemGeo) {
+      const stMesh = new THREE.InstancedMesh(flStemGeo, flStMat, ch.flowers.length);
+      const blMesh = new THREE.InstancedMesh(flBloomGeo, flBlMat, ch.flowers.length);
+      stMesh.castShadow = stMesh.receiveShadow = false;
+      blMesh.castShadow = blMesh.receiveShadow = false;
+      stMesh.matrixAutoUpdate = blMesh.matrixAutoUpdate = false;
+      stMesh.frustumCulled = blMesh.frustumCulled = false;
+      for (let i = 0; i < ch.flowers.length; i++) {
+        const it = ch.flowers[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.setScalar(it.s);
+        dummy.updateMatrix();
+        stMesh.setMatrixAt(i, dummy.matrix);
+        blMesh.setMatrixAt(i, dummy.matrix);
+        tint.setHex(flowerPalette[it.pal % flowerPalette.length]);
+        blMesh.setColorAt(i, tint);
+      }
+      stMesh.instanceMatrix.needsUpdate = true;
+      blMesh.instanceMatrix.needsUpdate = true;
+      if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
+      group.add(stMesh, blMesh);
+      ch.layers.push({ mesh: stMesh, maxDist: isLowEnd ? 95 : 145 });
+      ch.layers.push({ mesh: blMesh, maxDist: isLowEnd ? 95 : 145 });
+    }
+    if (ch.grassTufts.length && gtGeo) {
+      const gtMesh = new THREE.InstancedMesh(gtGeo, gtMat, ch.grassTufts.length);
+      gtMesh.castShadow = gtMesh.receiveShadow = false;
+      gtMesh.matrixAutoUpdate = gtMesh.frustumCulled = false;
+      for (let i = 0; i < ch.grassTufts.length; i++) {
+        const it = ch.grassTufts[i];
+        dummy.position.set(it.x, it.y, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.set(it.sx, it.sy, it.sx);
+        dummy.updateMatrix();
+        gtMesh.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(it.tone * 0.96, it.tone * 1.04, it.tone * 0.86);
+        gtMesh.setColorAt(i, tint);
+      }
+      gtMesh.instanceMatrix.needsUpdate = true;
+      if (gtMesh.instanceColor) gtMesh.instanceColor.needsUpdate = true;
+      group.add(gtMesh);
+      ch.layers.push({ mesh: gtMesh, maxDist: isLowEnd ? 75 : 120 });
+    }
+    if (ch.layers.length) {
+      const minY = ch.minY === Infinity ? 0 : ch.minY;
+      const maxY = ch.maxY === -Infinity ? 8 : ch.maxY + 2.5;
+      const cy = (minY + maxY) * 0.5;
+      const rad = Math.hypot(chunkSize * 0.74, (maxY - minY) * 0.5) + 6;
+      propChunks.push({
+        cx: ch.cx,
+        cz: ch.cz,
+        sphere: new THREE.Sphere(new THREE.Vector3(ch.cx, cy, ch.cz), rad),
+        layers: ch.layers,
+      });
+    }
+  });
 
   // Fixed equal-count stone collection (roadside + riverbank, ~92% low ground clearance, ~8% above, zero collision)
   const combinedStoneItems = [];
@@ -806,7 +838,6 @@ export function createStaticEnvProps(parent, {
   }
   for (let i = 0; i < boulderItems.length; i++) {
     const it = boulderItems[i];
-    // Keep only a very small subset of shoulder boulders above vehicle ground clearance
     combinedStoneItems.push({ x: it.x, z: it.z, tone: it.tone, isTall: (i % 4 === 0) });
   }
   const fixedStoneRes = mountEqualCountFixedStones(group, {
@@ -821,16 +852,38 @@ export function createStaticEnvProps(parent, {
     tallMaxH: 1.05,
     embedRatio: 0.24,
     maxFootprint: 2.2,
-    castShadow: !isLowEnd,
+    castShadow: false,
     receiveShadow: true,
     tintSpread: 0.12,
     solid,
-    contactAOMat,
   });
+
+  function update(cam, frustum, distScale = 1.0) {
+    const camX = cam.position.x;
+    const camZ = cam.position.z;
+    const scale = Math.max(0.75, distScale);
+    for (let i = 0; i < propChunks.length; i++) {
+      const ch = propChunks[i];
+      if (frustum && !frustum.intersectsSphere(ch.sphere)) {
+        for (let l = 0; l < ch.layers.length; l++) ch.layers[l].mesh.visible = false;
+        continue;
+      }
+      const d = Math.hypot(ch.cx - camX, ch.cz - camZ);
+      for (let l = 0; l < ch.layers.length; l++) {
+        const layer = ch.layers[l];
+        layer.mesh.visible = d <= layer.maxDist * scale;
+      }
+    }
+    if (fixedStoneRes && fixedStoneRes.update) {
+      fixedStoneRes.update(cam, frustum, 220 * scale);
+    }
+  }
+
   group.updateMatrixWorld(true);
   parent.add(group);
   return {
     group,
+    update,
     counts: {
       stones: fixedStoneRes.total,
       stonesPerModel: fixedStoneRes.countsPerModel,

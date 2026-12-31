@@ -85,9 +85,12 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 4));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  const posAttr = new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage);
+  const colAttr = new THREE.BufferAttribute(colors, 4).setUsage(THREE.DynamicDrawUsage);
+  const uvAttr = new THREE.BufferAttribute(uvs, 2).setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', posAttr);
+  geo.setAttribute('color', colAttr);
+  geo.setAttribute('uv', uvAttr);
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
 
   const mat = new THREE.ShaderMaterial({
@@ -123,7 +126,6 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       void main() {
         vec4 tex = texture2D(uMap, vUv);
         float a = tex.a * vTrackColor.a;
-        if (a <= 0.01) discard;
         float fogF = uFogDensity > 0.0
           ? clamp(1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth), 0.0, 1.0)
           : smoothstep(uFogNear, uFogFar, vFogDepth);
@@ -147,7 +149,7 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
   const wheelKeys = Object.keys(wheelOffsets);
   const prevState = {};
   for (const k of wheelKeys) {
-    prevState[k] = { valid: false, lx: 0, lz: 0, rx: 0, rz: 0, yL: 0, yR: 0, vCoord: 0, r: 0, g: 0, b: 0, a: 0 };
+    prevState[k] = { valid: false, cx: 0, cz: 0, lx: 0, lz: 0, rx: 0, rz: 0, yL: 0, yR: 0, vCoord: 0, r: 0, g: 0, b: 0, a: 0 };
   }
 
   let head = 0;
@@ -167,9 +169,15 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
     }
     for (const k of wheelKeys) prevState[k].valid = false;
     head = 0;
-    geo.attributes.position.needsUpdate = true;
-    geo.attributes.color.needsUpdate = true;
-    geo.attributes.uv.needsUpdate = true;
+    posAttr.updateRange.offset = 0;
+    posAttr.updateRange.count = -1;
+    colAttr.updateRange.offset = 0;
+    colAttr.updateRange.count = -1;
+    uvAttr.updateRange.offset = 0;
+    uvAttr.updateRange.count = -1;
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    uvAttr.needsUpdate = true;
   }
 
   function update(vs, fx, fz, rx, rz, query) {
@@ -183,6 +191,11 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
     const skidBoost = (vs.braking ? 0.62 : 0) + (vs.throttle && speed < 14 ? 0.24 : 0) + slip * 0.58;
     const isSkid = vs.braking || slip > 0.28;
 
+    const fastGroundAt = query.fastGroundAt || query.groundAt;
+    let minSeg = maxSegments;
+    let maxSeg = -1;
+    let wrapped = false;
+
     for (let wi = 0; wi < wheelKeys.length; wi++) {
       const key = wheelKeys[wi];
       const off = wheelOffsets[key];
@@ -193,6 +206,18 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       if (wet) {
         prevState[key].valid = false;
         continue;
+      }
+
+      const prev = prevState[key];
+      let stepDist = 0;
+      if (prev.valid) {
+        stepDist = Math.hypot(wx - prev.cx, wz - prev.cz);
+        if (stepDist < 0.28) continue;
+        if (stepDist > 4.5) {
+          // Reset cleanly on teleport/reset
+          prev.valid = false;
+          continue;
+        }
       }
 
       const wy = query.groundAt(wx, wz);
@@ -209,8 +234,8 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       const rxp = wx + rx * halfW;
       const rzp = wz + rz * halfW;
       const trackLift = isRoad ? 0.024 : 0.014;
-      const yL = query.groundAt(lx, lz) + trackLift;
-      const yR = query.groundAt(rxp, rzp) + trackLift;
+      const yL = fastGroundAt(lx, lz) + trackLift;
+      const yR = fastGroundAt(rxp, rzp) + trackLift;
 
       // Subtle natural surface-matched tread impression (heavier only during actual brake/drift skids)
       let cr, cg, cb, ca;
@@ -234,9 +259,10 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
         ca = Math.min(0.50, 0.18 + skidBoost * 0.24);
       }
 
-      const prev = prevState[key];
       if (!prev.valid) {
         prev.valid = true;
+        prev.cx = wx;
+        prev.cz = wz;
         prev.lx = lx;
         prev.lz = lz;
         prev.rx = rxp;
@@ -251,20 +277,12 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
         continue;
       }
 
-      const dx = (lx + rxp) * 0.5 - (prev.lx + prev.rx) * 0.5;
-      const dz = (lz + rzp) * 0.5 - (prev.lz + prev.rz) * 0.5;
-      const stepDist = Math.hypot(dx, dz);
-
-      if (stepDist < 0.28) continue;
-      if (stepDist > 4.5) {
-        // Reset cleanly on teleport/reset
-        prev.valid = false;
-        continue;
-      }
-
       const vNext = prev.vCoord + stepDist * 1.15;
       const segIdx = head;
       head = (head + 1) % maxSegments;
+      if (head === 0) wrapped = true;
+      if (segIdx < minSeg) minSeg = segIdx;
+      if (segIdx > maxSeg) maxSeg = segIdx;
       const vBase = segIdx * 4;
 
       // Write quad vertices: [prevL, prevR, curL, curR]
@@ -315,6 +333,8 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       uvs[(vBase + 3) * 2 + 0] = 1;
       uvs[(vBase + 3) * 2 + 1] = vNext;
 
+      prev.cx = wx;
+      prev.cz = wz;
       prev.lx = lx;
       prev.lz = lz;
       prev.rx = rxp;
@@ -330,9 +350,25 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
     }
 
     if (dirty) {
-      geo.attributes.position.needsUpdate = true;
-      geo.attributes.color.needsUpdate = true;
-      geo.attributes.uv.needsUpdate = true;
+      if (wrapped) {
+        posAttr.updateRange.offset = 0;
+        posAttr.updateRange.count = -1;
+        colAttr.updateRange.offset = 0;
+        colAttr.updateRange.count = -1;
+        uvAttr.updateRange.offset = 0;
+        uvAttr.updateRange.count = -1;
+      } else {
+        const segCount = (maxSeg - minSeg) + 1;
+        posAttr.updateRange.offset = minSeg * 12;
+        posAttr.updateRange.count = segCount * 12;
+        colAttr.updateRange.offset = minSeg * 16;
+        colAttr.updateRange.count = segCount * 16;
+        uvAttr.updateRange.offset = minSeg * 8;
+        uvAttr.updateRange.count = segCount * 8;
+      }
+      posAttr.needsUpdate = true;
+      colAttr.needsUpdate = true;
+      uvAttr.needsUpdate = true;
       dirty = false;
     }
   }

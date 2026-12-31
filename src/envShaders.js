@@ -12,19 +12,77 @@ import * as THREE from 'three';
  *  - Subtle world-space macro breakup eliminating repeating texture tile grids
  *  - Preserves Three.js r128 shadows, PBR lighting, fog, and vertexColors cleanly.
  */
+let _terrainNoiseTex = null;
+
+function _pHash(ix, iy, seed) {
+  let n = ((ix * 374761393) ^ (iy * 668265263) ^ (seed * 1274126177)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function _periodicNoise(u, v, period, seed) {
+  const x = u * period;
+  const y = v * period;
+  const ix0 = ((Math.floor(x) % period) + period) % period;
+  const iy0 = ((Math.floor(y) % period) + period) % period;
+  const ix1 = (ix0 + 1) % period;
+  const iy1 = (iy0 + 1) % period;
+  const fx = x - Math.floor(x);
+  const fy = y - Math.floor(y);
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = _pHash(ix0, iy0, seed);
+  const b = _pHash(ix1, iy0, seed);
+  const c = _pHash(ix0, iy1, seed);
+  const d = _pHash(ix1, iy1, seed);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+}
+
+function getTerrainNoiseTex() {
+  if (_terrainNoiseTex) return _terrainNoiseTex;
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const inv = 1 / size;
+  for (let y = 0; y < size; y++) {
+    const v = y * inv;
+    for (let x = 0; x < size; x++) {
+      const u = x * inv;
+      const o = (y * size + x) * 4;
+      const nR = _periodicNoise(u, v, 12, 101);
+      const nG = _periodicNoise(u, v, 16, 307);
+      const nB = _periodicNoise(u, v, 32, 613) * 0.65 + _periodicNoise(u, v, 64, 919) * 0.35;
+      const nA = _periodicNoise(u, v, 64, 1223) * 0.55 + _periodicNoise(u, v, 128, 1601) * 0.45;
+      data[o] = Math.round(nR * 255);
+      data[o + 1] = Math.round(nG * 255);
+      data[o + 2] = Math.round(nB * 255);
+      data[o + 3] = Math.round(nA * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  _terrainNoiseTex = tex;
+  return tex;
+}
+
 export function applyTerrainPbrEnhancement(
   material,
   waterLevel,
-  { wetHeight = 1.25, breakupStrength = 0.085, snowHeight = 999.0, snowBand = 5.0 } = {}
+  { wetHeight = 1.25, breakupStrength = 0.085, snowHeight = 999.0, snowBand = 5.0, compactNoise = false } = {}
 ) {
+  const noiseTex = getTerrainNoiseTex();
   material.customProgramCacheKey = () =>
-    `kashmir-terrain-pbr2-wet-${wetHeight.toFixed(2)}-snow-${snowHeight.toFixed(1)}`;
+    `kashmir-terrain-pbr3-tex-wet-${wetHeight.toFixed(2)}-snow-${snowHeight.toFixed(1)}-cmp-${compactNoise ? 1 : 0}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWetWaterY = { value: waterLevel };
     shader.uniforms.uWetHeight = { value: wetHeight };
     shader.uniforms.uBreakup = { value: breakupStrength };
     shader.uniforms.uSnowHeight = { value: snowHeight };
     shader.uniforms.uSnowBand = { value: snowBand };
+    shader.uniforms.uTerrainNoiseMap = { value: noiseTex };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -49,37 +107,34 @@ export function applyTerrainPbrEnhancement(
         uniform float uBreakup;
         uniform float uSnowHeight;
         uniform float uSnowBand;
+        uniform sampler2D uTerrainNoiseMap;
         varying vec3 vTerrainWp;
-        varying vec3 vTerrainNrm;
-        float _tHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float _tNoise(vec2 p) {
-          vec2 i = floor(p); vec2 f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(_tHash(i), _tHash(i + vec2(1.0, 0.0)), f.x),
-            mix(_tHash(i + vec2(0.0, 1.0)), _tHash(i + vec2(1.0, 1.0)), f.x),
-            f.y
-          );
-        }`
+        varying vec3 vTerrainNrm;`
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
-        // World-space domain-warped anti-tiling + multi-scale soil/gravel/mud/grass micro-variation
+        // World-space domain-warped anti-tiling via hardware bilinear LUT taps (zero per-pixel sin/floor)
         vec2 _wRot = vec2(vTerrainWp.x * 0.80 - vTerrainWp.z * 0.60, vTerrainWp.x * 0.60 + vTerrainWp.z * 0.80);
-        float mN1 = _tNoise(vTerrainWp.xz * 0.036);
-        float mN2 = _tNoise(_wRot * 0.13 + vec2(5.2 + mN1 * 1.4, -3.7));
-        float gP1 = _tNoise(vTerrainWp.xz * 0.68 + vec2(mN2 * 0.9, -mN1 * 0.8));
-        float gP2 = _tNoise(_wRot * 2.45 + vec2(-2.9, 4.1));
-        float gFine = _tNoise(vTerrainWp.xz * 7.2);
+        float mN1 = texture2D(uTerrainNoiseMap, vTerrainWp.xz * 0.0030).r;
+        vec2 _tWarp = texture2D(uTerrainNoiseMap, _wRot * 0.0081 + vec2(mN1 * 0.09, -0.07)).ga;
+        float mN2 = _tWarp.x;
+        ${compactNoise
+          ? `float gP1 = mN2;
+        float gP2 = mN1;
+        float gFine = _tWarp.y;`
+          : `float gP1 = texture2D(uTerrainNoiseMap, vTerrainWp.xz * 0.0212 + vec2(mN2 * 0.03, -mN1 * 0.025)).b;
+        vec2 _fSample = texture2D(uTerrainNoiseMap, _wRot * 0.068 + vec2(-0.11, 0.14)).ba;
+        float gP2 = _fSample.x;
+        float gFine = _fSample.y;`}
         float grainMask = 1.0 + (gP1 - 0.5) * 0.11 + (gP2 - 0.5) * 0.07 + (gFine - 0.5) * 0.045;
         float macroShade = 1.0 + ((mN1 * 0.60 + mN2 * 0.40) - 0.5) * uBreakup * 2.2;
         diffuseColor.rgb *= macroShade * grainMask;
 
-        // Organic damp mud pockets & wet shorelines (dark rich soil, glossy reflection)
-        float _nMud = smoothstep(0.60, 0.82, mN1 * 0.58 + mN2 * 0.42) * smoothstep(0.84, 0.97, clamp(vTerrainNrm.y, 0.0, 1.0)) * (1.0 - smoothstep(uWetWaterY + 3.5, uWetWaterY + 7.5, vTerrainWp.y));
-        float wetNoise = (mN2 - 0.5) * 0.42;
-        float _wetMask = clamp((1.0 - smoothstep(uWetWaterY - 0.15, uWetWaterY + uWetHeight + wetNoise, vTerrainWp.y)) + _nMud * 0.62, 0.0, 1.0);
+        // Organic damp mud pockets & wet shorelines strictly near water level (never turning dry hills glossy)
+        float _nMud = smoothstep(0.64, 0.86, mN1 * 0.58 + mN2 * 0.42) * smoothstep(0.90, 0.98, clamp(vTerrainNrm.y, 0.0, 1.0)) * (1.0 - smoothstep(uWetWaterY + 0.9, uWetWaterY + 2.1, vTerrainWp.y));
+        float wetNoise = (mN2 - 0.5) * 0.36;
+        float _wetMask = clamp((1.0 - smoothstep(uWetWaterY - 0.15, uWetWaterY + uWetHeight + wetNoise, vTerrainWp.y)) + _nMud * 0.52, 0.0, 1.0);
         float _subMask = 1.0 - smoothstep(uWetWaterY - 0.9, uWetWaterY + 0.08, vTerrainWp.y);
         // Subtle gravel speckle breakup on dry slopes and verges
         float _gravelSpot = smoothstep(0.56, 0.86, gP1 * 0.55 + gP2 * 0.45) * smoothstep(0.68, 0.42, clamp(vTerrainNrm.y, 0.0, 1.0));
@@ -93,7 +148,7 @@ export function applyTerrainPbrEnhancement(
         `#include <color_fragment>
         float _snowMask = 0.0;
         float _snowDrift = 0.0;
-        if (uSnowHeight < 500.0) {
+        if (uSnowHeight < 500.0 && vTerrainWp.y > uSnowHeight - uSnowBand * 1.28 - 2.6) {
           float sWarp = (mN1 - 0.5) * 3.4 + (mN2 - 0.5) * 1.6;
           float sAlt = vTerrainWp.y + sWarp;
           float elevSnow = smoothstep(uSnowHeight - uSnowBand * 0.42, uSnowHeight + uSnowBand * 0.62, sAlt);
@@ -103,8 +158,9 @@ export function applyTerrainPbrEnhancement(
           float rockMask = clamp(elevRock * (1.0 - slopeFlat * 0.88), 0.0, 1.0);
           _snowMask = clamp(elevSnow * slopeFlat, 0.0, 1.0);
           // Sculpted wind-drift ripples & granular snow micro-detail
-          float driftA = _tNoise(vec2(vTerrainWp.x * 0.22 + mN2 * 0.8, vTerrainWp.z * 0.55));
-          float driftB = _tNoise(vTerrainWp.xz * 3.6);
+          vec2 _drift = texture2D(uTerrainNoiseMap, vec2(vTerrainWp.x * 0.014 + mN2 * 0.05, vTerrainWp.z * 0.034)).ga;
+          float driftA = _drift.x;
+          float driftB = _drift.y;
           _snowDrift = clamp(driftA * 0.65 + driftB * 0.35, 0.0, 1.0);
           float snowShadowAmt = clamp((1.0 - _snowDrift) * 0.55 + (1.0 - slopeFlat) * 0.45, 0.0, 1.0);
           vec3 snowLit = vec3(0.86, 0.90, 0.94) * (0.95 + driftB * 0.05);
@@ -118,12 +174,12 @@ export function applyTerrainPbrEnhancement(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Dry dirt/gravel stays matte (~0.88-0.94); muddy pockets & shorelines turn glossy wet (~0.15-0.22)
-        roughnessFactor = clamp(roughnessFactor + (gP1 - 0.5) * 0.10, 0.76, 0.96);
-        float _rWet = clamp((1.0 - smoothstep(uWetWaterY - 0.05, uWetWaterY + uWetHeight * 0.90, vTerrainWp.y)) + _nMud * 0.68, 0.0, 1.0);
-        roughnessFactor = mix(roughnessFactor, 0.17, _rWet * 0.90);
+        // Dry dirt/grass stays velvety matte (0.90-0.98); only real shorelines turn wet
+        roughnessFactor = clamp(roughnessFactor + (gP1 - 0.5) * 0.06, 0.90, 0.98);
+        float _rWet = clamp((1.0 - smoothstep(uWetWaterY - 0.05, uWetWaterY + uWetHeight * 0.85, vTerrainWp.y)) + _nMud * 0.55, 0.0, 1.0);
+        roughnessFactor = mix(roughnessFactor, 0.24, _rWet * 0.82);
         if (uSnowHeight < 500.0) {
-          roughnessFactor = mix(roughnessFactor, 0.44 + (1.0 - _snowDrift) * 0.22, _snowMask * 0.82);
+          roughnessFactor = mix(roughnessFactor, 0.72 + (1.0 - _snowDrift) * 0.16, _snowMask * 0.80);
         }`
       );
   };
@@ -135,6 +191,49 @@ export function applyTerrainPbrEnhancement(
  * using MeshStandardMaterial with view-space wrap sunlight + sunlit chlorophyll translucency
  * + soft underside sky fill so leaves never turn black at low sun angles.
  */
+/**
+ * Ultra-fast mobile foliage shader fix for DoubleSide upward-normal foliage (pine boughs, ferns, grass):
+ *  - Prevents Three.js DoubleSide from flipping (0,+1,0) normals straight down into pitch black (#000000)
+ *  - Eliminates grazing Fresnel white specular glare (no black <-> chalk-white flashing)
+ *  - Applies soft underside shading for crisp, natural 3D depth with zero extra texture taps.
+ */
+export function applyStableFoliageShader(
+  material,
+  { backDiffuse = 0.66, backIndirect = 0.76 } = {}
+) {
+  material.customProgramCacheKey = () =>
+    `kashmir-foliage-stable-${backDiffuse.toFixed(2)}-${backIndirect.toFixed(2)}`;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uFolBackDiff = { value: backDiffuse };
+    shader.uniforms.uFolBackInd = { value: backIndirect };
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uFolBackDiff;
+        uniform float uFolBackInd;`
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
+        vec3 normal = normalize( vNormal );
+        vec3 geometryNormal = normal;`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        reflectedLight.directSpecular = vec3(0.0);
+        reflectedLight.indirectSpecular = vec3(0.0);
+        if (!gl_FrontFacing) {
+          reflectedLight.directDiffuse *= uFolBackDiff;
+          reflectedLight.indirectDiffuse *= uFolBackInd;
+        }`
+      );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
 export function applyFoliageTranslucencyShader(
   material,
   { sunDir = [-115, 48, -62], wrap = 0.44, translucency = 0.34, underFill = 0.28 } = {}
@@ -142,32 +241,54 @@ export function applyFoliageTranslucencyShader(
   const sArr = Array.isArray(sunDir) ? sunDir : [sunDir.x, sunDir.y, sunDir.z];
   const sVec = new THREE.Vector3(sArr[0], sArr[1], sArr[2]).normalize();
   material.customProgramCacheKey = () =>
-    `kashmir-foliage-${wrap.toFixed(2)}-${translucency.toFixed(2)}-${underFill.toFixed(2)}`;
+    `kashmir-foliage2-${wrap.toFixed(2)}-${translucency.toFixed(2)}-${underFill.toFixed(2)}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uFolSunDir = { value: sVec };
     shader.uniforms.uFolWrap = { value: wrap };
     shader.uniforms.uFolTranslucency = { value: translucency };
     shader.uniforms.uFolUnderFill = { value: underFill };
 
-    shader.fragmentShader = shader.fragmentShader
+    shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform vec3 uFolSunDir;
+        varying vec3 vFolSunView;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vFolSunView = normalize((viewMatrix * vec4(uFolSunDir, 0.0)).xyz);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
         uniform float uFolWrap;
         uniform float uFolTranslucency;
-        uniform float uFolUnderFill;`
+        uniform float uFolUnderFill;
+        varying vec3 vFolSunView;`
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
+        vec3 normal = normalize( vNormal );
+        vec3 geometryNormal = normal;`
       )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        vec3 _fSunView = normalize((viewMatrix * vec4(uFolSunDir, 0.0)).xyz);
+        reflectedLight.directSpecular = vec3(0.0);
+        reflectedLight.indirectSpecular = vec3(0.0);
         vec3 _fViewDir = normalize(vViewPosition);
-        float _fWrap = clamp((dot(geometry.normal, _fSunView) + uFolWrap) / (1.0 + uFolWrap), 0.0, 1.0);
-        float _fBack = pow(clamp(dot(-_fViewDir, _fSunView), 0.0, 1.0), 1.8) * uFolTranslucency;
-        reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.06, 0.99, 0.84) * (_fWrap * uFolWrap * 0.26 + _fBack);
+        float _fWrap = clamp((dot(geometry.normal, vFolSunView) + uFolWrap) / (1.0 + uFolWrap), 0.0, 1.0);
+        float _fBack = pow(clamp(dot(-_fViewDir, vFolSunView), 0.0, 1.0), 1.8) * uFolTranslucency;
+        reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.04, 0.98, 0.86) * (_fWrap * uFolWrap * 0.22 + _fBack * 0.65);
         if (!gl_FrontFacing) {
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.24, 0.30, 0.25) * uFolUnderFill;
+          reflectedLight.directDiffuse *= 0.70;
+          reflectedLight.indirectDiffuse *= 0.80;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.18, 0.24, 0.19) * uFolUnderFill;
         }`
       );
   };

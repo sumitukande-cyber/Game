@@ -38,12 +38,12 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
-  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1));
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
   geo.setAttribute('aSharp', new THREE.BufferAttribute(sharp, 1));
-  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1).setUsage(THREE.DynamicDrawUsage));
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
@@ -85,21 +85,26 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
         vec4 tex = texture2D(uMap, gl_PointCoord);
         float softA = tex.a;
 
-        // Crisp faceted pebble/dirt-clod chip rotated by per-particle seed
-        vec2 p = gl_PointCoord - vec2(0.5);
-        float cs = cos(vSeed);
-        float sn = sin(vSeed);
-        vec2 rp = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
-        float ang = (abs(rp.x) + abs(rp.y) > 0.0001) ? atan(rp.y, rp.x) : 0.0;
-        float facet = 0.84 + 0.14 * cos(ang * 3.0 + vSeed) + 0.08 * sin(ang * 5.0 - vSeed * 0.7);
-        float d = length(vec2(rp.x * 1.18, rp.y * 0.90)) / (0.42 * facet);
-        float clodA = 1.0 - smoothstep(0.62, 1.0, d);
-        float clodShade = 0.72 + 0.38 * clamp(-rp.y * 1.8 + 0.42, 0.0, 1.0);
-
-        float shapeA = mix(softA, clodA, vSharp);
-        float a = shapeA * vAlpha;
+        float a;
+        vec3 outCol = vColor;
+        if (vSharp > 0.01) {
+          // Crisp faceted pebble/dirt-clod chip rotated by per-particle seed
+          vec2 p = gl_PointCoord - vec2(0.5);
+          float cs = cos(vSeed);
+          float sn = sin(vSeed);
+          vec2 rp = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+          float ang = (abs(rp.x) + abs(rp.y) > 0.0001) ? atan(rp.y, rp.x) : 0.0;
+          float facet = 0.84 + 0.14 * cos(ang * 3.0 + vSeed) + 0.08 * sin(ang * 5.0 - vSeed * 0.7);
+          float d = length(vec2(rp.x * 1.18, rp.y * 0.90)) / (0.42 * facet);
+          float clodA = 1.0 - smoothstep(0.62, 1.0, d);
+          float clodShade = 0.72 + 0.38 * clamp(-rp.y * 1.8 + 0.42, 0.0, 1.0);
+          float shapeA = mix(softA, clodA, vSharp);
+          a = shapeA * vAlpha;
+          outCol = mix(vColor, vColor * clodShade, vSharp);
+        } else {
+          a = softA * vAlpha;
+        }
         if (a <= 0.01) discard;
-        vec3 outCol = mix(vColor, vColor * clodShade, vSharp);
         gl_FragColor = vec4(outCol, a);
       }
     `,
@@ -113,12 +118,15 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   scene.add(points);
 
   let head = 0;
+  let colorsDirty = false;
+  let sharpDirty = false;
+  let seedDirty = false;
 
   function setDrawingHeight(heightPx = 720) {
     const h = Math.max(240, heightPx || 720);
     // True perspective world-space meters for ~55 deg vertical FOV across all resolutions
     mat.uniforms.uPixelScale.value = 691.5 * (h / 720.0);
-    mat.uniforms.uMaxPointSize.value = Math.max(96.0, maxPointSize * (h / 720.0));
+    mat.uniforms.uMaxPointSize.value = Math.max(48.0, maxPointSize * (h / 720.0));
   }
 
   function spawn(
@@ -160,6 +168,9 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
     bounced[i] = 0;
     size[i] = startSize;
     alpha[i] = sharpness > 0.5 ? opacity * 0.85 : opacity * 0.25;
+    colorsDirty = true;
+    sharpDirty = true;
+    seedDirty = true;
   }
 
   function clear() {
@@ -170,6 +181,9 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
       bounced[i] = 0;
       pos[i * 3 + 1] = -999;
     }
+    colorsDirty = false;
+    sharpDirty = false;
+    seedDirty = false;
     geo.attributes.position.needsUpdate = true;
     geo.attributes.aAlpha.needsUpdate = true;
     geo.attributes.aSharp.needsUpdate = true;
@@ -218,6 +232,7 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
 
       if (spinRate[i] !== 0) {
         seed[i] += spinRate[i] * dt;
+        seedDirty = true;
       }
 
       if (sharp[i] > 0.5) {
@@ -235,11 +250,20 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
     }
     if (any) {
       geo.attributes.position.needsUpdate = true;
-      geo.attributes.aColor.needsUpdate = true;
       geo.attributes.aSize.needsUpdate = true;
       geo.attributes.aAlpha.needsUpdate = true;
-      geo.attributes.aSharp.needsUpdate = true;
-      geo.attributes.aSeed.needsUpdate = true;
+      if (colorsDirty) {
+        geo.attributes.aColor.needsUpdate = true;
+        colorsDirty = false;
+      }
+      if (sharpDirty) {
+        geo.attributes.aSharp.needsUpdate = true;
+        sharpDirty = false;
+      }
+      if (seedDirty) {
+        geo.attributes.aSeed.needsUpdate = true;
+        seedDirty = false;
+      }
     }
   }
 

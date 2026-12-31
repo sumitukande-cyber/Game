@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
-import { applyFoliageTranslucencyShader } from './envShaders.js';
+import { applyFoliageTranslucencyShader, applyStableFoliageShader } from './envShaders.js';
 
 // Warm natural forest color grade (~10% desaturated browns, neutral-cool shadows, slightly warmed highlights)
 export const FOREST_GRADE = {
@@ -33,9 +33,9 @@ export const CINEMATIC_SUN_POS = [-115, 48, -62];
 export const CINEMATIC_SUN_COLOR = 0xfff0d0;
 export const CINEMATIC_HEMI_SKY = 0x99c6f2;
 export const CINEMATIC_HEMI_GROUND = 0x5c4c37;
-export const VALLEY_FOG_COLOR = 0xafd5f0;
+export const VALLEY_FOG_COLOR = 0x4299fa;
 export const VALLEY_FOG_DENSITY = 0.0029;
-export const FOREST_SKY_FOG_COLOR = 0x9fc2c6;
+export const FOREST_SKY_FOG_COLOR = 0x3d8ff2;
 export const FOREST_SKY_FOG_DENSITY = 0.0038;
 
 function clamp(v, lo, hi) {
@@ -177,17 +177,35 @@ export function buildCrossedFernGeometry() {
   return geo;
 }
 
-/** Build a lightweight 3-plane crossed jungle grass tuft (6 tris total) with upward normals. */
+/** Build an opaque 7-blade 3D vertex-colored grass tuft (zero alphaTest discard overdraw, early-Z friendly). */
 export function buildGrassTuftGeometry() {
-  const parts = [];
-  for (let b = 0; b < 3; b++) {
-    const q = new THREE.PlaneGeometry(0.95, 0.78);
-    q.translate(0, 0.36, 0);
-    q.rotateY(b * (Math.PI / 3));
-    parts.push(forceUpNormals(q));
+  const gPos = [], gNrm = [], gCol = [], gIdx = [];
+  const blades = 7;
+  let gv = 0;
+  for (let b = 0; b < blades; b++) {
+    const a = (b / blades) * Math.PI * 2 + (b % 2) * 0.24;
+    const dx = Math.cos(a), dz = Math.sin(a);
+    const sx = -dz, sz = dx;
+    const ox = dx * 0.08, oz = dz * 0.08;
+    const h = 0.56 + (b % 3) * 0.16;
+    const spread = 0.26 + (b % 2) * 0.12;
+    const wBase = 0.056, wMid = 0.032;
+    gPos.push(ox + sx * wBase, 0, oz + sz * wBase, ox - sx * wBase, 0, oz - sz * wBase);
+    gPos.push(ox + dx * spread * 0.48 + sx * wMid, h * 0.56, oz + dz * spread * 0.48 + sz * wMid);
+    gPos.push(ox + dx * spread * 0.48 - sx * wMid, h * 0.56, oz + dz * spread * 0.48 - sz * wMid);
+    gPos.push(ox + dx * spread, h, oz + dz * spread);
+    gNrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+    gCol.push(0.26, 0.42, 0.16, 0.26, 0.42, 0.16, 0.44, 0.68, 0.24, 0.44, 0.68, 0.24, 0.62, 0.86, 0.34);
+    gIdx.push(gv, gv + 1, gv + 3, gv, gv + 3, gv + 2, gv + 2, gv + 3, gv + 4);
+    gv += 5;
   }
-  const geo = mergeTexturedGeos(parts);
-  parts.forEach((g) => g.dispose());
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(gCol, 3));
+  geo.setIndex(gIdx);
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
   return geo;
 }
 
@@ -522,7 +540,7 @@ function bleedRgbaEdges(data, w, h, passes = 6) {
 }
 
 /** High-clarity procedural forest textures with solid-core foliage & RGB alpha-bleed (zero shimmering/speckling). */
-export function buildDenseForestFallbackTextures(maxAniso = 4) {
+export function buildDenseForestFallbackTextures(maxAniso = 4, { compact = false } = {}) {
   let seed = 13;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const makeTex = (w, h, draw, rep, bleed = false) => {
@@ -533,7 +551,7 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
     draw(ctx, w, h);
     if (bleed) {
       const imgData = ctx.getImageData(0, 0, w, h);
-      bleedRgbaEdges(imgData.data, w, h, 6);
+      bleedRgbaEdges(imgData.data, w, h, compact ? 4 : 6);
       ctx.putImageData(imgData, 0, 0);
     }
     const t = new THREE.CanvasTexture(c);
@@ -553,17 +571,17 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
     return t;
   };
 
-  // Crisp fibrous alpine pine bark (256x512) replacing blocky low-res rectangles
+  // Crisp fibrous alpine pine bark (256x512 desktop, 128x256 compact)
   const barkTex = makeTex(
-    256,
-    512,
+    compact ? 128 : 256,
+    compact ? 256 : 512,
     (g, w, h) => {
       g.fillStyle = '#433022';
       g.fillRect(0, 0, w, h);
       // Soft vertical bark ridges & deep shadow furrows
       for (let i = 0; i < 64; i++) {
         const x = rnd() * w;
-        const bw = 5 + rnd() * 14;
+        const bw = (compact ? 2.5 : 5) + rnd() * (compact ? 7 : 14);
         const grad = g.createLinearGradient(x, 0, x + bw, 0);
         grad.addColorStop(0.0, 'rgba(30,20,14,0.68)');
         grad.addColorStop(0.32, 'rgba(92,66,46,0.45)');
@@ -579,16 +597,18 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
         const x = rnd() * w;
         const y = rnd() * h;
         g.fillStyle = i % 9 === 0 ? 'rgba(84,96,68,0.22)' : 'rgba(24,16,12,0.42)';
-        g.fillRect(x, y, 4 + rnd() * 18, 1.5 + rnd() * 3.5);
+        g.fillRect(x, y, (compact ? 2 : 4) + rnd() * (compact ? 9 : 18), 1.5 + rnd() * 3.5);
       }
     },
     true
   );
 
-  // Neutral-warm mossy forest loam (1024x1024): warm dirt when tinted tan on trail, lush emerald green when tinted mossy off-trail!
+  // Neutral-warm mossy forest loam (1024x1024 desktop, 512x512 compact)
+  const soilSize = compact ? 512 : 1024;
+  const soilScale = compact ? 0.5 : 1.0;
   const soilTex = makeTex(
-    1024,
-    1024,
+    soilSize,
+    soilSize,
     (g, w, h) => {
       g.fillStyle = '#867862';
       g.fillRect(0, 0, w, h);
@@ -617,14 +637,15 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
         'rgba(168,154,126,0.24)',
       ];
       for (let i = 0; i < 240; i++) {
-        stampBlob(rnd() * w, rnd() * h, 42 + rnd() * 115, patchCols[(rnd() * patchCols.length) | 0]);
+        stampBlob(rnd() * w, rnd() * h, (42 + rnd() * 115) * soilScale, patchCols[(rnd() * patchCols.length) | 0]);
       }
       // Fine soil grit & rounded earth pebbles (organic anti-aliased dots, zero sharp squares)
       const gritCols = ['#5c5444', '#7b715c', '#a2957a', '#b6a88c', '#647d44', '#7e8e56'];
-      for (let i = 0; i < 12000; i++) {
+      const gritCount = compact ? 7000 : 12000;
+      for (let i = 0; i < gritCount; i++) {
         const x = rnd() * w;
         const y = rnd() * h;
-        const rx = 1.2 + rnd() * 3.8;
+        const rx = (1.2 + rnd() * 3.8) * soilScale;
         g.fillStyle = gritCols[(rnd() * gritCols.length) | 0];
         g.globalAlpha = 0.24 + rnd() * 0.34;
         g.beginPath();
@@ -633,14 +654,15 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
       }
       // Subtle fallen pine needles for authentic alpine trail detail
       g.lineCap = 'round';
-      for (let i = 0; i < 3600; i++) {
+      const needleCount = compact ? 2000 : 3600;
+      for (let i = 0; i < needleCount; i++) {
         const x = rnd() * w;
         const y = rnd() * h;
         const ang = rnd() * Math.PI * 2;
-        const len = 5 + rnd() * 12;
+        const len = (5 + rnd() * 12) * soilScale;
         g.strokeStyle = i % 3 === 0 ? '#7c5532' : (i % 3 === 1 ? '#5b3d24' : '#8d6a43');
         g.globalAlpha = 0.20 + rnd() * 0.24;
-        g.lineWidth = 1.0 + rnd() * 1.1;
+        g.lineWidth = (1.0 + rnd() * 1.1) * Math.max(0.75, soilScale);
         g.beginPath();
         g.moveTo(x, y);
         g.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
@@ -651,12 +673,15 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
     true
   );
 
-  // Solid-interior conifer bough spray (512x512) with chunky scalloped outer pine lobes — zero slatted Moire or flickering holes!
+  // Solid-interior conifer bough spray (512x512 desktop, 256x256 compact)
+  const folScale = compact ? 0.5 : 1.0;
   const canopyTex = makeTex(
-    512,
-    512,
+    compact ? 256 : 512,
+    compact ? 256 : 512,
     (g, w, h) => {
-      const cx = w * 0.5;
+      if (compact) g.scale(0.5, 0.5);
+      const dw = 512, dh = 512;
+      const cx = dw * 0.5;
       // Solid overlapping dark-evergreen inner body so no horizontal transparent slits ever appear
       const drawLobe = (x0, y0, x1, y1, halfW, col) => {
         const dx = x1 - x0;
@@ -679,9 +704,9 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
       g.fillStyle = '#1b3d17';
       g.beginPath();
       g.moveTo(cx, 32);
-      g.quadraticCurveTo(cx + 102, 165, cx + 178, h - 108);
-      g.quadraticCurveTo(cx + 125, h - 42, cx, h - 30);
-      g.quadraticCurveTo(cx - 125, h - 42, cx - 178, h - 108);
+      g.quadraticCurveTo(cx + 102, 165, cx + 178, dh - 108);
+      g.quadraticCurveTo(cx + 125, dh - 42, cx, dh - 30);
+      g.quadraticCurveTo(cx - 125, dh - 42, cx - 178, dh - 108);
       g.quadraticCurveTo(cx - 102, 165, cx, 32);
       g.closePath();
       g.fill();
@@ -690,7 +715,7 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
       const rows = 8;
       for (let i = 0; i < rows; i++) {
         const t = i / (rows - 1);
-        const yBase = lerpOr(h - 62, 108, t);
+        const yBase = lerpOr(dh - 62, 108, t);
         const env = Math.sin(Math.pow(1 - t, 0.72) * Math.PI * 0.56) * (0.42 + 0.58 * (1 - t * 0.62));
         for (const side of [-1, 1]) {
           const reach = (182 + (rnd() - 0.35) * 42) * env;
@@ -713,7 +738,7 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
       const clusterCols = ['#2a5921', '#3b7329', '#4f8c31', '#67a43c'];
       for (let i = 0; i < 42; i++) {
         const t = rnd();
-        const y = 70 + t * (h - 140);
+        const y = 70 + t * (dh - 140);
         const env = Math.pow(1 - Math.abs(t - 0.54) * 1.45, 0.75);
         const span = Math.max(20, 145 * env);
         const x = cx + (rnd() - 0.5) * span * 1.75;
@@ -732,36 +757,36 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
       g.lineWidth = 10;
       g.lineCap = 'round';
       g.beginPath();
-      g.moveTo(cx, h - 14);
-      g.lineTo(cx, h - 102);
+      g.moveTo(cx, dh - 14);
+      g.lineTo(cx, dh - 102);
       g.stroke();
     },
     false,
     true
   );
 
-  // Solid-core woodland fern frond (512x512) with lush continuous center and soft outer serrations (no slatted gaps!)
+  // Solid-core woodland fern frond (512x512 desktop, 256x256 compact)
   const fernTex = makeTex(
-    512,
-    512,
+    compact ? 256 : 512,
+    compact ? 256 : 512,
     (g, w, h) => {
-      const cx = w * 0.5;
-      // Continuous central blade body (keeps inner 50% solid so far mipmaps never flicker or stripe)
+      if (compact) g.scale(0.5, 0.5);
+      const dw = 512, dh = 512;
+      const cx = dw * 0.5;
       g.fillStyle = '#316a1b';
       g.beginPath();
       g.moveTo(cx, 24);
-      g.quadraticCurveTo(cx + 84, 185, cx + 102, h - 135);
-      g.quadraticCurveTo(cx + 68, h - 55, cx, h - 30);
-      g.quadraticCurveTo(cx - 68, h - 55, cx - 102, h - 135);
+      g.quadraticCurveTo(cx + 84, 185, cx + 102, dh - 135);
+      g.quadraticCurveTo(cx + 68, dh - 55, cx, dh - 30);
+      g.quadraticCurveTo(cx - 68, dh - 55, cx - 102, dh - 135);
       g.quadraticCurveTo(cx - 84, 185, cx, 24);
       g.closePath();
       g.fill();
 
-      // Overlapping serrated outer pinnae lobes creating shallow clean V-notches only on the outer rim
       const pairs = 10;
       for (let i = 0; i < pairs; i++) {
         const t = i / (pairs - 1);
-        const y = h - 52 - t * (h - 118);
+        const y = dh - 52 - t * (dh - 118);
         const env = Math.sin(Math.pow(t, 0.58) * Math.PI * 0.90 + 0.16);
         const len = Math.max(36, 198 * env);
         const halfW = Math.max(11, 20 * (0.55 + 0.45 * env));
@@ -781,18 +806,17 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
           g.fill();
         }
       }
-      // Crisp central fern rachis stem & light mid-vein highlight
       g.strokeStyle = '#245214';
       g.lineWidth = 8;
       g.lineCap = 'round';
       g.beginPath();
-      g.moveTo(cx, h - 14);
+      g.moveTo(cx, dh - 14);
       g.lineTo(cx, 38);
       g.stroke();
       g.strokeStyle = 'rgba(148,210,82,0.48)';
       g.lineWidth = 3;
       g.beginPath();
-      g.moveTo(cx, h - 22);
+      g.moveTo(cx, dh - 22);
       g.lineTo(cx, 36);
       g.stroke();
     },
@@ -800,11 +824,13 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
     true
   );
 
-  // Solid-core lush emerald grass clump (256x256) with RGB alpha bleed (zero flickering thin hair blades!)
+  // Solid-core lush emerald grass clump (128x128 compact / 256x256 desktop) for optional fallback consumers
   const grassTuftTex = makeTex(
-    256,
-    256,
+    compact ? 128 : 256,
+    compact ? 128 : 256,
     (g, w, h) => {
+      if (compact) g.scale(0.5, 0.5);
+      const dw = 256, dh = 256;
       const blades = [
         { bx: 0.24, tx: 0.08, ty: 0.32, bw: 24, colA: '#285a16', colB: '#66ad32' },
         { bx: 0.36, tx: 0.22, ty: 0.16, bw: 26, colA: '#2f6a1a', colB: '#77be3a' },
@@ -815,10 +841,10 @@ export function buildDenseForestFallbackTextures(maxAniso = 4) {
         { bx: 0.62, tx: 0.76, ty: 0.34, bw: 23, colA: '#336f1c', colB: '#7bc23c' },
       ];
       for (const b of blades) {
-        const x0 = b.bx * w;
-        const y0 = h - 4;
-        const x1 = b.tx * w;
-        const y1 = b.ty * h;
+        const x0 = b.bx * dw;
+        const y0 = dh - 4;
+        const x1 = b.tx * dw;
+        const y1 = b.ty * dh;
         const mx = lerpOr(x0, x1, 0.45);
         const my = lerpOr(y0, y1, 0.55);
         const gr = g.createLinearGradient(x0, y0, x1, y1);
@@ -869,8 +895,8 @@ export function mountDenseForestChunkedWorld(
     propDist = 195,
     registerSolidLogs = true,
     stoneModels = [],
-    contactAOMat = null,
     castSh = true,
+    isMobile = false,
   }
 ) {
   const { trunkGeo, crownGeo } = buildDensePineGeometries();
@@ -892,67 +918,66 @@ export function mountDenseForestChunkedWorld(
   logBarkTex.needsUpdate = true;
 
   const trunkMat = new THREE.MeshStandardMaterial({
-    color: FOREST_GRADE.base,
+    color: 0xe8dcc8,
     map: barkTex,
-    roughness: 0.94,
+    roughness: 0.96,
     metalness: 0.0,
-    envMapIntensity: 0.22,
+    envMapIntensity: 0.06,
   });
   const crownMat = new THREE.MeshStandardMaterial({
     map: denseAssets.canopyTex,
-    color: 0x8fc070,
-    alphaTest: 0.34,
-    roughness: 0.68,
+    color: isMobile ? 0x7c9e62 : 0x82a666,
+    alphaTest: 0.40,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.44,
+    envMapIntensity: 0.0,
     side: THREE.DoubleSide,
   });
-  applyFoliageTranslucencyShader(crownMat, { wrap: 0.46, translucency: 0.32, underFill: 0.32 });
+  if (isMobile) applyStableFoliageShader(crownMat, { backDiffuse: 0.68, backIndirect: 0.78 });
+  else applyFoliageTranslucencyShader(crownMat, { wrap: 0.36, translucency: 0.20, underFill: 0.20 });
   const fernSmallMat = new THREE.MeshStandardMaterial({
     map: denseAssets.fernTex,
-    color: 0x98cf68,
-    alphaTest: 0.34,
-    roughness: 0.62,
+    color: isMobile ? 0x7ba359 : 0x82ab5e,
+    alphaTest: 0.40,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.46,
+    envMapIntensity: 0.0,
     side: THREE.DoubleSide,
   });
-  applyFoliageTranslucencyShader(fernSmallMat, { wrap: 0.48, translucency: 0.38, underFill: 0.34 });
+  if (isMobile) applyStableFoliageShader(fernSmallMat, { backDiffuse: 0.68, backIndirect: 0.78 });
+  else applyFoliageTranslucencyShader(fernSmallMat, { wrap: 0.38, translucency: 0.22, underFill: 0.20 });
   const fernTallMat = new THREE.MeshStandardMaterial({
     map: denseAssets.fernTex,
-    color: 0x84bc58,
-    alphaTest: 0.34,
-    roughness: 0.64,
+    color: isMobile ? 0x678c47 : 0x6f964e,
+    alphaTest: 0.40,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.44,
+    envMapIntensity: 0.0,
     side: THREE.DoubleSide,
   });
-  applyFoliageTranslucencyShader(fernTallMat, { wrap: 0.46, translucency: 0.36, underFill: 0.30 });
-  const grassTuftMat = denseAssets.grassTuftTex
-    ? new THREE.MeshStandardMaterial({
-        map: denseAssets.grassTuftTex,
-        color: 0x94cf5e,
-        alphaTest: 0.34,
-        roughness: 0.94,
-        metalness: 0.0,
-        envMapIntensity: 0.16,
-        side: THREE.DoubleSide,
-      })
-    : null;
-  if (grassTuftMat) {
-    applyFoliageTranslucencyShader(grassTuftMat, { wrap: 0.50, translucency: 0.36, underFill: 0.36 });
-  }
+  if (isMobile) applyStableFoliageShader(fernTallMat, { backDiffuse: 0.66, backIndirect: 0.76 });
+  else applyFoliageTranslucencyShader(fernTallMat, { wrap: 0.36, translucency: 0.20, underFill: 0.18 });
+  const grassTuftMat = new THREE.MeshStandardMaterial({
+    color: isMobile ? 0xaab89b : 0xcbd6be,
+    vertexColors: true,
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.0,
+    side: THREE.DoubleSide,
+  });
+  if (isMobile) applyStableFoliageShader(grassTuftMat, { backDiffuse: 0.70, backIndirect: 0.80 });
+  else applyFoliageTranslucencyShader(grassTuftMat, { wrap: 0.38, translucency: 0.20, underFill: 0.20 });
   const crownDepthMat = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: denseAssets.canopyTex,
-    alphaTest: 0.34,
+    alphaTest: 0.40,
   });
   const logMat = new THREE.MeshStandardMaterial({
-    color: FOREST_GRADE.base,
+    color: 0xe8dcc8,
     map: logBarkTex,
-    roughness: 0.92,
+    roughness: 0.96,
     metalness: 0.0,
-    envMapIntensity: 0.20,
+    envMapIntensity: 0.06,
   });
 
   const chunkMap = new Map();
@@ -1040,10 +1065,10 @@ export function mountDenseForestChunkedWorld(
 
     const addInstanced = (items, parts, sink, maxDist, onItem = null, minDist = 0) => {
       if (!items.length) return;
-      const meshes = parts.map(([geo, mat, , , partCast = false, depthMat = null]) => {
+      const meshes = parts.map(([geo, mat, , , partCast = false, depthMat = null, partReceive = partCast]) => {
         const im = new THREE.InstancedMesh(geo, mat, items.length);
-        im.castShadow = Boolean(castSh && partCast);
-        im.receiveShadow = Boolean(partCast);
+        im.castShadow = false;
+        im.receiveShadow = Boolean(partReceive);
         if (depthMat) im.customDepthMaterial = depthMat;
         im.frustumCulled = false;
         parentGroup.add(im);
@@ -1068,16 +1093,17 @@ export function mountDenseForestChunkedWorld(
         if (meshes[m].instanceColor) meshes[m].instanceColor.needsUpdate = true;
         const partMin = parts[m][2] !== undefined ? parts[m][2] : minDist;
         const partMax = parts[m][3] !== undefined ? parts[m][3] : maxDist;
-        layers.push({ mesh: meshes[m], minDist: partMin, maxDist: partMax });
+        const isCaster = Boolean(parts[m][4]);
+        layers.push({ mesh: meshes[m], minDist: partMin, maxDist: partMax, isShadowCaster: isCaster });
       }
     };
 
     addInstanced(
       b.pines,
       [
-        [trunkGeo, trunkMat, 0, pineDist, true, null],
-        [crownGeo, crownMat, 0, pineLodDist, true, crownDepthMat],
-        [crownLodGeo, crownMat, pineLodDist, pineDist, false, null],
+        [trunkGeo, trunkMat, 0, pineDist, true, null, true],
+        [crownGeo, crownMat, 0, pineLodDist, true, crownDepthMat, false],
+        [crownLodGeo, crownMat, pineLodDist, pineDist, false, null, false],
       ],
       0.34,
       pineDist,
@@ -1107,31 +1133,6 @@ export function mountDenseForestChunkedWorld(
         });
       }
     );
-
-    if (contactAOMat && b.pines.length) {
-      const aoGeo = new THREE.PlaneGeometry(1, 1);
-      aoGeo.rotateX(-Math.PI / 2);
-      const aoMesh = new THREE.InstancedMesh(aoGeo, contactAOMat, b.pines.length);
-      aoMesh.frustumCulled = false;
-      aoMesh.matrixAutoUpdate = false;
-      const up = new THREE.Vector3(0, 1, 0);
-      const nrm = new THREE.Vector3();
-      for (let i = 0; i < b.pines.length; i++) {
-        const it = b.pines[i];
-        const hx = hAt(it.x + 1.0, it.z) - hAt(it.x - 1.0, it.z);
-        const hz = hAt(it.x, it.z + 1.0) - hAt(it.x, it.z - 1.0);
-        nrm.set(-hx, 2.0, -hz).normalize();
-        dm.position.set(it.x, hAt(it.x, it.z) + 0.06, it.z);
-        dm.quaternion.setFromUnitVectors(up, nrm);
-        const sc = Math.max(2.4, it.s * 3.8);
-        dm.scale.set(sc, 1, sc);
-        dm.updateMatrix();
-        aoMesh.setMatrixAt(i, dm.matrix);
-      }
-      aoMesh.instanceMatrix.needsUpdate = true;
-      parentGroup.add(aoMesh);
-      layers.push({ mesh: aoMesh, minDist: -1, maxDist: pineLodDist * 1.15 });
-    }
 
     addInstanced(b.fernsSmall, [[fernGeo, fernSmallMat]], 0.05, fernSmallDist);
     addInstanced(b.fernsTall, [[fernGeo, fernTallMat]], 0.08, fernTallDist);
@@ -1176,27 +1177,44 @@ export function mountDenseForestChunkedWorld(
     });
   });
 
-  function update(cam, frustum, predFocus, distScale = 1.0) {
+  function update(cam, frustum, predFocus, distScale = 1.0, shadowPos = null, shadowRange = 24) {
     const camX = cam.position.x;
     const camZ = cam.position.z;
     const focX = predFocus ? predFocus.x : camX;
     const focZ = predFocus ? predFocus.z : camZ;
+    const shX = shadowPos ? shadowPos.x : camX;
+    const shZ = shadowPos ? shadowPos.z : camZ;
+    const shLimit = shadowRange + chunkSize * 0.72;
     const scale = Math.max(0.8, distScale);
 
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
       if (!frustum.intersectsSphere(ch.sphere)) {
-        for (let l = 0; l < ch.layers.length; l++) ch.layers[l].mesh.visible = false;
+        for (let l = 0; l < ch.layers.length; l++) {
+          ch.layers[l].mesh.visible = false;
+          if (ch.layers[l].isShadowCaster && ch.layers[l].mesh.castShadow) ch.layers[l].mesh.castShadow = false;
+        }
         continue;
       }
-      const dCam = Math.hypot(ch.cx - camX, ch.cz - camZ);
-      const dFoc = Math.hypot(ch.cx - focX, ch.cz - focZ);
-      const d = Math.min(dCam, dFoc);
+      const d = Math.hypot(ch.cx - camX, ch.cz - camZ);
+      const inShadowBand = castSh && Math.hypot(ch.cx - shX, ch.cz - shZ) <= shLimit;
       for (let l = 0; l < ch.layers.length; l++) {
         const layer = ch.layers[l];
-        const minD = layer.minDist > 0 ? layer.minDist * scale : -1;
-        layer.mesh.visible = d > minD && d <= layer.maxDist * scale;
+        const prevVis = layer._vis === true;
+        const hyst = prevVis ? 18 : 0;
+        const minD = layer.minDist > 0 ? Math.max(0, layer.minDist * scale - (prevVis ? 14 : 0)) : -1;
+        const maxD = layer.maxDist * scale + hyst;
+        const vis = d > minD && d <= maxD;
+        layer._vis = vis;
+        if (layer.mesh.visible !== vis) layer.mesh.visible = vis;
+        if (layer.isShadowCaster) {
+          const wantCast = vis && inShadowBand;
+          if (layer.mesh.castShadow !== wantCast) layer.mesh.castShadow = wantCast;
+        }
       }
+    }
+    if (fixedRocks && fixedRocks.update) {
+      fixedRocks.update(cam, frustum, 220 * scale);
     }
   }
 
@@ -1213,11 +1231,10 @@ export function mountDenseForestChunkedWorld(
     tallFraction: 0.08,
     embedRatio: 0.24,
     maxFootprint: 2.5,
-    castShadow: Boolean(castSh),
+    castShadow: false,
     receiveShadow: true,
     tintSpread: 0.10,
     solid,
-    contactAOMat,
   });
   return {
     chunks,

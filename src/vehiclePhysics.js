@@ -715,6 +715,7 @@ function applyWorldTorqueImpulseAt(s, jx, jy, jz, rx, ry, rz) {
 function resolveObstacles(s, query, dt) {
   const obsList = query.obstacles;
   if (!obsList || !obsList.length) return;
+  const fastGroundAt = query.fastGroundAt || query.groundAt;
 
   const fx = Math.sin(s.a);
   const fz = -Math.cos(s.a);
@@ -814,10 +815,10 @@ function resolveObstacles(s, query, dt) {
     if (oType === 'post') continue;
 
     const oBaseY = isArr
-      ? query.groundAt(ox, oz)
+      ? fastGroundAt(ox, oz)
       : (o.curGroundY !== undefined
           ? o.curGroundY
-          : (o.h !== undefined ? o.h : (o.y !== undefined ? o.y : query.groundAt(ox, oz))));
+          : (o.h !== undefined ? o.h : (o.y !== undefined ? o.y : fastGroundAt(ox, oz))));
     const oHeight = (!isArr && o.height !== undefined)
       ? o.height
       : isTreeObs
@@ -1231,6 +1232,7 @@ function resolveObstacles(s, query, dt) {
  * Single fixed substep implementing Reference Code 1's step(dt) rigid-body 4-wheel spring solver.
  */
 function stepSub(s, input, query, dt) {
+  const fastGroundAt = query.fastGroundAt || query.groundAt;
   const { gas = 0, brk = 0, steerTarget = 0 } = input;
   const prevVx = s.vel.x;
   const prevVz = s.vel.z;
@@ -1417,10 +1419,10 @@ function stepSub(s, input, query, dt) {
       const liftR = Math.max(sampleWheelBumpHeight(smallStones, _a.x + eps, _a.z, vehStoneDamp, stoneClearance), sampleObstacleTerrainLift(query, _a.x + eps, _a.z, stoneClearance, vehStoneDamp));
       const liftD = Math.max(sampleWheelBumpHeight(smallStones, _a.x, _a.z - eps, vehStoneDamp, stoneClearance), sampleObstacleTerrainLift(query, _a.x, _a.z - eps, stoneClearance, vehStoneDamp));
       const liftU = Math.max(sampleWheelBumpHeight(smallStones, _a.x, _a.z + eps, vehStoneDamp, stoneClearance), sampleObstacleTerrainLift(query, _a.x, _a.z + eps, stoneClearance, vehStoneDamp));
-      const hL = query.groundAt(_a.x - eps, _a.z) + liftL;
-      const hR = query.groundAt(_a.x + eps, _a.z) + liftR;
-      const hD = query.groundAt(_a.x, _a.z - eps) + liftD;
-      const hU = query.groundAt(_a.x, _a.z + eps) + liftU;
+      const hL = fastGroundAt(_a.x - eps, _a.z) + liftL;
+      const hR = fastGroundAt(_a.x + eps, _a.z) + liftR;
+      const hD = fastGroundAt(_a.x, _a.z - eps) + liftD;
+      const hU = fastGroundAt(_a.x, _a.z + eps) + liftU;
       vSet(_n, hL - hR, 2 * eps, hD - hU);
       vNormalize(_n);
 
@@ -1490,12 +1492,17 @@ function stepSub(s, input, query, dt) {
         longF -= bMag;
       }
       const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 75 : 0;
-      const hillEngineBrake = (!gas && !brk && sinFwd < -0.12 && vDotF > 12) ? (vDotF - 12) * 320 * clamp(-sinFwd / 0.35, 0.3, 1.4) : 0;
+      const hillEngineBrake = (!gas && !brk && sinFwd < -0.12 && vDotF > 12)
+        ? (vDotF - 12) * 320 * clamp(-sinFwd / 0.35, 0.3, 1.4)
+        : ((!gas && !brk && _up.y >= 0.925 && sinFwd < -0.04 && vDotF > 0 && vDotF < 14)
+          ? vDotF * 280 * clamp(-sinFwd / 0.18, 0.4, 1.5)
+          : 0);
       longF -= vDotF * rollDragWheel + Math.sign(vDotF) * (hydroDragWheel + steerScrubDrag) + hillEngineBrake;
       longF = clamp(longF, -lim, lim);
 
-      // Lateral grip: rises with slip angle, peaks, then eases off (realistic drift slide).
-      const slipA = Math.atan2(vDotS, Math.max(1.8, Math.abs(vDotF)));
+      // Lateral grip: rises with slip angle, peaks, then eases off (tighter low-speed floor grip when idle).
+      const slipMinFwd = (!gas && !brk && _up.y >= 0.925) ? 1.0 : 1.8;
+      const slipA = Math.atan2(vDotS, Math.max(slipMinFwd, Math.abs(vDotF)));
       const used = Math.min(latLim, Math.abs(longF)) * LONG_GRIP_USE;
       const latMax = Math.sqrt(Math.max(0, latLim * latLim - used * used));
       const latF = -Math.sign(slipA) * latMax * computeTireLateralFactor(Math.abs(slipA), wSurf.peakSlip, wSurf.slide);
@@ -1537,7 +1544,7 @@ function stepSub(s, input, query, dt) {
     _a.x = s.pos.x + _r.x;
     _a.y = s.pos.y + _r.y;
     _a.z = s.pos.z + _r.z;
-    const cornerGround = query.groundAt(_a.x, _a.z) + sampleObstacleTerrainLift(query, _a.x, _a.z, stoneClearance, 1.0);
+    const cornerGround = fastGroundAt(_a.x, _a.z) + sampleObstacleTerrainLift(query, _a.x, _a.z, stoneClearance, 1.0);
     const d = cornerGround - _a.y;
     if (d > 0) {
       bodyTouching = true;
@@ -1582,7 +1589,7 @@ function stepSub(s, input, query, dt) {
     if (steerDemand > 0.001) {
       const spdNorm = clamp(Math.abs(fwdSpeed) / 10.5, 0.0, 1.0);
       const steerDirSign = fwdSpeed >= -0.4 ? 1 : -1;
-      const movingOrGas = Math.abs(fwdSpeed) > 0.25 || !!gas;
+      const movingOrGas = Math.abs(fwdSpeed) > 0.35 || !!gas;
       const targetYawVel = -steerRatio * steerDirSign * (1.76 * spdNorm + (movingOrGas ? 0.24 : 0)) / (1 + Math.abs(fwdSpeed) * 0.011);
       const yawAssistTorque = (targetYawVel - s.angVel.y) * effInertiaY * 5.8 * steerDemand;
       _tLocal.y += clamp(yawAssistTorque, -24000 * massWeightMult, 24000 * massWeightMult);
@@ -1606,6 +1613,23 @@ function stepSub(s, input, query, dt) {
   s.vel.x += _F.x * invM * dt;
   s.vel.y += _F.y * invM * dt;
   s.vel.z += _F.z * invM * dt;
+
+  // Idle hill-hold parking brake so the car stays planted at 0 km/h on normal slopes when controls are released
+  // (preserves natural gravity slide on extreme steep cross-slopes where groundNormY < 0.925)
+  if (!gas && !brk && !wasAirborne && touching >= 2 && s.hitStun <= 0 && _up.y >= 0.925) {
+    const curHorizSpd = Math.hypot(s.vel.x, s.vel.z);
+    if (curHorizSpd < 2.2) {
+      const holdDamp = Math.exp(-dt * 18.0);
+      s.vel.x *= holdDamp;
+      s.vel.z *= holdDamp;
+      s.angVel.y *= holdDamp;
+      if (curHorizSpd < 0.14) {
+        s.vel.x = 0;
+        s.vel.z = 0;
+        s.angVel.y *= Math.exp(-dt * 24.0);
+      }
+    }
+  }
 
   // Smooth ground-hugging crest clamp: suppresses upward spring catapult on undulations when grounded
   if (!wasAirborne && touching >= 2 && s.vel.y > 0) {
@@ -1785,7 +1809,7 @@ export function stepVehiclePhysics(s, input, query, dtRaw) {
 
   pullExternalStateEdits(s);
 
-  const steps = Math.max(SUBSTEPS, Math.ceil(dtTotal / 0.005));
+  const steps = (query && query.substeps > 0) ? Math.min(8, Math.max(2, query.substeps | 0)) : SUBSTEPS;
   const subDt = dtTotal / steps;
   for (let i = 0; i < steps; i++) {
     stepSub(s, input, query, subDt);

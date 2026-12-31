@@ -363,7 +363,7 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
  * Motorola G57 Power 3D tree geometries (~130–210 tris/tree), bake 2-plane cross-card LODs,
  * and composite a single 2x2 grass species atlas for 20x grass rendering in 1 draw call per chunk.
  */
-export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso = 2, isLowEnd = false, onProgress } = {}) {
+export async function loadEnvironmentModels(renderer, { maxAniso = 2, isLowEnd = false, isMobile = false, onProgress } = {}) {
   const loader = new GLTFLoader();
   const total = TREE_SPECS.length + 2;
   let loaded = 0;
@@ -373,8 +373,6 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
   };
 
   const trees = {};
-  const grasses = {};
-  let muddyRoad = null;
   let denseTerrain = null;
   let stones = [];
 
@@ -489,7 +487,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       tick(`Crafting Moto G57 ${spec.id} tree…`);
     }),
     (async () => {
-      denseTerrain = buildDenseForestFallbackTextures(maxAniso);
+      denseTerrain = buildDenseForestFallbackTextures(maxAniso, { compact: isLowEnd || isMobile });
       tick('Crafting high-clarity forest textures…');
     })(),
     (async () => {
@@ -554,7 +552,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       tick('Loading stone collection models…');
     })(),
   ]);
-  return { trees, grasses, muddyRoad, denseTerrain, stones };
+  return { trees, denseTerrain, stones };
 }
 
 

@@ -508,11 +508,13 @@ body[data-state="loading"] #stage{
 }
 #hudRpmFill{
   display:block;
-  width:10%;
+  width:100%;
   height:100%;
   border-radius:999px;
   background:linear-gradient(90deg,#35d07f 0%,#f5b82e 68%,#ef5439 100%);
-  transition:width .08s linear;
+  transform-origin:left center;
+  transform:scaleX(0.10);
+  will-change:transform;
 }
 #hudRpmFill.redline{
   background:#ff4b36;
@@ -641,7 +643,8 @@ body[data-state="loading"] #stage{
 }
 .pedalLbl{line-height:1;font-weight:700}
 #gas{
-  right:calc(env(safe-area-inset-right,0px) + 28px);
+  left:calc(env(safe-area-inset-left,0px) + 132px);
+  right:auto;
   height:124px;
   border-color:rgba(245,184,46,0.44);
   background:linear-gradient(180deg,rgba(54,28,24,0.9) 0%,rgba(22,12,13,0.95) 100%);
@@ -651,7 +654,8 @@ body[data-state="loading"] #stage{
   border-color:rgba(245,184,46,0.24);
 }
 #brk{
-  right:calc(env(safe-area-inset-right,0px) + 132px);
+  left:calc(env(safe-area-inset-left,0px) + 28px);
+  right:auto;
   height:84px;
 }
 #gas.on,#gas:active{
@@ -681,11 +685,12 @@ body[data-state="loading"] #stage{
   pointer-events:none;
   z-index:6;
 }
-#zone{position:absolute;left:0;top:48px;bottom:0;width:48%;touch-action:none}
+#zone{position:absolute;right:0;left:auto;top:48px;bottom:0;width:48%;touch-action:none}
 #stage{position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;transform-origin:0 0;touch-action:none;will-change:transform}
 #wheel{
   position:fixed;
-  left:calc(env(safe-area-inset-left,0px) + 34px);
+  right:calc(env(safe-area-inset-right,0px) + 34px);
+  left:auto;
   bottom:calc(env(safe-area-inset-bottom,0px) + 22px);
   width:152px;
   touch-action:none;
@@ -695,6 +700,7 @@ body[data-state="loading"] #stage{
   transform:translateZ(0);
   z-index:6;
 }
+#optVig{position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 58%,rgba(8,12,18,.28) 100%);will-change:opacity;z-index:4}
 #hitVig{position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(180,20,10,0) 48%,rgba(195,28,12,.72) 100%);will-change:opacity;z-index:5}
 
 /* ── Level Select & Results Overlay ── */
@@ -789,9 +795,9 @@ body[data-state="loading"] #stage{
   #navDist{font-size:12px}
   #missionHud{top:calc(env(safe-area-inset-top,0px) + 44px);left:calc(env(safe-area-inset-left,0px) + 12px);font-size:10.5px;padding:3px 8px;max-width:42vw}
   #map{width:92px;height:92px;top:calc(env(safe-area-inset-top,0px) + 48px);border-radius:11px}
-  #gas{width:82px;height:108px;right:calc(env(safe-area-inset-right,0px) + 32px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);font-size:12.5px}
-  #brk{width:74px;height:74px;right:calc(env(safe-area-inset-right,0px) + 128px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);font-size:12px}
-  #wheel{left:calc(env(safe-area-inset-left,0px) + 24px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px)}
+  #gas{width:82px;height:108px;left:calc(env(safe-area-inset-left,0px) + 120px);right:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);font-size:12.5px}
+  #brk{width:74px;height:74px;left:calc(env(safe-area-inset-left,0px) + 32px);right:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);font-size:12px}
+  #wheel{right:calc(env(safe-area-inset-right,0px) + 24px);left:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 22px)}
   #lvlGrid{grid-template-columns:repeat(2,minmax(118px,1fr));max-height:55vh}
 }
 @media (max-height:460px){
@@ -801,9 +807,9 @@ body[data-state="loading"] #stage{
   #map{width:84px;height:84px;top:calc(env(safe-area-inset-top,0px) + 46px)}
   #navCompass{top:calc(env(safe-area-inset-top,0px) + 40px)}
   #missionHud{top:calc(env(safe-area-inset-top,0px) + 42px)}
-  #gas{width:80px;height:98px;right:calc(env(safe-area-inset-right,0px) + 34px);bottom:calc(env(safe-area-inset-bottom,0px) + 20px)}
-  #brk{width:72px;height:68px;right:calc(env(safe-area-inset-right,0px) + 128px);bottom:calc(env(safe-area-inset-bottom,0px) + 20px)}
-  #wheel{left:calc(env(safe-area-inset-left,0px) + 24px);bottom:calc(env(safe-area-inset-bottom,0px) + 18px)}
+  #gas{width:80px;height:98px;left:calc(env(safe-area-inset-left,0px) + 120px);right:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 20px)}
+  #brk{width:72px;height:68px;left:calc(env(safe-area-inset-left,0px) + 34px);right:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 20px)}
+  #wheel{right:calc(env(safe-area-inset-right,0px) + 24px);left:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 18px)}
   #lobbyBrand{padding:5px 10px 5px 6px}
   #lobbyLogo{width:34px;height:34px}
 }

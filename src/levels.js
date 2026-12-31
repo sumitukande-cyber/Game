@@ -595,8 +595,8 @@ export function getLevelsForMap(mapId) {
   return LEVELS.filter((l) => (l.map || 'valley') === mapId);
 }
 
-// Normal sequential progression restored — beat Level 10 (3:20) to unlock Dense Forest (Levels 11–20)
-export const TESTING_UNLOCK_ALL = false;
+// Temporarily unlock all maps, levels (1–20), and vehicles for testing
+export const TESTING_UNLOCK_ALL = true;
 
 export function isMapUnlocked(mapId, progress = {}) {
   if (TESTING_UNLOCK_ALL) return true;

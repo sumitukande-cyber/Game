@@ -108,6 +108,9 @@ import {
   createGpuScalerState,
   getGpuTierSettings,
   stepGpuScaler,
+  resetGpuScaler,
+  resolveTargetFrameMs,
+  checkFramePacing,
   computeRenderResolution,
 } from './androidGpuScaler.js';
 import { initAndroidNative, isAndroidRuntime } from './androidNative.js';
@@ -217,28 +220,27 @@ const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new 
 const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?560:680);
 const ren=new T.WebGLRenderer({
   antialias:!isLowEnd&&!isMobile,
-  powerPreference:'high-performance',
+  powerPreference:isMobile?'default':'high-performance',
   preserveDrawingBuffer:false,
   stencil:false,
   depth:true,
 });
 ren.setPixelRatio(1);
 ren.shadowMap.enabled=!isLowEnd;
-ren.shadowMap.type=T.PCFSoftShadowMap;
+ren.shadowMap.type=(isMobile||isLowEnd)?T.PCFShadowMap:T.PCFSoftShadowMap;
 ren.shadowMap.autoUpdate=true;
 ren.outputEncoding=T.sRGBEncoding;
 ren.toneMapping=T.ACESFilmicToneMapping;
-ren.toneMappingExposure=1.06;
+ren.toneMappingExposure=0.94;
 $('stage').prepend(ren.domElement);
 const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isLowEnd?2:(isMobile?4:8));
 const showroom=createShowroomScene({isLowEnd});
 const _zeroMbParams={strength:0,panX:0,chroma:0,focalRadius:1.0};
-const sharedWindTime={value:0};
 
 (async function boot(){
 // Procedural noise texture library + photorealistic GLB terrain/tree loader
-const envModels=await loadEnvironmentModels(ren,sharedWindTime,{
-  maxAniso,isLowEnd,
+const envModels=await loadEnvironmentModels(ren,{
+  maxAniso,isLowEnd,isMobile,
 });
 const terrainTex=createTerrainTextures(maxAniso);
 const rockTex=createRockTextures(maxAniso);
@@ -277,14 +279,20 @@ let hdrSkyTex=null;
 let forestSkyTex=null;
 try{
   hdrSkyTex=createHDRISkyTexture(sunDir,maxAniso,{
-    horRGB:[0.686,0.835,0.941],
-    midRGB:[0.22,0.56,0.86],
-    zenRGB:[0.08,0.39,0.76],
+    horRGB:[0.26,0.60,0.98],
+    midRGB:[0.09,0.44,0.94],
+    zenRGB:[0.02,0.24,0.78],
+    clearBlue:true,
+    cloudCoverage:0.30,
+    compact:isLowEnd||isMobile,
   });
   forestSkyTex=createHDRISkyTexture(sunDir,maxAniso,{
-    horRGB:[0.624,0.761,0.776],
-    midRGB:[0.24,0.52,0.72],
-    zenRGB:[0.10,0.35,0.62],
+    horRGB:[0.24,0.56,0.95],
+    midRGB:[0.08,0.40,0.90],
+    zenRGB:[0.02,0.22,0.74],
+    clearBlue:true,
+    cloudCoverage:0.30,
+    compact:isLowEnd||isMobile,
   });
   const pmrem=new T.PMREMGenerator(ren);
   pmrem.compileEquirectangularShader();
@@ -321,9 +329,9 @@ const gpuScaler=createGpuScalerState({
   maxTier:isMobile?1:(isLowEnd?1:2),
 });
 const QUALITY_PRESETS={
-  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:22,postBypass:true,bloom:false,blurSamples:4,maxHeight:540,vegScale:0.72},
-  medium:{label:'GFX: MED',shadows:true,shadowRes:1024,shadowRange:28,postBypass:false,bloom:false,blurSamples:5,maxHeight:720,vegScale:0.96},
-  high:{label:'GFX: HIGH',shadows:true,shadowRes:2048,shadowRange:36,postBypass:false,bloom:true,blurSamples:6,maxHeight:isMobile?1080:2160,vegScale:1.12},
+  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:14,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:0.72},
+  medium:{label:'GFX: MED',shadows:!isMobile,shadowRes:isMobile?512:1024,shadowRange:isMobile?16:20,shadowStep:2,postBypass:isMobile?true:false,bloom:false,blurSamples:5,maxHeight:isMobile?540:720,vegScale:0.94},
+  high:{label:'GFX: HIGH',shadows:true,shadowRes:isMobile?512:1024,shadowRange:isMobile?18:26,shadowStep:2,postBypass:false,bloom:true,blurSamples:6,maxHeight:isMobile?720:2160,vegScale:1.08},
 };
 let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
 try{
@@ -332,8 +340,12 @@ try{
 }catch(_){}
 const initGpuCfg=getGpuTierSettings(gpuScaler);
 let curTargetHeight=Math.min(QUALITY_PRESETS[qualityPreset].maxHeight,initGpuCfg.targetHeight||720);
+let pendingTargetHeight=null;
 let curVegDistScale=QUALITY_PRESETS[qualityPreset].vegScale;
 let curShadowRange=QUALITY_PRESETS[qualityPreset].shadowRange;
+let curShadowStep=QUALITY_PRESETS[qualityPreset].shadowStep||1;
+let shadowDirty=true,lastShadowX=1e9,lastShadowZ=1e9;
+let nextFrameDueMs=0,prevFrameWorkMs=0;
 let post=null;
 let roadParticles=null;
 let tall=false;
@@ -359,13 +371,13 @@ function fit(){
   cam.aspect=W/H;cam.fov=55;cam.updateProjectionMatrix();
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
 }
-post=createMotionBlurPost(ren,Math.max(1,innerWidth),Math.max(1,innerHeight),{maxPixelRatio:1});
+post=createMotionBlurPost(ren,Math.max(1,innerWidth),Math.max(1,innerHeight),{maxPixelRatio:1,initialBypass:QUALITY_PRESETS[qualityPreset].postBypass});
 onresize=fit;fit();
 
 // Warm low-angle key sun + cool azure sky fill + warm earth ground bounce
-const hemiLight=new T.HemisphereLight(CINEMATIC_HEMI_SKY,CINEMATIC_HEMI_GROUND,0.84);
+const hemiLight=new T.HemisphereLight(CINEMATIC_HEMI_SKY,CINEMATIC_HEMI_GROUND,0.52);
 scene.add(hemiLight);
-const sun=new T.DirectionalLight(CINEMATIC_SUN_COLOR,1.88);sun.position.copy(sunVec);
+const sun=new T.DirectionalLight(CINEMATIC_SUN_COLOR,1.72);sun.position.copy(sunVec);
 const shadowRange=curShadowRange;
 const shadowMapRes=QUALITY_PRESETS[qualityPreset].shadowRes;
 sun.castShadow=QUALITY_PRESETS[qualityPreset].shadows&&!isSoftwareGl;
@@ -381,8 +393,9 @@ sun.shadow.bias=-0.0004;
 sun.shadow.normalBias=0.055;
 sun.shadow.camera.updateProjectionMatrix();
 scene.add(sun);
-const carGlint=new T.PointLight(0xfff1d6,0.24,18,1.5);scene.add(carGlint);
 const qualityBtnEl=$('qualityBtn');
+const optVigEl=$('optVig');
+let _lastOptVig='';
 function applyQualityPreset(mode,save=true){
   if(!QUALITY_PRESETS[mode])return;
   qualityPreset=mode;
@@ -390,6 +403,9 @@ function applyQualityPreset(mode,save=true){
   const allowShadows=cfg.shadows&&!isSoftwareGl;
   ren.shadowMap.enabled=allowShadows;
   sun.castShadow=allowShadows;
+  curShadowStep=cfg.shadowStep||1;
+  shadowDirty=true;
+  ren.shadowMap.autoUpdate=allowShadows&&curShadowStep<=1;
   curShadowRange=cfg.shadowRange;
   sun.shadow.camera.left=-curShadowRange;
   sun.shadow.camera.right=curShadowRange;
@@ -400,9 +416,14 @@ function applyQualityPreset(mode,save=true){
     sun.shadow.mapSize.set(cfg.shadowRes,cfg.shadowRes);
     if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null;}
   }
-  if(post)post.setQuality({blurSamples:cfg.blurSamples,bloomEnabled:cfg.bloom,postBypass:cfg.postBypass});
+  if(post){
+    post.setQuality({blurSamples:cfg.blurSamples,bloomEnabled:cfg.bloom,postBypass:cfg.postBypass});
+    if(optVigEl&&!cfg.postBypass&&_lastOptVig!=='0'){_lastOptVig='0';optVigEl.style.opacity='0';}
+  }
   curTargetHeight=cfg.maxHeight;
+  pendingTargetHeight=null;
   curVegDistScale=cfg.vegScale;
+  resetGpuScaler(gpuScaler,2.0);
   fit();
   if(qualityBtnEl)qualityBtnEl.textContent=cfg.label;
   if(save){try{localStorage.setItem('kr_quality',mode)}catch(_){}}
@@ -554,9 +575,9 @@ const landMat=new T.MeshStandardMaterial({
   roughnessMap:terrainTex.roughnessMap,
   roughness:1.0,
   metalness:0.0,
-  envMapIntensity:0.24,
+  envMapIntensity:0.06,
 });
-applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.06,snowHeight:17.5,snowBand:5.0});
+applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.06,snowHeight:17.5,snowBand:5.0,compactNoise:isMobile||isLowEnd});
 const land=new T.Mesh(tg,landMat);
 land.receiveShadow=true;scene.add(land);
 
@@ -594,14 +615,11 @@ const reactiveWater=createReactiveWater(scene,{
   segments:isLowEnd?52:(isMobile?64:96),
   depthRes:isLowEnd?128:256,
 });
-if(reactiveWater.uniforms&&reactiveWater.uniforms.uHasReflection){
-  reactiveWater.uniforms.uHasReflection.value=0.0;
-}
 const waterFX=new WaterFX(scene,WATER);
 const _jeepVel=new T.Vector3();
 
 const postMat=woodMat(FOREST_GRADE.base);
-const solid=[],bendCells=new Map(),activeBent=[],prayerFlags=[],dm=new T.Object3D(),aoM=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
+const solid=[],dm=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
 const damagedObjects=[];
 const activeCollapses=[];
 const destructibleStructures=[];
@@ -782,45 +800,6 @@ const terrainNormal=(x,z)=>{const hx=hAt(x+1.5,z)-hAt(x-1.5,z),hz=hAt(x,z+1.5)-h
 function addBuildingAO(x,z,w,d){const m=new T.Mesh(contactAOGeo,contactAOMat);m.position.set(x,hAt(x,z)+0.09,z);m.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));m.scale.set(w,1,d);scene.add(m)}
 const lodChunks=[];
 const _lodFrustum=new T.Frustum(),_lodProj=new T.Matrix4();
-function scatter(n,layers,r,lo,hi,where,tintAmt=0,aoScale=0,bendable=false,castSh=false,matType='rock',opts={}){
- const{aspectSpread=0,yOffset=0,autumnChance=0,minRoadDist=0,slots=null,seed=404}=opts;
- const sRng=createRng(seed);
- const sr=(a,b)=>a+sRng()*(b-a);
- const totalN=slots?slots.length:n;
- // In Three.js r128, InstancedMesh.frustumCulled uses only the base geometry sphere at (0,0,0)
- // so world-spanning scatter batches must keep frustumCulled=false to never vanish off-origin.
- const ms=layers.map(([geo,c,depthMat])=>{ensureUV2(geo);const m=new T.InstancedMesh(geo,c.isMaterial?c:M(c),totalN);m.castShadow=castSh&&!isLowEnd;m.receiveShadow=castSh;if(depthMat)m.customDepthMaterial=depthMat;m.frustumCulled=false;scene.add(m);return m});
- const aoMesh=aoScale>0?new T.InstancedMesh(contactAOGeo,contactAOMat,totalN):null;
- if(aoMesh){aoMesh.frustumCulled=false;scene.add(aoMesh)}
- let count=0;
- const maxTries=slots?slots.length:n*12;
- for(let i=0,t=0;i<totalN&&t<maxTries;t++){
- const sl=slots?slots[t]:null;
- const[x,z]=sl?[sl.x,sl.z]:(where?where():[sr(-350,350),sr(-350,350)]);
- const s=sl?sl.s:sr(lo,hi),h=hAt(x,z);
- if(h<-.6||h>34||!clear(x,z,minRoadDist||(6+s))||Math.hypot(x,z-124)<14)continue;
- const sW=sl?sl.sW:(aspectSpread?s*sr(1-aspectSpread,1+aspectSpread*0.85):s);
- const sH=sl?sl.sH:(aspectSpread?s*sr(1-aspectSpread*0.65,1+aspectSpread*1.15):s);
- const rotY=sl?sl.rotY:sr(0,6.283);
- dm.position.set(x,h+yOffset,z);dm.scale.set(sW,sH,sW);dm.rotation.set(0,rotY,0);dm.updateMatrix();
- const nTint=tintAmt?fbm2D(x*0.04,z*0.04,{octaves:2,seed:613})*tintAmt:0;
- const isAutumn=autumnChance>0&&(sl?sl.tintRoll:sRng())<autumnChance;
- const tR=isAutumn?1.24+nTint*0.35:1+nTint*0.82;
- const tG=isAutumn?0.96+nTint*0.25:1+nTint*0.82;
- const tB=isAutumn?0.58+nTint*0.18:1+nTint*0.62;
- ms.forEach((m,li)=>{
-   m.setMatrixAt(i,dm.matrix);
-   if(tintAmt||autumnChance){tintC.setRGB(li===0?1+nTint*0.28:tR,li===0?1+nTint*0.25:tG,li===0?1+nTint*0.22:tB);m.setColorAt(i,tintC)}
- });
- if(aoMesh){if(clear(x,z,ROAD_HALF_W+2.4)){aoM.position.set(x,h+0.07,z);aoM.quaternion.setFromUnitVectors(_up,terrainNormal(x,z));aoM.scale.set(sW*aoScale,1,sW*aoScale);aoM.updateMatrix()}else{aoM.position.set(x,h-5,z);aoM.scale.set(0,0,0);aoM.updateMatrix()}aoMesh.setMatrixAt(i,aoM.matrix)}
- if(bendable){
-   const k=Math.floor(x/12)+','+Math.floor(z/12);
-   let arr=bendCells.get(k);if(!arr){arr=[];bendCells.set(k,arr)}
-   arr.push({x,z,h,s:sW,sH,rotY,rx:0,rz:0,rvx:0,rvz:0,active:false,crushed:false,ms,idx:i});
- }
- if(r*sW>(matType==='rock'?.30:.55)){const isTree=matType==='pine'||matType==='spruce'||matType==='broadleaf';const oH=isTree?undefined:(matType==='rock'?Math.max(0.18,sH*0.78+yOffset):undefined);solid.push({x,z,r:isTree?Math.min(1.8,r*sW):r*sW,height:oH,canopyBaseY:isTree?h+yOffset+Math.max(2.4,sH*2.8):undefined,maxBranches:isTree?2:undefined,branchesBroken:0,type:matType,permanent:isTree,hp:1,broken:false,ms,idx:i,h:h+yOffset,s:sW,sW,sH,rotY,origTint:[tR,tG,tB]})}i++;count=i}
- ms.forEach(m=>{m.count=count;m.instanceMatrix.needsUpdate=true;if(m.instanceColor)m.instanceColor.needsUpdate=true});
- if(aoMesh){aoMesh.count=count;aoMesh.instanceMatrix.needsUpdate=true}}
 
 // Spatial grid-chunked instanced scatter with real r128 bounding-sphere frustum + distance LOD!
 function scatterLodChunks(positions,geo,mat,lo,hi,maxDist,tintAmt=0.14,yOffset=0,gridSize=120,seed=808){
@@ -896,7 +875,7 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
    const cnt=rc.items.length;if(!cnt)return;
    const ms=layerList.map(([geo,mat],li)=>{
      const m=new T.InstancedMesh(geo,mat,cnt);
-     m.castShadow=!isLowEnd;m.receiveShadow=true;
+     m.castShadow=false;m.receiveShadow=(li===0);
      if(li===1&&treeAsset.depthMat)m.customDepthMaterial=treeAsset.depthMat;
      m.frustumCulled=false;
      m.visible=false;
@@ -904,7 +883,7 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
      return m;
    });
    const midMesh=new T.InstancedMesh(treeAsset.lodGeo,treeAsset.lodMat,cnt);
-   midMesh.castShadow=false;midMesh.receiveShadow=true;midMesh.frustumCulled=false;
+   midMesh.castShadow=false;midMesh.receiveShadow=false;midMesh.frustumCulled=false;
    midMesh.visible=true;
    scene.add(midMesh);
    for(let i=0;i<cnt;i++){
@@ -1041,20 +1020,20 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   hAt,
   solid,
   chunkSize:72,
-  pineLodDist:isLowEnd?92:(isMobile?115:138),
-  pineDist:isLowEnd?265:(isMobile?320:385),
-  fernSmallDist:isLowEnd?84:(isMobile?106:132),
-  fernTallDist:isLowEnd?128:(isMobile?156:186),
-  grassDist:isLowEnd?58:(isMobile?76:104),
-  propDist:isLowEnd?135:(isMobile?165:195),
+  pineLodDist:isLowEnd?135:(isMobile?168:185),
+  pineDist:isLowEnd?290:(isMobile?350:385),
+  fernSmallDist:isLowEnd?92:(isMobile?116:138),
+  fernTallDist:isLowEnd?130:(isMobile?160:188),
+  grassDist:isLowEnd?68:(isMobile?88:108),
+  propDist:isLowEnd?140:(isMobile?170:195),
   registerSolidLogs:true,
   stoneModels,
-  contactAOMat,
-  castSh:!isLowEnd,
+  castSh:!isMobile&&!isLowEnd,
+  isMobile:isMobile||isLowEnd,
 });
 scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?85:(isMobile?110:155),0.0,0.01,96,853);
 // Ultra-lightweight static instanced PBR props (pebbles, boulders, bollards, logs, river/pond plants & wet rocks)
-createStaticEnvProps(scene,{
+const valleyProps=createStaticEnvProps(scene,{
   curves,
   hAt,
   roadDistAt:(x,z)=>near(x,z)[0],
@@ -1070,9 +1049,7 @@ createStaticEnvProps(scene,{
   woodTex,
   isLowEnd,
   seed:9013,
-  contactAOMat,
 });
-const valleySmallStones=[];
 const rockSlots=computeCuratedPlacements({
   count:Math.round(420*qScale),seed:2213,bounds:[-330,330,-330,330],
   clusters:[{x:-125,z:-115,r:48},{x:165,z:-145,r:52},{x:-240,z:25,r:45},{x:215,z:95,r:42}],
@@ -1114,7 +1091,7 @@ for(let i=0;i<riverStoneTarget*5&&allValleyStoneItems.length<stonePts.length+roc
   if(near(kx,kz)[0]<4.4||hAt(kx,kz)<WATER+0.2)return;
   allValleyStoneItems.push({x:kx,z:kz,tone:0.96,isTall:true,targetH:0.85});
 });
-mountEqualCountFixedStones(scene,{
+const valleyFixedStones=mountEqualCountFixedStones(scene,{
   stoneModels,
   items:allValleyStoneItems,
   hAt,
@@ -1126,11 +1103,10 @@ mountEqualCountFixedStones(scene,{
   tallMaxH:1.25,
   embedRatio:0.24,
   maxFootprint:2.6,
-  castShadow:!isLowEnd,
+  castShadow:false,
   receiveShadow:true,
   tintSpread:0.12,
   solid,
-  contactAOMat,
 });
 
 // Realistic Kashmir timber-and-stone alpine chalet cottages
@@ -1186,7 +1162,6 @@ for(let i=0;i<5;i++){
 const propWoodLight=woodMat(FOREST_GRADE.light),propWoodDark=woodMat(FOREST_GRADE.dark);
 const barrelRedMat=new T.MeshStandardMaterial({color:0xb83222,roughness:0.46,metalness:0.48});
 const barrelMetalMat=new T.MeshStandardMaterial({color:0x4b5862,roughness:0.42,metalness:0.62});
-const cairnStoneMat=rockMat(0x767069);
 const valleyHubs=[[0,128],[148,86],[158,-74],[0,-138],[-152,74],[-86,124],[-86,-104]];
 const nearValleyHub=(x,z,d)=>valleyHubs.some(([hx,hz])=>Math.hypot(x-hx,z-hz)<d);
 
@@ -1246,7 +1221,6 @@ for(const[ax,az]of[[0,128],[0,-138],[132,-248],[-124,-148]]){
   for(let i=-8;i<=8;i++){
     const fm=box(scene,.6,.8,.045,clothMat([0x2a6fd1,0xffffff,0xd1372a,0x2a9a4a,0xf2c12e][(i+10)%5]),fr.px+px*i,y+i*i*.025,fr.pz+pz*i);
     fm.rotation.y=fr.yaw;
-    prayerFlags.push({m:fm,ph:(ax+az)*0.07+i*0.45});
   }
   for(const s of[-9,9])box(scene,.24,9,.24,woodMat(0x523726),fr.px+px*s,y-2,fr.pz+pz*s);
 }
@@ -1262,7 +1236,13 @@ for(let wi=0;wi<3;wi++){
   wSheet.rotation.y=Math.PI/2+(wi-1)*0.11;
   scene.add(wSheet);
 }
-const drops=new T.Points(fall,new T.PointsMaterial({color:0xeefaff,size:.95,transparent:true,opacity:0.55,depthWrite:false}));drops.position.set(fx0+2.4,WATER,40);drops.rotation.y=Math.PI/2;scene.add(drops);
+const valleyDropMat=new T.ShaderMaterial({
+  uniforms:{uTime:valleyWfMat.uniforms.uTime},
+  vertexShader:`uniform float uTime;void main(){vec3 p=position;p.y=mod(p.y-uTime*2.8,1.0);vec4 mv=modelViewMatrix*vec4(p,1.0);gl_PointSize=clamp(200.0/max(-mv.z,0.5),1.5,16.0);gl_Position=projectionMatrix*mv;}`,
+  fragmentShader:`void main(){float d=length(gl_PointCoord-0.5);if(d>0.5)discard;gl_FragColor=vec4(0.933,0.980,1.0,(1.0-d*2.0)*0.55);}`,
+  transparent:true,depthWrite:false,
+});
+const drops=new T.Points(fall,valleyDropMat);drops.position.set(fx0+2.4,WATER,40);drops.scale.y=cliff.position.y+6;drops.rotation.y=Math.PI/2;scene.add(drops);
 
 // Distant Himalayan peaks are now baked into the 5:30 PM HDRI skybox (zero triangle cost & zero fog clipping!)
 
@@ -1363,7 +1343,7 @@ const gnd=(px,pz)=>{
 
 // Isolate Era 1 Himalayan Valley objects into valleyGroup so Era 2 Dense Forest toggles cleanly in 1 draw-call check!
 const valleyGroup=new T.Group();
-const _sharedSceneSet=new Set([hemiLight,sun,carGlint,skyDome,...branchPool.map(b=>b.m)]);
+const _sharedSceneSet=new Set([hemiLight,sun,skyDome,...branchPool.map(b=>b.m)]);
 scene.children.slice().forEach(obj=>{
   if(!_sharedSceneSet.has(obj))valleyGroup.add(obj);
 });
@@ -1372,8 +1352,7 @@ scene.add(valleyGroup);
 const forestMap=createDenseForestMap(scene,{
   isMobile,isLowRam,isSoftwareGl,maxAniso,sunDir,
   terrainTex,rockTex,mossyRockTex,puddleMap,stoneModels,
-  envModels,sharedWindTime,
-  contactAOGeo,contactAOMat,
+  envModels,
   fogDensity:FOG_DENSITY,ensureUV2,
 });
 forestMap.physQuery.activeCollapses=activeCollapses;
@@ -1382,7 +1361,7 @@ const baseJeep=createRealisticJeep(scene,0xe05a1b,'12',{metalTex,tireTex,wearTex
 baseJeep.setEnvironmentState(0,0.16);
 const cockpitInterior=createCockpitInterior();
 const [extraVehicles]=await Promise.all([
-  loadExtraVehicles(scene,{maxAniso,isLowEnd}),
+  loadExtraVehicles(scene,{maxAniso,isLowEnd,isMobile}),
   cockpitInterior.loadSuvCockpit('./models/suv-cockpit.glb'),
 ]);
 const garageState=loadGarageState();
@@ -1413,7 +1392,7 @@ function syncCockpitGlass(veh,isInterior){
     const ch=veh.body.children;
     for(let i=0;i<ch.length;i++){
       const c=ch[i];
-      if(c===cockpitInterior.root||c.name==='cockpitInterior')continue;
+      if(c===cockpitInterior.root||c.name==='cockpitInterior'||c.name==='shadowProxy')continue;
       if(veh.id==='flagship'&&c===veh.hoodPivot&&cockpitInterior.isSuvCockpitLoaded&&cockpitInterior.isSuvCockpitLoaded())continue;
       if(isInterior){
         if(!c.userData._savedForInt){
@@ -1474,20 +1453,19 @@ const wheelAOs=['FL','FR','RL','RR'].map(()=>{
   const m=new T.Mesh(contactAOGeo,wm);m.scale.set(0.78,1,1.12);scene.add(m);
   return{m,mat:wm};
 });
-const _wheelAoPos=new T.Vector3();
 const _aoQuat=new T.Quaternion();
 const _aoYawQuat=new T.Quaternion();
 const _aoUp=new T.Vector3(0,1,0);
 const _aoNrm=new T.Vector3();
 
 // Persistent 4-wheel surface-scratching tire tracks / skid marks & motion-reactive soft GLSL particles
-const tracks=createTireTrackSystem(scene,{wheelOffsets:WHEEL_OFFSETS,maxSegments:isLowRam?950:2200});
-roadParticles=createMotionParticles(scene,particleTex,{maxParticles:isLowEnd?260:(isMobile?420:720),maxPointSize:210.0});
+const tracks=createTireTrackSystem(scene,{wheelOffsets:WHEEL_OFFSETS,maxSegments:isLowRam?950:(isMobile?1300:2200)});
+roadParticles=createMotionParticles(scene,particleTex,{maxParticles:isLowEnd?180:(isMobile?240:720),maxPointSize:isMobile?96.0:210.0});
 roadParticles.setDrawingHeight(ren.domElement.height||curTargetHeight||720);
 const roadParticleState=createRoadParticleEmitterState();
 const _roadWheels=[{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0}];
 const _roadWheelKeys=['FL','FR','RL','RR'];
-const _roadQualityMult={low:0.58,medium:0.95,high:1.30};
+const _roadQualityMult={low:0.50,medium:isMobile?0.68:0.95,high:isMobile?0.90:1.30};
 const audio=createAudioEngine();
 const sndBtn=$('snd'),lobbySndBtn=$('lobbySndBtn'),hornBtn=$('hornBtn');
 const toggleSound=e=>{
@@ -1517,12 +1495,14 @@ document.addEventListener('visibilitychange',()=>{
     if(frameId){cancelAnimationFrame(frameId);clearTimeout(frameId);frameId=0}
   }else if(!frameId){
     last=performance.now();
+    nextFrameDueMs=0;
     frameId=isSoftwareGl?setTimeout(()=>loop(performance.now()),80):requestAnimationFrame(loop);
   }
 });
 
 const physQuery={
   groundAt:gnd,
+  fastGroundAt:hAt,
   waterAt:(px,pz)=>hAt(px,pz)<WATER,
   waterDepthAt,
   waterSurfaceAt:(px,pz)=>reactiveWater.surfaceAtWorld(px,pz),
@@ -1532,7 +1512,6 @@ const physQuery={
   snowAt:(px,pz,py)=>py>20,
   obstacles:valleyActiveObstacles,
   obstacleGrid:buildObstacleGrid(valleyActiveObstacles,18),
-  smallStones:valleySmallStones,
   activeCollapses,
   damageMult:LEVELS[0].damageMult,
   gripScale:LEVELS[0].gripScale||1.0,
@@ -1555,6 +1534,7 @@ function syncVehicleSpecsToQueries(){
     obbHalfW:car&&car.obbHalfW!==undefined?car.obbHalfW:undefined,
     obbHalfL:car&&car.obbHalfL!==undefined?car.obbHalfL:undefined,
     groundClearance:car&&car.groundClearance!==undefined?car.groundClearance:undefined,
+    substeps:isMobile?4:8,
   };
   Object.assign(physQuery,specFields);
   Object.assign(forestMap.physQuery,specFields);
@@ -1570,6 +1550,9 @@ const cpRing=new T.Mesh(new T.TorusGeometry(6.8,0.42,8,28),cpRingMat);
 cpRing.rotation.x=Math.PI/2;cpRing.position.y=0.95;
 const cpOuterRing=new T.Mesh(new T.TorusGeometry(9.2,0.22,6,28),new T.MeshBasicMaterial({color:0xff9a2e,transparent:true,opacity:0.55,depthWrite:false}));
 cpOuterRing.rotation.x=Math.PI/2;cpOuterRing.position.y=0.72;
+cpRing.scale.set(1,1,1);
+cpOuterRing.scale.set(1,1,1);
+cpPillarMat.opacity=0.22;
 cpBeaconGroup.add(cpPillar,cpRing,cpOuterRing);
 scene.add(cpBeaconGroup);
 const navCompassEl=$('navCompass');
@@ -1628,10 +1611,9 @@ const applyActiveMap=lv=>{
   }
   hemiLight.color.setHex(CINEMATIC_HEMI_SKY);
   hemiLight.groundColor.setHex(CINEMATIC_HEMI_GROUND);
-  hemiLight.intensity=isForest?0.88:0.84;
-  sun.intensity=isForest?1.58:1.88;
+  hemiLight.intensity=isForest?0.56:0.52;
+  sun.intensity=isForest?1.48:1.72;
   sun.color.setHex(CINEMATIC_SUN_COLOR);
-  carGlint.color.setHex(0xfff1d6);
   scene.fog.color.setHex(baseFogCol);
   scene.fog.density=targetDensity;
   reactiveWater.uniforms.uFogColor.value.setHex(baseFogCol);
@@ -1688,10 +1670,15 @@ const mapBg=document.createElement('canvas');mapBg.width=130;mapBg.height=130;
   curves.forEach(c=>bgLine(c.map(p=>[p.x,p.z]),'#7a5c44',1.5));
   lakes.forEach(([a,b,r])=>{bg.fillStyle='#2f7f95';bg.beginPath();bg.arc(...mp(a,b),r*130/700,0,7);bg.fill()});
 }
-let lastMapDraw=0;
+let lastMapDraw=0,_lastMapX=1e9,_lastMapZ=1e9,_lastMapA=1e9,_lastMapCp=-1,_lastMapWorld='';
 function drawMap(force=false,nowMs=0){
-  if(!force&&nowMs-lastMapDraw<100)return;
-  lastMapDraw=nowMs;
+  const elapsed=nowMs-lastMapDraw;
+  if(!force){
+    if(elapsed<150)return;
+    const still=Math.abs(vs.x-_lastMapX)<0.35&&Math.abs(vs.z-_lastMapZ)<0.35&&Math.abs(vs.a-_lastMapA)<0.04&&cpIndex===_lastMapCp&&activeMapId===_lastMapWorld;
+    if(still&&elapsed<420)return;
+  }
+  lastMapDraw=nowMs;_lastMapX=vs.x;_lastMapZ=vs.z;_lastMapA=vs.a;_lastMapCp=cpIndex;_lastMapWorld=activeMapId;
   mg.clearRect(0,0,130,130);
   mg.drawImage(activeMapId==='forest'?forestMap.mapBg:mapBg,0,0);
   const dot=(px,pz,c,r)=>{mg.fillStyle=c;mg.beginPath();mg.arc(...activeMapCoord(px,pz),r,0,7);mg.fill()};
@@ -1717,12 +1704,12 @@ function drawMap(force=false,nowMs=0){
   mg.stroke();
 }
 
-let run=false,drag=null,gas=0,brk=0,L=0,R=0,msg=0,camPos=new T.Vector3(0,12,145),camShake=0,camFov=55,exhaustAcc=0,wasWet=false,prevYaw=0,impactFlash=0;
+let run=false,drag=null,gas=0,brk=0,L=0,R=0,msg=0,camPos=new T.Vector3(0,12,145),camShake=0,camFov=55,_smoothCamSpd=0,wasWet=false,prevYaw=0,impactFlash=0;
 const _want=new T.Vector3();
 const _lookTarget=new T.Vector3();
 const _chasePose={camX:0,camY:0,camZ:0,lookX:0,lookY:0,lookZ:0,fov:55};
 const _crashPose={camX:0,camY:0,camZ:0,lookX:0,lookY:0,lookZ:0,fov:55,active:false,blend:0};
-let wrecked=false,wreckTimer=0,smokeAccum=0,hitVigAmt=0,carWetness=0,carMud=0.16;
+let wrecked=false,wreckTimer=0,hitVigAmt=0,carWetness=0,carMud=0.16,_lastCarWet=-1,_lastCarMud=-1;
 let inLobby=true,lobbyAngle=0.55,lobbyTargetAngle=0.55,lobbyPitch=0.22,lobbyDrag=null;
 const prefersReducedMotion=typeof window!=='undefined'&&window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)').matches:false;
 const crashDirector=createCrashDirectorState({reducedMotion:prefersReducedMotion});
@@ -2238,6 +2225,7 @@ function renderLevelGrid(){
   }
 }
 let _lastPosTxt='',_lastTimerTxt='',_lastTimerLow=false,_lastDistTxt='',_lastSpdTxt='',_lastGearTxt='';
+let _lastHudRpm=-1,_lastHudRed=false,_lastWheelDeg=999,_smoothDt=0.016;
 function updateHudLevelText(){
   const cps=currentLevel.checkpoints;
   const pTxt=`Lv ${currentLevel.id} · ${Math.min(cpIndex,cps.length)}/${cps.length}`;
@@ -2256,6 +2244,7 @@ function updateHudLevelText(){
 }
 let touchGas=0,touchBrk=0,keyGas=0,keyBrk=0;
 function reset(){
+  if(pendingTargetHeight!==null){curTargetHeight=pendingTargetHeight;pendingTargetHeight=null;fit();}
   persistOdometer(true);
   if(vs&&vs.odometerM>0){baseOdometerKm+=vs.odometerM/1000;lastSavedOdoKm=baseOdometerKm;try{localStorage.setItem('kr_odometer_km',baseOdometerKm.toFixed(3))}catch(_){}}
   applyLevelMood(currentLevel);
@@ -2270,7 +2259,7 @@ function reset(){
   _lookTarget.set(sp.x+fx0s*5.2,vs.y+1.55,sp.z+fz0s*5.2);
   camShake=0;camFov=55;cam.fov=55;cam.updateProjectionMatrix();
   tracks.clear();roadParticles.clear();resetRoadParticleEmitterState(roadParticleState);waterFX.reset();navArrow.reset();wasWet=false;prevYaw=vs.a;impactFlash=0;carWetness=0;carMud=activeMapId==='forest'?0.34:0.16;
-  wrecked=false;wreckTimer=0;smokeAccum=0;hitVigAmt=0;
+  wrecked=false;wreckTimer=0;hitVigAmt=0;_lastCarWet=-1;_lastCarMud=-1;
   resetCrashDirector(crashDirector,{reducedMotion:prefersReducedMotion});
   _prevCrashMode=CRASH_MODES.NONE;
   _wasCrashCamActive=false;_prevCamCarValid=false;
@@ -2299,9 +2288,6 @@ function reset(){
   if(activeMapId==='forest')forestMap.configureLevel(currentLevel);
   else configureValleyCourse(currentLevel);
   for(const b of branchPool){b.active=false;b.m.visible=false}
-  bendCells.forEach(arr=>arr.forEach(it=>{
-    if(it.crushed){it.crushed=false;it.rx=it.rz=it.rvx=it.rvz=0;it.active=false;dm.position.set(it.x,it.h,it.z);dm.scale.setScalar(it.s);dm.rotation.set(0,it.rotY,0);dm.updateMatrix();for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);it.ms[m].instanceMatrix.needsUpdate=true}}
-  }));
   updateHudLevelText();
   drawMap(true,performance.now());
 }
@@ -2336,6 +2322,29 @@ function recoverVehicle(){
   _wasCrashCamActive=false;_prevCamCarValid=false;
   drawMap(true,performance.now());
 }
+function resetLobbyCarPose(){
+  car.root.position.set(0,COM_LOCAL_Y+0.025,0);
+  car.root.rotation.set(0,0,0);
+  car.body.position.y=car.bodyRestY-COM_LOCAL_Y+(car.liftOffsetY||0);
+  car.body.rotation.set(0,0,0);
+  car.body.scale.set(1,1,1);
+  car.setCrackStage(0);
+  car.headlightMat.emissiveIntensity=1.65;
+  car.brakeLightMat.emissiveIntensity=0.45;
+  car.reverseLightMat.emissiveIntensity=0;
+  for(const key of ['FL','FR','RL','RR']){
+    const w=car.wheels[key];
+    w.mount.position.y=w.baseY-COM_LOCAL_Y;
+    w.mount.rotation.z=0;
+    if(key==='FL'||key==='FR')w.steerPivot.rotation.y=0;
+  }
+  if(car.axles){
+    car.axles.front.position.y=0.52-COM_LOCAL_Y;
+    car.axles.front.rotation.z=0;
+    car.axles.rear.position.y=0.52-COM_LOCAL_Y;
+    car.axles.rear.rotation.z=0;
+  }
+}
 function openLobby(){
   run=false;
   inLobby=true;
@@ -2347,6 +2356,7 @@ function openLobby(){
   reset();
   setGarageOpen(false);
   showroom.mountCar(car.root,COM_LOCAL_Y+0.025);
+  resetLobbyCarPose();
   lobbyAngle=Math.PI-0.58;
   lobbyTargetAngle=lobbyAngle;
   lobbyPitch=0.18;
@@ -2377,6 +2387,9 @@ function startLevel(id,opts={}){
   setRaceUiVisible(true);
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
   reset();
+  shadowDirty=true;
+  nextFrameDueMs=0;
+  resetGpuScaler(gpuScaler,2.0);
   run=true;
   document.body.dataset.state='playing';
   audio.setEngineOn(true,{playSound:true});
@@ -2498,11 +2511,13 @@ const selectVehicle=(id,playSfx=true)=>{
   car.resetDamage();
   if(inLobby){
     showroom.mountCar(car.root,COM_LOCAL_Y+0.025);
+    resetLobbyCarPose();
   }else{
     car.root.position.copy(prevRoot.position);
     car.root.quaternion.copy(prevRoot.quaternion);
     car.root.visible=true;
   }
+  _lastCarWet=carWetness;_lastCarMud=carMud;
   car.setEnvironmentState(carWetness,carMud);
   applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
   mountCockpitOnActiveCar();
@@ -2590,7 +2605,7 @@ const down=(id,t,forcedKind=null)=>{
   if(!run||wrecked)return;
   const x=sx(t);
   let kind=forcedKind||hitPedalKind(t.clientX,t.clientY,26);
-  if(kind==='none'&&x<width()*0.52)kind='steer';
+  if(kind==='none'&&x>width()*0.48)kind='steer';
   if(kind==='none')return;
   // Commit control + visual state synchronously FIRST before touching audio/fullscreen
   fingers.set(id,{kind,x,cx:t.clientX,cy:t.clientY,turn:vs.st*180,ang:kind==='steer'?angle(t):0});
@@ -2607,14 +2622,7 @@ const move=(id,t)=>{
   }
   if(!run)return;
   let f=fingers.get(id);
-  if(!f){
-    const pk=hitPedalKind(t.clientX,t.clientY,16);
-    if(pk==='none')return;
-    f={kind:pk,x:sx(t),cx:t.clientX,cy:t.clientY,turn:vs.st*180,ang:0};
-    fingers.set(id,f);
-    update();
-    return;
-  }
+  if(!f)return;
   f.x=sx(t);f.cx=t.clientX;f.cy=t.clientY;
   if(f.kind==='steer'){
     const n=angle(t),d=((n-f.ang+540)%360)-180;f.ang=n;f.turn=clamp(f.turn+d,-180,180);
@@ -2658,7 +2666,7 @@ const eachMove=fn=>e=>{
   let any=false;
   for(const t of e.changedTouches){
     const k=touchKey(t);
-    if(fingers.has(k)||(lobbyDrag&&lobbyDrag.id===k)||(run&&!inLobby&&hitPedalKind(t.clientX,t.clientY,16)!=='none')){
+    if(fingers.has(k)||(lobbyDrag&&lobbyDrag.id===k)){
       any=true;fn(k,t);
     }
   }
@@ -2683,6 +2691,7 @@ stage.addEventListener('pointerdown',e=>{
 });
 window.addEventListener('pointermove',e=>{
   if(e.pointerType==='touch')return;
+  if(e.buttons===0&&!fingers.has(ptrKey(e))&&!(lobbyDrag&&lobbyDrag.id===ptrKey(e)))return;
   move(ptrKey(e),e);
 });
 for(const n of['pointerup','pointercancel']){
@@ -2746,36 +2755,24 @@ function afterDraw(cb){
 
 function loop(now=performance.now()){
  if(document.hidden){frameId=0;return}
- frameTick++;
  const rawMs=now-last;
+ const targetFrameMs=resolveTargetFrameMs({isSoftwareGl,isMobile,inLobby});
+ const pace=checkFramePacing(now,nextFrameDueMs,targetFrameMs,1.5);
+ if(!pace.render){
+   frameId=requestAnimationFrame(loop);
+   return;
+ }
+ nextFrameDueMs=pace.nextDueMs;
+ const workStartMs=performance.now();
+ frameTick++;
  const realDt=Math.min(Math.max(rawMs,1)/1000,.05);last=now;
  const simDt=(!inLobby&&run)?resolveCrashSimDt(realDt,crashDirector):realDt;
  const tSecNow=now*0.001;
  // Dedicated 3D Showroom & Garage studio render loop (zero race-world CPU/GPU load!)
  if(inLobby){
+   if(ren.shadowMap.autoUpdate)ren.shadowMap.autoUpdate=false;
    _wasCrashCamActive=false;_prevCamCarValid=false;
    showroom.update(realDt,{isGarage:garageOpen,autoSpin:!lobbyDrag});
-   car.root.position.set(0,COM_LOCAL_Y+0.025,0);
-   car.root.rotation.set(0,0,0);
-   car.body.position.y=car.bodyRestY-COM_LOCAL_Y+(car.liftOffsetY||0);
-   car.body.rotation.set(0,0,0);
-   car.body.scale.set(1,1,1);
-   car.setCrackStage(0);
-   car.headlightMat.emissiveIntensity=1.65;
-   car.brakeLightMat.emissiveIntensity=0.45;
-   car.reverseLightMat.emissiveIntensity=0;
-   for(const key of ['FL','FR','RL','RR']){
-     const w=car.wheels[key];
-     w.mount.position.y=w.baseY-COM_LOCAL_Y;
-     w.mount.rotation.z=0;
-     if(key==='FL'||key==='FR')w.steerPivot.rotation.y=0;
-   }
-   if(car.axles){
-     car.axles.front.position.y=0.52-COM_LOCAL_Y;
-     car.axles.front.rotation.z=0;
-     car.axles.rear.position.y=0.52-COM_LOCAL_Y;
-     car.axles.rear.rotation.z=0;
-   }
    lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-realDt*8));
    const isCompactH=(tall?innerWidth:innerHeight)<480;
    const orbitR=garageOpen?(isCompactH?9.2:8.6):8.4;
@@ -3002,12 +2999,6 @@ function loop(now=performance.now()){
      syncCinemaUi();
    }
  }
- // Static checkpoint beacon (fully still world — zero live pulsing animation)
- if(cpBeaconGroup.visible){
-   cpRing.scale.set(1,1,1);
-   cpOuterRing.scale.set(1,1,1);
-   cpPillarMat.opacity=0.22;
- }
  // Animate active single-object rigid impacts (10-20s displaced hold -> smooth auto-return to original spot)
  for(let i=activeCollapses.length-1;i>=0;i--){
    const o=activeCollapses[i];
@@ -3112,7 +3103,8 @@ function loop(now=performance.now()){
      }
    }
  }
- wh.style.transform='rotate('+(drag!==null?drag:vs.st)*180+'deg)';
+ const wDeg=Math.round((drag!==null?drag:vs.st)*180);
+ if(wDeg!==_lastWheelDeg){_lastWheelDeg=wDeg;wh.style.transform='rotate('+wDeg+'deg)';}
  const fx=Math.sin(vs.a),fz=-Math.cos(vs.a),rx=-fz,rz=fx;
 
  // Sync realistic composite 4x4 jeep, articulated damage panels, windshield cracks (static, no live pulsing)
@@ -3255,7 +3247,10 @@ function loop(now=performance.now()){
  if(vs.surface==='mud'&&absSpd>0.5)carMud=Math.min(1.0,carMud+simDt*(activeMapId==='forest'?0.52:0.35));
  else if(isWet&&absSpd>0.8)carMud=Math.max(0.10,carMud-simDt*0.42);
  else if(run&&absSpd>4.0)carMud=Math.min(0.68,carMud+simDt*(activeMapId==='forest'?0.032:0.015));
- if(car.setEnvironmentState)car.setEnvironmentState(carWetness,carMud);
+ if(car.setEnvironmentState&&(Math.abs(carWetness-_lastCarWet)>0.005||Math.abs(carMud-_lastCarMud)>0.005)){
+   _lastCarWet=carWetness;_lastCarMud=carMud;
+   car.setEnvironmentState(carWetness,carMud);
+ }
 
  // Rear-tire road particles (dust plumes + ballistic dirt/gravel/mud/snow/water clods thrown backward)
  if(run&&!inLobby&&!levelComplete&&!timeUp){
@@ -3269,7 +3264,7 @@ function loop(now=performance.now()){
      const wz=vs.z+rz*wxBase-fz*wzBase;
      _roadWheels[wi].x=wx;
      _roadWheels[wi].z=wz;
-     _roadWheels[wi].y=activeGnd(wx,wz);
+     _roadWheels[wi].y=activeHAt(wx,wz);
    }
    emitRoadParticles(roadParticleState,simDt,{
      active:true,
@@ -3289,11 +3284,9 @@ function loop(now=performance.now()){
      qualityMult:_roadQualityMult[qualityPreset]||1.0,
    },roadParticles.spawn);
  }
- roadParticles.update(simDt,activeGnd);
+ roadParticles.update(simDt,activeHAt);
 
- // Fully still world: unrelated dust/mud/smoke particles remain disabled (road tire particles + water live)
- // Fully still vegetation & prayer flags (zero live bending, fluttering, or exhaust smoke)
- activeBent.length=0;
+
 
  // Live 3D Lobby orbit camera OR Chase Cam / CrashDirector Cinematic Camera with multi-point terrain clearance
  if(inLobby){
@@ -3310,8 +3303,9 @@ function loop(now=performance.now()){
    cam.lookAt(vs.x,vs.y+(garageOpen?0.52:1.32),vs.z);
    if(Math.abs(cam.fov-50)>0.1){cam.fov+=(50-cam.fov)*(1-Math.exp(-realDt*4));cam.updateProjectionMatrix()}
  }else{
-   const chaseWantFov=55+Math.min(7.5,Math.abs(vs.v)*0.22);
-   const pullback=9.8+Math.min(2.2,Math.abs(vs.v)*0.065)+(vs.airborne?1.0:0);
+   _smoothCamSpd+=(Math.abs(vs.v)-_smoothCamSpd)*(1-Math.exp(-realDt*3.5));
+   const chaseWantFov=55+Math.min(7.5,_smoothCamSpd*0.22);
+   const pullback=9.8+Math.min(2.2,_smoothCamSpd*0.065)+(vs.airborne?1.0:0);
    _chasePose.camX=vs.x-fx*pullback;
    _chasePose.camY=vs.y+4.65+vs.sus*0.32+(vs.airborne?0.55:0);
    _chasePose.camZ=vs.z-fz*pullback;
@@ -3386,16 +3380,20 @@ function loop(now=performance.now()){
 
      camShake*=Math.exp(-realDt*8.5);
      const shakeAmt=prefersReducedMotion?0:camShake*0.18;
-     cam.position.set(
-       _intEyeWorld.x+(Math.random()-.5)*shakeAmt,
-       _intEyeWorld.y+(Math.random()-.5)*shakeAmt,
-       _intEyeWorld.z+(Math.random()-.5)*shakeAmt
-     );
+     if(shakeAmt>0.002){
+       cam.position.set(
+         _intEyeWorld.x+(Math.random()-.5)*shakeAmt,
+         _intEyeWorld.y+(Math.random()-.5)*shakeAmt,
+         _intEyeWorld.z+(Math.random()-.5)*shakeAmt
+       );
+     }else{
+       cam.position.copy(_intEyeWorld);
+     }
      cam.quaternion.copy(_intBodyQuat);
      const baseIntFov=cam.aspect<1?76:60;
      const intFov=baseIntFov+Math.min(7,Math.abs(vs.v)*0.15);
      camFov+=(intFov-camFov)*(1-Math.exp(-realDt*6.5));
-     if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix();}
+     if(Math.abs(cam.fov-camFov)>0.18){cam.fov=camFov;cam.updateProjectionMatrix();}
      if(Math.abs(cam.near-0.15)>0.01){cam.near=0.15;cam.updateProjectionMatrix();}
      _wasCrashCamActive=false;
      _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
@@ -3432,59 +3430,105 @@ function loop(now=performance.now()){
          camPos.x+=dvx;camPos.y+=dvy;camPos.z+=dvz;
          _lookTarget.x+=dvx;_lookTarget.y+=dvy;_lookTarget.z+=dvz;
        }
+     }else if(_prevCamCarValid){
+       // Carry chase camera & look target 1:1 with vehicle translation to eliminate back-and-forth rubber-banding!
+       const dvx=vs.x-_prevCamCarX,dvy=vs.y-_prevCamCarY,dvz=vs.z-_prevCamCarZ;
+       if(dvx*dvx+dvy*dvy+dvz*dvz<100){
+         camPos.x+=dvx;camPos.y+=dvy;camPos.z+=dvz;
+         _lookTarget.x+=dvx;_lookTarget.y+=dvy;_lookTarget.z+=dvz;
+       }else{
+         camPos.set(targetCamX,targetCamY,targetCamZ);
+         _lookTarget.set(targetLookX,targetLookY,targetLookZ);
+       }
      }
      _wasCrashCamActive=_crashPose.active;
      _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
 
-     camFov+=(wantFov-camFov)*(1-Math.exp(-realDt*7.2));
-     if(Math.abs(cam.fov-camFov)>0.05){cam.fov=camFov;cam.updateProjectionMatrix()}
+     // Use actual realDt (never lagged _smoothDt) so damped relative offset stays locked with zero pulsing
+     const cDt=realDt;
+     camFov+=(wantFov-camFov)*(1-Math.exp(-cDt*6.0));
+     if(Math.abs(cam.fov-camFov)>0.18){cam.fov=camFov;cam.updateProjectionMatrix()}
 
      _want.set(targetCamX,targetCamY,targetCamZ);
-     camPos.lerp(_want,1-Math.exp(-realDt*camRate));
+     camPos.lerp(_want,1-Math.exp(-cDt*(_crashPose.active?18.0:10.5)));
      camPos.y=Math.max(camPos.y,activeHAt(camPos.x,camPos.z)+(_crashPose.active?1.25:1.85));
 
-     const lookLerp=1-Math.exp(-realDt*(_crashPose.active?24.0:9.0));
+     const lookLerp=1-Math.exp(-cDt*(_crashPose.active?24.0:14.0));
      _lookTarget.x+=(targetLookX-_lookTarget.x)*lookLerp;
      _lookTarget.y+=(targetLookY-_lookTarget.y)*lookLerp;
      _lookTarget.z+=(targetLookZ-_lookTarget.z)*lookLerp;
 
      camShake*=Math.exp(-realDt*7.5);
      const shakeAmt=prefersReducedMotion?0:camShake;
-     const shX=(Math.random()-.5)*shakeAmt*0.85,shY=(Math.random()-.5)*shakeAmt*0.7;
-     cam.position.set(camPos.x+shX,camPos.y+shY,camPos.z);
+     if(shakeAmt>0.002){
+       cam.position.set(camPos.x+(Math.random()-.5)*shakeAmt*0.85,camPos.y+(Math.random()-.5)*shakeAmt*0.7,camPos.z);
+     }else{
+       cam.position.copy(camPos);
+     }
      cam.lookAt(_lookTarget);
    }
  }
 
- // Texel-snapped real-time sun shadow frustum tracking the active vehicle cleanly
- if(sun.castShadow){
-   const curMapW=sun.shadow.mapSize.width||1024;
-   const curHalf=(sun.shadow.camera.right-sun.shadow.camera.left)*0.5||curShadowRange;
-   const texel=(curHalf*2)/curMapW;
-   const sxSnap=Math.round(vs.x/texel)*texel;
-   const sySnap=Math.round(vs.y/texel)*texel;
-   const szSnap=Math.round(vs.z/texel)*texel;
-   sun.target.position.set(sxSnap,sySnap,szSnap);
-   sun.position.set(sxSnap+sunVec.x,sySnap+sunVec.y,szSnap+sunVec.z);
-   sun.target.updateMatrixWorld();
- }
- carGlint.position.set(vs.x+sunDir.x*6.2,vs.y+3.3,vs.z+sunDir.z*6.2);
- // Fully still world: ONLY water & waterfalls simulate live strictly inside active render distance
+ // ── Phase 3: Synchronized Camera-Anchored Visibility (zero alternating-frame flipbook switching) ──
  const isForestNow=activeMapId==='forest';
- const waterSimDist=isForestNow?380:380;
- const nearestRiverDist=isForestNow
-   ?forestMap.riverDistAt(vs.x,vs.z)
-   :Math.min(Math.abs(vs.z-riverZ(vs.x)),Math.abs(vs.x-streamX(vs.z)),...lakes.map(([a,b,r])=>Math.max(0,Math.hypot(vs.x-a,vs.z-b)-r)));
- sharedWindTime.value=0;
+ if(!isForestNow){
+   cam.updateMatrixWorld();
+   _lodProj.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+   _lodFrustum.setFromProjectionMatrix(_lodProj);
+   for(let i=0;i<streamChunks.length;i++){
+     const ch=streamChunks[i];
+     const inF=_lodFrustum.intersectsSphere(ch.sphere);
+     const lod=classifyChunkLod({
+       cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
+       focusX:cam.position.x,focusZ:cam.position.z,
+       nearDist:isLowEnd?48:(isMobile?62:76),
+       midDist:isLowEnd?290:(isMobile?340:395),
+       prevLod:ch.lod,hysteresis:20,distScale:curVegDistScale,inFrustum:inF,
+     });
+     const dist=Math.hypot(ch.cx-cam.position.x,ch.cz-cam.position.z);
+     _treeTargets[i].lod=lod;
+     _treeTargets[i].dist=dist;
+   }
+   stepStreamingBudget(streamChunks,_treeTargets,isMobile?10:14);
+   for(let i=0;i<streamChunks.length;i++){
+     const ch=streamChunks[i];
+     const showNear=!ch.alwaysMid&&ch.lod===LOD_NEAR;
+     const showMid=ch.alwaysMid?(ch.lod===LOD_NEAR||ch.lod===LOD_MID):(ch.lod===LOD_MID);
+     const nearShadow=!isMobile&&!isLowEnd&&!isLowRam&&sun.castShadow&&showNear&&Math.hypot(ch.cx-vs.x,ch.cz-vs.z)<=curShadowRange+16;
+     for(let m=0;m<ch.nearMeshes.length;m++){
+       const nm=ch.nearMeshes[m];
+       nm.visible=ch.alwaysMid?showMid:showNear;
+       if(nm.castShadow!==nearShadow)nm.castShadow=nearShadow;
+     }
+     ch.midMesh.visible=showMid;
+   }
+   for(let i=0;i<lodChunks.length;i++){
+     const ch=lodChunks[i];
+     const limit=ch.maxDist*1.38*curVegDistScale;
+     const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
+     ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
+   }
+   if(valleyFixedStones&&valleyFixedStones.update)valleyFixedStones.update(cam,_lodFrustum,220*curVegDistScale);
+   valleyDenseField.update(cam,_lodFrustum,null,curVegDistScale,vs,curShadowRange);
+   valleyProps.update(cam,_lodFrustum,curVegDistScale);
+ }
+ // ── Phase 4: Water, Audio & Fog Sync ──
+ const waterSimDist=380;
+ let nearestRiverDist=0;
+ if(isForestNow){
+   nearestRiverDist=forestMap.riverDistAt(vs.x,vs.z);
+ }else{
+   nearestRiverDist=Math.min(Math.abs(vs.z-riverZ(vs.x)),Math.abs(vs.x-streamX(vs.z)));
+   for(let li=0;li<lakes.length;li++){
+     const lk=lakes[li];
+     const ld=Math.max(0,Math.hypot(vs.x-lk[0],vs.z-lk[1])-lk[2]);
+     if(ld<nearestRiverDist)nearestRiverDist=ld;
+   }
+ }
  if(!isForestNow){
    const nearWater=nearestRiverDist<=waterSimDist;
-   const nearWf=Math.hypot(vs.x-fx0,vs.z-40)<=waterSimDist;
-   if(nearWf){
+   if(Math.hypot(vs.x-fx0,vs.z-40)<=waterSimDist){
      valleyWfMat.uniforms.uTime.value=tSecNow;
-     if((frameTick%(isMobile?3:2))===0){
-       const fallStep=simDt*(isMobile?3.6:2.4);
-       const q2=fall.attributes.position;for(let i=0;i<q2.count;i++){const h=q2.getY(i)-fallStep;q2.setY(i,h<0?1:h)}q2.needsUpdate=true;drops.scale.y=cliff.position.y+6;
-     }
    }
    reactiveWater.update(tSecNow,vs.x,vs.z,fx,fz,vs.v,isWet,curDepth,vs.st,simDt,gnd,WHEEL_OFFSETS,nearWater);
  }
@@ -3510,12 +3554,86 @@ function loop(now=performance.now()){
  tracks.mesh.material.uniforms.uFogColor.value.copy(scene.fog.color);
  tracks.mesh.material.uniforms.uFogDensity.value=scene.fog.density;
  if(isForestNow){
-   forestMap.update(simDt,tSecNow,cam,vs,curVegDistScale,scene.fog.color,scene.fog.density);
+   forestMap.update(simDt,tSecNow,cam,vs,curVegDistScale,scene.fog.color,scene.fog.density,curShadowRange);
  }else{
    reactiveWater.uniforms.uFogColor.value.copy(scene.fog.color);
    reactiveWater.uniforms.uFogDensity.value=scene.fog.density;
    valleyWfMat.uniforms.uFogColor.value.copy(scene.fog.color);
    valleyWfMat.uniforms.uFogDensity.value=scene.fog.density;
+ }
+ // ── Phase 5: Texel-snapped stepped sun shadow frustum tracking ──
+ if(sun.castShadow){
+   const wantAutoUpdate=curShadowStep<=1;
+   if(ren.shadowMap.autoUpdate!==wantAutoUpdate)ren.shadowMap.autoUpdate=wantAutoUpdate;
+   const movedFar=Math.hypot(vs.x-lastShadowX,vs.z-lastShadowZ)>3.0;
+   const refreshShadow=wantAutoUpdate||shadowDirty||movedFar||(frameTick%curShadowStep)===0;
+   if(refreshShadow){
+     const curMapW=sun.shadow.mapSize.width||512;
+     const curHalf=(sun.shadow.camera.right-sun.shadow.camera.left)*0.5||curShadowRange;
+     const texel=(curHalf*2)/curMapW;
+     const sxSnap=Math.round(vs.x/texel)*texel;
+     const sySnap=Math.round(vs.y/texel)*texel;
+     const szSnap=Math.round(vs.z/texel)*texel;
+     sun.target.position.set(sxSnap,sySnap,szSnap);
+     sun.position.set(sxSnap+sunVec.x,sySnap+sunVec.y,szSnap+sunVec.z);
+     sun.target.updateMatrixWorld();
+     lastShadowX=vs.x;lastShadowZ=vs.z;
+     shadowDirty=false;
+     if(!wantAutoUpdate)ren.shadowMap.needsUpdate=true;
+   }
+ }
+ // ── Phase 6: Adaptive GPU Scaler & Low-Frequency HUD Updates ──
+ const turnRate=((vs.a-prevYaw)/Math.max(realDt,0.008));
+ prevYaw=vs.a;
+ if(!isSoftwareGl&&qualityPreset!=='low'&&run&&!inLobby){
+   const gRes=stepGpuScaler(gpuScaler,rawMs,{targetFrameMs,workMs:prevFrameWorkMs});
+   const curBypass=post&&post.isBypassed?post.isBypassed():false;
+   if(optVigEl){
+     const wantVig=curBypass?(impactFlash>0.05?'0.85':'1'):'0';
+     if(wantVig!==_lastOptVig){_lastOptVig=wantVig;optVigEl.style.opacity=wantVig;}
+   }
+   if(gRes.changed){
+     const presetCfg=QUALITY_PRESETS[qualityPreset];
+     curVegDistScale=Math.min(presetCfg.vegScale,gRes.settings.vegDistScale||1.0);
+     curShadowRange=Math.min(presetCfg.shadowRange,gRes.settings.shadowRange||presetCfg.shadowRange);
+     curShadowStep=presetCfg.shadowStep||1;
+     if(sun.castShadow){
+       ren.shadowMap.autoUpdate=curShadowStep<=1;
+       shadowDirty=true;
+       sun.shadow.camera.left=-curShadowRange;
+       sun.shadow.camera.right=curShadowRange;
+       sun.shadow.camera.top=curShadowRange;
+       sun.shadow.camera.bottom=-curShadowRange;
+       sun.shadow.camera.updateProjectionMatrix();
+     }
+     if(post){
+       // Lock postBypass to presetCfg mid-session to avoid toneMapping flips & synchronous shader recompiles
+       post.setQuality({
+         blurSamples:Math.min(presetCfg.blurSamples,gRes.settings.blurSamples||presetCfg.blurSamples),
+         bloomEnabled:presetCfg.bloom&&Boolean(gRes.settings.bloomEnabled),
+         postBypass:presetCfg.postBypass,
+       });
+     }
+     const nextH=Math.min(presetCfg.maxHeight,gRes.settings.targetHeight||720);
+     if(nextH!==curTargetHeight){
+       // Apply resolution step-downs immediately so high-speed heat/lag drops right away
+       if(nextH<curTargetHeight){
+         curTargetHeight=nextH;
+         pendingTargetHeight=null;
+         fit();
+       }else{
+         pendingTargetHeight=nextH;
+       }
+     }
+   }
+   if(pendingTargetHeight!==null&&(!run||inLobby||Math.abs(vs.v)<2.5)){
+     curTargetHeight=pendingTargetHeight;
+     pendingTargetHeight=null;
+     fit();
+   }
+ }else if(optVigEl&&_lastOptVig!=='1'){
+   _lastOptVig='1';
+   optVigEl.style.opacity='1';
  }
  updateHudLevelText();
  const kmhNum=Math.min(activeVehicleSpecs.maxSpeedKmh||230,Math.round(Math.abs(vs.v)*3.6));
@@ -3531,8 +3649,16 @@ function loop(now=performance.now()){
    const gSpan=maxK/5;
    const inGearFrac=vs.reversing?Math.min(1,kmhNum/38):clamp((kmhNum-(gNum-1)*gSpan)/Math.max(14,gSpan),0,1.05);
    const hudRpmNorm=clamp(0.10+inGearFrac*0.80+(vs.throttle||0)*0.12,0.08,1.0);
-   hudRpmFillEl.style.width=Math.round(hudRpmNorm*100)+'%';
-   hudRpmFillEl.classList.toggle('redline',hudRpmNorm>0.84);
+   const rpmPct=Math.round(hudRpmNorm*100);
+   if(rpmPct!==_lastHudRpm){
+     _lastHudRpm=rpmPct;
+     hudRpmFillEl.style.transform='scaleX('+(rpmPct*0.01).toFixed(2)+')';
+   }
+   const isRed=hudRpmNorm>0.84;
+   if(isRed!==_lastHudRed){
+     _lastHudRed=isRed;
+     hudRpmFillEl.classList.toggle('redline',isRed);
+   }
  }
  // Live Interior Cockpit Instrument Cluster updates (zero DOM thrash when in chase cam)
  if(cameraMode==='interior'&&!inLobby&&run&&!wrecked){
@@ -3573,58 +3699,8 @@ function loop(now=performance.now()){
    }
  }
  impactFlash*=Math.exp(-realDt*4.5);
- // Predictive road-ahead chunk streaming with extended far render distance
- if(!isForestNow&&((frameTick&1)===0||frameTick<4)){
-   cam.updateMatrixWorld();
-   _lodProj.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
-   _lodFrustum.setFromProjectionMatrix(_lodProj);
-   const predFocus=computePredictiveFocus(vs.x,vs.z,vs.vx,vs.vz,vs.a,2.05,58);
-   for(let i=0;i<streamChunks.length;i++){
-     const ch=streamChunks[i];
-     const inF=_lodFrustum.intersectsSphere(ch.sphere);
-     const lod=classifyChunkLod({
-       cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
-       focusX:predFocus.x,focusZ:predFocus.z,
-       nearDist:isLowEnd?34:(isMobile?44:58),
-       midDist:isLowEnd?270:(isMobile?325:390),
-       prevLod:ch.lod,hysteresis:14,distScale:curVegDistScale,inFrustum:inF,
-     });
-     const dist=Math.min(Math.hypot(ch.cx-cam.position.x,ch.cz-cam.position.z),Math.hypot(ch.cx-predFocus.x,ch.cz-predFocus.z));
-     _treeTargets[i].lod=lod;
-     _treeTargets[i].dist=dist;
-   }
-   stepStreamingBudget(streamChunks,_treeTargets,isMobile?6:8);
-   for(let i=0;i<streamChunks.length;i++){
-     const ch=streamChunks[i];
-     const showNear=!ch.alwaysMid&&ch.lod===LOD_NEAR;
-     const showMid=ch.alwaysMid?(ch.lod===LOD_NEAR||ch.lod===LOD_MID):(ch.lod===LOD_MID);
-     for(let m=0;m<ch.nearMeshes.length;m++)ch.nearMeshes[m].visible=ch.alwaysMid?showMid:showNear;
-     ch.midMesh.visible=showMid;
-   }
-   for(let i=0;i<lodChunks.length;i++){
-     const ch=lodChunks[i];
-     const limit=ch.maxDist*1.38*curVegDistScale;
-     const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
-     ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
-   }
-   valleyDenseField.update(cam,_lodFrustum,predFocus,curVegDistScale);
- }
- // Adaptive GPU resolution governor capped cleanly to user quality preset
- const turnRate=((vs.a-prevYaw)/Math.max(realDt,0.008));
- prevYaw=vs.a;
- if(!isSoftwareGl&&qualityPreset!=='low'){
-   const gRes=stepGpuScaler(gpuScaler,rawMs);
-   if(gRes.changed){
-     const presetCfg=QUALITY_PRESETS[qualityPreset];
-     curVegDistScale=Math.min(presetCfg.vegScale,gRes.settings.vegDistScale||1.0);
-     const nextH=Math.min(presetCfg.maxHeight,gRes.settings.targetHeight||720);
-     if(nextH!==curTargetHeight&&absSpd<=6){
-       curTargetHeight=nextH;
-       fit();
-     }
-   }
- }
  drawMap(false,now);
+ // ── Phase 7: Render ──
  skyDome.position.copy(cam.position);
  const rawMb=computeMotionBlurParams({
    speed:run&&!inLobby?vs.v:0,
@@ -3639,6 +3715,7 @@ function loop(now=performance.now()){
    focalRadius:Math.max(0.20,rawMb.focalRadius),
  };
  post.render(scene,cam,mbParams,impactFlash*0.38);
+ prevFrameWorkMs=performance.now()-workStartMs;
  if(isSoftwareGl)afterDraw(()=>loop(performance.now()));
  else frameId=requestAnimationFrame(loop)}
 if(isSoftwareGl)frameId=setTimeout(()=>loop(performance.now()),0);

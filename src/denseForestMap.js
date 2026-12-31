@@ -257,9 +257,6 @@ export function createDenseForestMap(scene, opts) {
     puddleMap,
     stoneModels = [],
     envModels,
-    sharedWindTime = { value: 0 },
-    contactAOGeo,
-    contactAOMat,
     fogNear = 36,
     fogFar = 148,
     ensureUV2 = (g) => g,
@@ -426,9 +423,9 @@ export function createDenseForestMap(scene, opts) {
     roughnessMap: terrainTex ? terrainTex.roughnessMap : null,
     roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.24,
+    envMapIntensity: 0.06,
   });
-  applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.06, snowHeight: 25.0, snowBand: 4.5 });
+  applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.06, snowHeight: 25.0, snowBand: 4.5, compactNoise: isMobile || isLowEnd });
   const land = new THREE.Mesh(tg, landMat);
   land.receiveShadow = true;
   group.add(land);
@@ -458,9 +455,6 @@ export function createDenseForestMap(scene, opts) {
     segments: isLowEnd ? 52 : (isMobile ? 64 : 104),
     depthRes: isLowEnd ? 128 : 256,
   });
-  if (water.uniforms && water.uniforms.uHasReflection) {
-    water.uniforms.uHasReflection.value = 0.0;
-  }
 
   // ── 4. Standing glossy brown mud bog puddle planes inside every mud pit (flush on unified terrain) ──
   const bogPuddleMat = new THREE.MeshStandardMaterial({
@@ -586,7 +580,30 @@ export function createDenseForestMap(scene, opts) {
     wfPts.push(3.5 + rngWf() * 7.5, rngWf() * 4.5, -1.5 + rngWf() * 5.0);
   }
   wfSprayGeo.setAttribute('position', new THREE.Float32BufferAttribute(wfPts, 3));
-  const wfSprayMat = new THREE.PointsMaterial({ color: 0xe6f4ec, size: 1.45, transparent: true, opacity: 0.42, depthWrite: false });
+  const wfSprayMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: wfUniforms.uTime,
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      void main() {
+        vec3 p = position;
+        p.y = mod(p.y + uTime * 1.4, 4.6);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = clamp(240.0 / max(-mv.z, 0.5), 1.5, 18.0);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        gl_FragColor = vec4(0.902, 0.957, 0.925, (1.0 - d * 2.0) * 0.42);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+  });
   const wfSpray = new THREE.Points(wfSprayGeo, wfSprayMat);
   archGroup.add(wfSpray);
   group.add(archGroup);
@@ -679,19 +696,21 @@ export function createDenseForestMap(scene, opts) {
         ? new THREE.InstancedMesh(treeAsset.leafGeo, treeAsset.leafMat, cnt)
         : null;
       const midM = new THREE.InstancedMesh(treeAsset.lodGeo, treeAsset.lodMat, cnt);
-      trunkM.castShadow = !isLowRam;
+      trunkM.castShadow = false;
       trunkM.receiveShadow = true;
       trunkM.frustumCulled = false;
       trunkM.visible = false;
       group.add(trunkM, midM);
       if (folM) {
-        folM.castShadow = !isLowRam;
-        folM.receiveShadow = true;
+        folM.castShadow = false;
+        folM.receiveShadow = false;
         if (treeAsset.depthMat) folM.customDepthMaterial = treeAsset.depthMat;
         folM.frustumCulled = false;
         folM.visible = false;
         group.add(folM);
       }
+      midM.castShadow = false;
+      midM.receiveShadow = false;
       midM.frustumCulled = false;
       midM.visible = true;
 
@@ -779,16 +798,16 @@ export function createDenseForestMap(scene, opts) {
     hAt,
     solid,
     chunkSize: 72,
-    pineLodDist: isLowEnd ? 92 : (isMobile ? 115 : 138),
-    pineDist: isLowEnd ? 265 : (isMobile ? 320 : 385),
-    fernSmallDist: isLowEnd ? 84 : (isMobile ? 106 : 132),
-    fernTallDist: isLowEnd ? 128 : (isMobile ? 156 : 186),
-    grassDist: isLowEnd ? 58 : (isMobile ? 76 : 104),
-    propDist: isLowEnd ? 135 : (isMobile ? 165 : 195),
+    pineLodDist: isLowEnd ? 135 : (isMobile ? 168 : 185),
+    pineDist: isLowEnd ? 290 : (isMobile ? 350 : 385),
+    fernSmallDist: isLowEnd ? 92 : (isMobile ? 116 : 138),
+    fernTallDist: isLowEnd ? 130 : (isMobile ? 160 : 188),
+    grassDist: isLowEnd ? 68 : (isMobile ? 88 : 108),
+    propDist: isLowEnd ? 140 : (isMobile ? 170 : 195),
     registerSolidLogs: true,
     stoneModels,
-    contactAOMat,
-    castSh: !isLowRam,
+    castSh: !isMobile && !isLowRam,
+    isMobile: isMobile || isLowEnd,
   });
 
   // ── 8. Overhead drooping jungle liana vines spanning narrow muddy trails (Image 2!) ──
@@ -914,7 +933,7 @@ export function createDenseForestMap(scene, opts) {
     if (nearRoad(bx, bz)[0] < 4.5) continue;
     riverStoneItems.push({ x: bx, z: bz, tone: 0.90 });
   }
-  mountEqualCountFixedStones(group, {
+  const forestRiverStones = mountEqualCountFixedStones(group, {
     stoneModels,
     items: riverStoneItems,
     hAt,
@@ -927,11 +946,10 @@ export function createDenseForestMap(scene, opts) {
     tallFraction: 0.08,
     embedRatio: 0.24,
     maxFootprint: 2.5,
-    castShadow: !isLowRam,
+    castShadow: false,
     receiveShadow: true,
     tintSpread: 0.12,
     solid,
-    contactAOMat,
   });
 
   // Old sun shafts & floating spores removed for clean misty dense-forest fog atmosphere
@@ -1110,7 +1128,7 @@ export function createDenseForestMap(scene, opts) {
   };
 
   // Ultra-lightweight static instanced PBR roadside & riverfront plants/rocks
-  createStaticEnvProps(group, {
+  const forestProps = createStaticEnvProps(group, {
     curves,
     hAt,
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
@@ -1124,7 +1142,6 @@ export function createDenseForestMap(scene, opts) {
     woodTex: { map: redwoodBarkTex, normalMap: null },
     isLowEnd,
     seed: 9419,
-    contactAOMat,
   });
 
   // ── 12. Pre-rendered 130x130 offscreen minimap bitmap ──
@@ -1162,9 +1179,8 @@ export function createDenseForestMap(scene, opts) {
   const _targets = streamChunks.map(() => ({ lod: LOD_NEAR, dist: 0 }));
   let updateTick = 0;
 
-  function update(dt, timeSec, cam, vs, curVegDistScale, fogColor, fogDensityCur) {
+  function update(dt, timeSec, cam, vs, curVegDistScale, fogColor, fogDensityCur, shadowRange = 28) {
     updateTick++;
-    sharedWindTime.value = 0;
 
     wfUniforms.uFogColor.value.copy(fogColor);
     wfUniforms.uFogDensity.value = fogDensityCur;
@@ -1178,59 +1194,53 @@ export function createDenseForestMap(scene, opts) {
     const nearRiver = Math.abs(vs.z - forestRiverZ(vs.x)) <= waterRenderDist;
     water.update(timeSec, vs.x, vs.z, fx, fz, vs.v, curD > 0.04, curD, vs.st, dt, groundAt, WHEEL_OFFSETS, nearRiver);
 
-    const nearArch = Math.hypot(vs.x - archX, vs.z - archZ) <= waterRenderDist;
-    if (nearArch) {
+    if (Math.hypot(vs.x - archX, vs.z - archZ) <= waterRenderDist) {
       wfUniforms.uTime.value = timeSec;
-      const particleStepMod = isMobile ? 3 : 2;
-      if ((updateTick % particleStepMod) === 0) {
-        const pStep = dt * particleStepMod;
-        const p = wfSprayGeo.attributes.position;
-        for (let i = 0; i < p.count; i++) {
-          let y = p.getY(i) + pStep * 1.4;
-          if (y > 4.6) y = 0.0;
-          p.setY(i, y);
-        }
-        p.needsUpdate = true;
-      }
     }
 
-    // Predictive chunked dense-forest pines, ferns & accent tree streaming (every 2nd frame)
-    if ((updateTick & 1) === 0 || updateTick < 4) {
-      cam.updateMatrixWorld();
-      _proj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-      _frust.setFromProjectionMatrix(_proj);
-      const predFocus = computePredictiveFocus(vs.x, vs.z, vs.vx, vs.vz, vs.a, 2.05, 58);
-      for (let i = 0; i < streamChunks.length; i++) {
-        const ch = streamChunks[i];
-        const inF = _frust.intersectsSphere(ch.sphere);
-        const lod = classifyChunkLod({
-          cx: ch.cx, cz: ch.cz,
-          camX: cam.position.x, camZ: cam.position.z,
-          focusX: predFocus.x, focusZ: predFocus.z,
-          nearDist: isLowEnd ? 34 : (isMobile ? 44 : 58),
-          midDist: isLowEnd ? 260 : (isMobile ? 310 : 370),
-          prevLod: ch.lod, hysteresis: 14,
-          distScale: curVegDistScale, inFrustum: inF,
-        });
-        const cdx = ch.cx - cam.position.x, cdz = ch.cz - cam.position.z;
-        const dist = Math.min(Math.hypot(cdx, cdz), Math.hypot(ch.cx - predFocus.x, ch.cz - predFocus.z));
-        _targets[i].lod = lod;
-        _targets[i].dist = dist;
-      }
-      stepStreamingBudget(streamChunks, _targets, isMobile ? 6 : 8);
-      for (let i = 0; i < streamChunks.length; i++) {
-        const ch = streamChunks[i];
-        const showNear = !ch.alwaysMid && ch.lod === LOD_NEAR;
-        const showMid = ch.alwaysMid ? (ch.lod === LOD_NEAR || ch.lod === LOD_MID) : (ch.lod === LOD_MID);
-        for (let m = 0; m < ch.nearMeshes.length; m++) ch.nearMeshes[m].visible = ch.alwaysMid ? showMid : showNear;
-        ch.midMesh.visible = showMid;
-      }
-      forestDenseField.update(cam, _frust, predFocus, curVegDistScale);
+    // Keep chunk & dense forest visibility synchronized (zero alternating-frame flipbook switching)
+    cam.updateMatrixWorld();
+    _proj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    _frust.setFromProjectionMatrix(_proj);
+    for (let i = 0; i < streamChunks.length; i++) {
+      const ch = streamChunks[i];
+      const inF = _frust.intersectsSphere(ch.sphere);
+      const lod = classifyChunkLod({
+        cx: ch.cx, cz: ch.cz,
+        camX: cam.position.x, camZ: cam.position.z,
+        focusX: cam.position.x, focusZ: cam.position.z,
+        nearDist: isLowEnd ? 48 : (isMobile ? 62 : 76),
+        midDist: isLowEnd ? 280 : (isMobile ? 330 : 380),
+        prevLod: ch.lod, hysteresis: 20,
+        distScale: curVegDistScale, inFrustum: inF,
+      });
+      const dist = Math.hypot(ch.cx - cam.position.x, ch.cz - cam.position.z);
+      _targets[i].lod = lod;
+      _targets[i].dist = dist;
     }
+    stepStreamingBudget(streamChunks, _targets, isMobile ? 10 : 14);
+    for (let i = 0; i < streamChunks.length; i++) {
+      const ch = streamChunks[i];
+      const showNear = !ch.alwaysMid && ch.lod === LOD_NEAR;
+      const showMid = ch.alwaysMid ? (ch.lod === LOD_NEAR || ch.lod === LOD_MID) : (ch.lod === LOD_MID);
+      const nearShadow = !isMobile && !isLowEnd && !isLowRam && showNear && Math.hypot(ch.cx - vs.x, ch.cz - vs.z) <= shadowRange + 16;
+      for (let m = 0; m < ch.nearMeshes.length; m++) {
+        const nm = ch.nearMeshes[m];
+        nm.visible = ch.alwaysMid ? showMid : showNear;
+        if (nm.castShadow !== nearShadow) nm.castShadow = nearShadow;
+      }
+      ch.midMesh.visible = showMid;
+    }
+    if (forestRiverStones && forestRiverStones.update) {
+      forestRiverStones.update(cam, _frust, 220 * curVegDistScale);
+    }
+    forestDenseField.update(cam, _frust, null, curVegDistScale, vs, shadowRange);
+    forestProps.update(cam, _frust, curVegDistScale);
   }
 
   const physQuery = {
     groundAt,
+    fastGroundAt: hAt,
     waterAt: (px, pz) => hAt(px, pz) < FOREST_WATER,
     waterDepthAt,
     waterSurfaceAt: (px, pz) => water.surfaceAtWorld(px, pz),

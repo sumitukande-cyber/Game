@@ -132,10 +132,11 @@ export function mountEqualCountFixedStones(parent, {
   tintSpread = 0.12,
   solid = null,
   contactAOMat = null,
+  chunkSize = 72,
 } = {}) {
   const models = Array.isArray(stoneModels) ? stoneModels.filter(Boolean) : [];
   if (!models.length || !Array.isArray(items) || items.length < models.length) {
-    return { group: null, meshes: [], countsPerModel: models.map(() => 0), total: 0, tallCount: 0, colliders: [] };
+    return { group: null, meshes: [], countsPerModel: models.map(() => 0), total: 0, tallCount: 0, colliders: [], update: () => {} };
   }
 
   const group = new THREE.Group();
@@ -149,20 +150,33 @@ export function mountEqualCountFixedStones(parent, {
   let tallCount = 0;
   const countsPerModel = [];
   const colliders = [];
-  const aoEntries = [];
+
+  const chunkMap = new Map();
+  const getChunk = (x, z) => {
+    const gx = Math.floor(x / chunkSize);
+    const gz = Math.floor(z / chunkSize);
+    const key = `${gx},${gz}`;
+    let ch = chunkMap.get(key);
+    if (!ch) {
+      ch = {
+        cx: (gx + 0.5) * chunkSize,
+        cz: (gz + 0.5) * chunkSize,
+        minY: Infinity,
+        maxY: -Infinity,
+        byModel: Array.from({ length: models.length }, () => []),
+        aoEntries: [],
+        meshes: [],
+      };
+      chunkMap.set(key, ch);
+    }
+    return ch;
+  };
 
   for (let mi = 0; mi < models.length; mi++) {
     const model = models[mi];
     const bucket = buckets[mi];
     countsPerModel.push(bucket.length);
     if (!bucket.length) continue;
-
-    const inst = new THREE.InstancedMesh(model.geometry, model.material, bucket.length);
-    inst.name = `fixed_stone_${model.id || mi}`;
-    inst.castShadow = Boolean(castShadow);
-    inst.receiveShadow = Boolean(receiveShadow);
-    inst.matrixAutoUpdate = false;
-    inst.frustumCulled = false;
 
     for (let i = 0; i < bucket.length; i++) {
       const raw = bucket[i];
@@ -191,19 +205,20 @@ export function mountEqualCountFixedStones(parent, {
         maxFootprint,
       });
       if (tr.isTall) tallCount++;
-      dummy.position.set(tr.x, tr.y, tr.z);
-      dummy.rotation.set(tr.rx, tr.ry, tr.rz);
-      dummy.scale.set(tr.sX, tr.sY, tr.sZ);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
+      const tone = (raw.tone !== undefined ? raw.tone : 1.0) * (1.0 - tintSpread * 0.5 + rng() * tintSpread);
+      const colR = tone;
+      const colG = tone * (0.98 + rng() * 0.03);
+      const colB = tone * (0.96 + rng() * 0.04);
+
+      const ch = getChunk(tr.x, tr.z);
+      if (tr.y < ch.minY) ch.minY = tr.y;
+      if (tr.y + tr.exposedH > ch.maxY) ch.maxY = tr.y + tr.exposedH;
+      ch.byModel[mi].push({ tr, colR, colG, colB });
 
       if (contactAOMat && tr.exposedH >= 0.16) {
-        aoEntries.push({ x: tr.x, y: tr.groundY, z: tr.z, r: Math.max(0.45, tr.colliderR * 2.8) });
+        ch.aoEntries.push({ x: tr.x, y: tr.groundY, z: tr.z, r: Math.max(0.45, tr.colliderR * 2.8) });
       }
 
-      const tone = (raw.tone !== undefined ? raw.tone : 1.0) * (1.0 - tintSpread * 0.5 + rng() * tintSpread);
-      color.setRGB(tone, tone * (0.98 + rng() * 0.03), tone * (0.96 + rng() * 0.04));
-      inst.setColorAt(i, color);
       const col = {
         x: tr.x,
         z: tr.z,
@@ -220,38 +235,97 @@ export function mountEqualCountFixedStones(parent, {
       if (Array.isArray(solid)) solid.push(col);
       total++;
     }
-
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    group.add(inst);
-    meshes.push(inst);
   }
 
-  if (contactAOMat && aoEntries.length) {
-    const aoGeo = new THREE.PlaneGeometry(1, 1);
+  let aoGeo = null;
+  if (contactAOMat) {
+    aoGeo = new THREE.PlaneGeometry(1, 1);
     aoGeo.rotateX(-Math.PI / 2);
-    const aoMesh = new THREE.InstancedMesh(aoGeo, contactAOMat, aoEntries.length);
-    aoMesh.name = 'fixed_stone_contact_ao';
-    aoMesh.matrixAutoUpdate = false;
-    aoMesh.frustumCulled = false;
-    const up = new THREE.Vector3(0, 1, 0);
-    const nrm = new THREE.Vector3();
-    for (let i = 0; i < aoEntries.length; i++) {
-      const a = aoEntries[i];
-      const hx = hAt(a.x + 0.6, a.z) - hAt(a.x - 0.6, a.z);
-      const hz = hAt(a.x, a.z + 0.6) - hAt(a.x, a.z - 0.6);
-      nrm.set(-hx, 1.2, -hz).normalize();
-      dummy.position.set(a.x, a.y + 0.04, a.z);
-      dummy.quaternion.setFromUnitVectors(up, nrm);
-      dummy.scale.set(a.r, 1, a.r);
-      dummy.updateMatrix();
-      aoMesh.setMatrixAt(i, dummy.matrix);
+  }
+  const up = new THREE.Vector3(0, 1, 0);
+  const nrm = new THREE.Vector3();
+  const chunks = [];
+
+  chunkMap.forEach((ch) => {
+    for (let mi = 0; mi < models.length; mi++) {
+      const list = ch.byModel[mi];
+      if (!list.length) continue;
+      const model = models[mi];
+      const inst = new THREE.InstancedMesh(model.geometry, model.material, list.length);
+      inst.name = `fixed_stone_${model.id || mi}`;
+      inst.castShadow = Boolean(castShadow);
+      inst.receiveShadow = Boolean(receiveShadow);
+      inst.matrixAutoUpdate = false;
+      inst.frustumCulled = false;
+
+      for (let i = 0; i < list.length; i++) {
+        const { tr, colR, colG, colB } = list[i];
+        dummy.position.set(tr.x, tr.y, tr.z);
+        dummy.rotation.set(tr.rx, tr.ry, tr.rz);
+        dummy.scale.set(tr.sX, tr.sY, tr.sZ);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+        color.setRGB(colR, colG, colB);
+        inst.setColorAt(i, color);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      group.add(inst);
+      meshes.push(inst);
+      ch.meshes.push(inst);
     }
-    aoMesh.instanceMatrix.needsUpdate = true;
-    group.add(aoMesh);
+
+    if (contactAOMat && aoGeo && ch.aoEntries.length) {
+      const aoMesh = new THREE.InstancedMesh(aoGeo, contactAOMat, ch.aoEntries.length);
+      aoMesh.name = 'fixed_stone_contact_ao';
+      aoMesh.matrixAutoUpdate = false;
+      aoMesh.frustumCulled = false;
+      for (let i = 0; i < ch.aoEntries.length; i++) {
+        const a = ch.aoEntries[i];
+        const hx = hAt(a.x + 0.6, a.z) - hAt(a.x - 0.6, a.z);
+        const hz = hAt(a.x, a.z + 0.6) - hAt(a.x, a.z - 0.6);
+        nrm.set(-hx, 1.2, -hz).normalize();
+        dummy.position.set(a.x, a.y + 0.04, a.z);
+        dummy.quaternion.setFromUnitVectors(up, nrm);
+        dummy.scale.set(a.r, 1, a.r);
+        dummy.updateMatrix();
+        aoMesh.setMatrixAt(i, dummy.matrix);
+      }
+      aoMesh.instanceMatrix.needsUpdate = true;
+      group.add(aoMesh);
+      ch.meshes.push(aoMesh);
+    }
+
+    if (ch.meshes.length) {
+      const minY = ch.minY === Infinity ? 0 : ch.minY;
+      const maxY = ch.maxY === -Infinity ? 10 : ch.maxY;
+      const cy = (minY + maxY) * 0.5;
+      const rad = Math.hypot(chunkSize * 0.74, (maxY - minY) * 0.5) + 8;
+      chunks.push({
+        cx: ch.cx,
+        cz: ch.cz,
+        sphere: new THREE.Sphere(new THREE.Vector3(ch.cx, cy, ch.cz), rad),
+        meshes: ch.meshes,
+      });
+    }
+  });
+
+  function update(cam, frustum, maxDist = 240) {
+    const camX = cam.position.x;
+    const camZ = cam.position.z;
+    const maxD2 = maxDist * maxDist;
+    for (let i = 0; i < chunks.length; i++) {
+      const ch = chunks[i];
+      const dx = ch.cx - camX;
+      const dz = ch.cz - camZ;
+      const vis = dx * dx + dz * dz <= maxD2 && (!frustum || frustum.intersectsSphere(ch.sphere));
+      for (let m = 0; m < ch.meshes.length; m++) {
+        ch.meshes[m].visible = vis;
+      }
+    }
   }
 
   group.updateMatrixWorld(true);
   if (parent) parent.add(group);
-  return { group, meshes, countsPerModel, total, tallCount, colliders };
+  return { group, meshes, countsPerModel, total, tallCount, colliders, update };
 }
