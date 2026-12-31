@@ -17,17 +17,17 @@ export function createShowroomScene({ isLowEnd = false } = {}) {
   envCanvas.height = 64;
   const eCtx = envCanvas.getContext('2d');
   const eg = eCtx.createLinearGradient(0, 0, 0, 64);
-  eg.addColorStop(0.0, '#3a4a63');
-  eg.addColorStop(0.32, '#62748f');
-  eg.addColorStop(0.48, '#e3ba82');
-  eg.addColorStop(0.56, '#4c3e32');
-  eg.addColorStop(1.0, '#141820');
+  eg.addColorStop(0.0, '#202630');
+  eg.addColorStop(0.32, '#3d4654');
+  eg.addColorStop(0.48, '#8a95a6');
+  eg.addColorStop(0.56, '#1d222b');
+  eg.addColorStop(1.0, '#0c0f14');
   eCtx.fillStyle = eg;
   eCtx.fillRect(0, 0, 128, 64);
-  // Bright overhead softbox light bars so glossy paint & glass catch real studio reflections
-  eCtx.fillStyle = 'rgba(255,248,232,0.85)';
+  // Crisp neutral-white overhead softbox light bars for clean studio clearcoat highlights
+  eCtx.fillStyle = 'rgba(255,255,255,0.92)';
   eCtx.fillRect(16, 8, 96, 6);
-  eCtx.fillStyle = 'rgba(182,216,255,0.55)';
+  eCtx.fillStyle = 'rgba(220,234,250,0.60)';
   eCtx.fillRect(8, 22, 42, 4);
   eCtx.fillRect(78, 22, 42, 4);
   const envTex = new THREE.CanvasTexture(envCanvas);
@@ -36,11 +36,11 @@ export function createShowroomScene({ isLowEnd = false } = {}) {
   envTex.needsUpdate = true;
   sScene.environment = envTex;
 
-  // 3-point studio lighting (warm key + cool sky fill + subtle rim backlight)
-  const hemi = new THREE.HemisphereLight(0xa8c4e8, 0x2a241e, 0.92);
+  // 3-point studio lighting (neutral daylight key + cool sky fill + subtle rim backlight)
+  const hemi = new THREE.HemisphereLight(0xd6e2f0, 0x161a20, 0.78);
   sScene.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xffe7c2, 1.85);
+  const keyLight = new THREE.DirectionalLight(0xf9f8f5, 1.65);
   keyLight.position.set(8, 12, 9);
   if (!isLowEnd) {
     keyLight.castShadow = true;
@@ -195,7 +195,7 @@ export function createShowroomScene({ isLowEnd = false } = {}) {
   // Overhead circular halo light truss echoing a motorsport showroom
   const halo = new THREE.Mesh(
     new THREE.TorusGeometry(6.2, 0.10, 8, 64),
-    new THREE.MeshBasicMaterial({ color: 0xffe4b8 })
+    new THREE.MeshBasicMaterial({ color: 0xeef3fa })
   );
   halo.rotation.x = Math.PI / 2;
   halo.position.y = 6.8;

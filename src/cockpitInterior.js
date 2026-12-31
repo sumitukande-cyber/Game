@@ -70,7 +70,7 @@ const VEHICLE_COCKPIT_CAL = {
     pitchOffset: -0.12,
     offset: { x: 0, y: 0.36, z: -0.24 },
     scale: 1.20,
-    paintHex: 0x0f1216,
+    paintHex: 0x020202,
     cageHex: 0x22262c,
   },
   buggy: {

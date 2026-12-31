@@ -19,7 +19,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 export const VEHICLE_CATALOG = [
   { id: 'jeep', label: 'Classic Jeep', driveLabel: '4×4', kmhLabel: '119', defaultColor: 0xe05a1b },
   { id: 'pickup', label: 'Expedition Pickup', driveLabel: '4×4', kmhLabel: '119', file: './models/expedition_pickup.glb', paintMatName: 'pickup_paint_green', defaultColor: 0x2f5a38 },
-  { id: 'flagship', label: 'Flagship SUV', driveLabel: '4×4', kmhLabel: '134', file: './models/suv-gloss-black.glb', paintMatName: 'paint', defaultColor: 0x0f1216, forwardAxis: '+x', hasFullBodyKit: true, scale: 1.20, obbHalfW: 1.50, obbHalfL: 2.33, groundClearance: 0.67 },
+  { id: 'flagship', label: 'Flagship SUV', driveLabel: '4×4', kmhLabel: '134', file: './models/suv-gloss-black.glb', paintMatName: 'paint', defaultColor: 0x020202, forwardAxis: '+x', hasFullBodyKit: true, scale: 1.20, obbHalfW: 1.50, obbHalfL: 2.33, groundClearance: 0.67 },
   { id: 'buggy', label: 'Off-Road Buggy', driveLabel: 'AWD', kmhLabel: '160', file: './models/offroad_buggy.glb', paintMatName: 'buggy_paint_blue', defaultColor: 0x1e4ea8 },
 ];
 
@@ -288,24 +288,36 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
 
       if (mn === spec.paintMatName) {
         if (!m.userData.__krPhysicalPaint) {
+          const isFlagshipGloss = spec.id === 'flagship';
+          const baseRough = isFlagshipGloss ? 0.12 : Math.min(0.36, Math.max(0.22, m.roughness ?? 0.28));
+          const baseClearcoatRough = isFlagshipGloss ? 0.035 : 0.12;
+          const baseEnv = isFlagshipGloss ? 0.18 : 1.75;
           const pMat = new THREE.MeshPhysicalMaterial({
             name: m.name,
-            color: m.color ? m.color.clone() : new THREE.Color(spec.defaultColor),
+            color: isFlagshipGloss
+              ? new THREE.Color(spec.defaultColor)
+              : (m.color ? m.color.clone() : new THREE.Color(spec.defaultColor)),
             map: m.map || null,
             normalMap: m.normalMap || null,
             roughnessMap: m.roughnessMap || null,
             metalnessMap: m.metalnessMap || null,
             aoMap: m.aoMap || null,
-            metalness: Math.min(0.45, Math.max(0.28, m.metalness ?? 0.34)),
-            roughness: Math.min(0.36, Math.max(0.22, m.roughness ?? 0.28)),
-            clearcoat: 0.88,
-            clearcoatRoughness: 0.12,
-            reflectivity: 0.92,
-            envMapIntensity: 1.75,
+            metalness: isFlagshipGloss ? 0.0 : Math.min(0.45, Math.max(0.28, m.metalness ?? 0.34)),
+            roughness: baseRough,
+            clearcoat: isFlagshipGloss ? 0.72 : 0.88,
+            clearcoatRoughness: baseClearcoatRough,
+            reflectivity: isFlagshipGloss ? 0.28 : 1.0,
+            envMapIntensity: baseEnv,
           });
           m.userData.__krPhysicalPaint = pMat;
           paintMats.push(pMat);
-          bodyRoughEntries.push({ mat: pMat, baseRough: pMat.roughness, baseEnv: pMat.envMapIntensity, isPaint: true });
+          bodyRoughEntries.push({
+            mat: pMat,
+            baseRough,
+            baseClearcoatRough,
+            baseEnv,
+            isPaint: true,
+          });
         }
         return m.userData.__krPhysicalPaint;
       }
@@ -350,29 +362,59 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
         m.emissiveIntensity = 0.45;
         brakeLightMat = m;
       } else if (mn.includes('glass')) {
+        const isFlagshipGlass = spec.id === 'flagship';
+        const glassOp = isFlagshipGlass ? 0.86 : 0.44;
+        const glassRough = isFlagshipGlass ? 0.03 : 0.04;
+        if (isFlagshipGlass && m.color) m.color.setHex(0x020202);
         m.transparent = true;
-        m.opacity = 0.44;
-        m.roughness = 0.04;
-        m.metalness = 0.18;
-        m.envMapIntensity = 1.90;
+        m.opacity = glassOp;
+        m.roughness = glassRough;
+        m.metalness = isFlagshipGlass ? 0.0 : 0.18;
+        m.envMapIntensity = isFlagshipGlass ? 0.26 : 1.90;
         if (!primaryGlassMat) primaryGlassMat = m;
         glassMats.push({
           mat: m,
-          baseColor: m.color ? m.color.clone() : new THREE.Color(0xffffff),
-          baseOpacity: 0.44,
-          baseRough: 0.04,
+          baseColor: m.color ? m.color.clone() : new THREE.Color(isFlagshipGlass ? 0x020202 : 0xffffff),
+          baseOpacity: glassOp,
+          baseRough: glassRough,
         });
       } else if (mn.includes('chrome') || mn.includes('alloy')) {
-        m.roughness = Math.min(0.22, m.roughness ?? 0.18);
-        m.envMapIntensity = 1.65;
+        if (spec.id === 'flagship') {
+          if (m.color) m.color.setHex(0x16181c);
+          m.roughness = 0.20;
+          m.metalness = 0.55;
+          m.envMapIntensity = 0.45;
+        } else {
+          m.roughness = Math.min(0.22, m.roughness ?? 0.18);
+          m.envMapIntensity = 1.65;
+        }
       } else if (mn === 'satin') {
-        m.roughness = 0.58;
-        m.metalness = 0.28;
-        m.envMapIntensity = 0.90;
+        if (spec.id === 'flagship') {
+          if (m.color) m.color.setHex(0x030304);
+          m.roughness = 0.46;
+          m.metalness = 0.04;
+          m.envMapIntensity = 0.16;
+        } else {
+          m.roughness = 0.58;
+          m.metalness = 0.28;
+          m.envMapIntensity = 0.90;
+        }
       } else if (mn === 'gloss') {
-        m.roughness = 0.16;
-        m.metalness = 0.55;
-        m.envMapIntensity = 1.55;
+        if (spec.id === 'flagship') {
+          if (m.color) m.color.setHex(0x020202);
+          m.roughness = 0.14;
+          m.metalness = 0.04;
+          m.envMapIntensity = 0.18;
+        } else {
+          m.roughness = 0.16;
+          m.metalness = 0.55;
+          m.envMapIntensity = 1.55;
+        }
+      } else if (spec.id === 'flagship' && (mn === 'trim' || mn === 'steel')) {
+        if (m.color) m.color.setHex(0x040405);
+        m.roughness = 0.34;
+        m.metalness = 0.10;
+        m.envMapIntensity = 0.18;
       } else if (mn.includes('tyre') || mn.includes('rubber')) {
         m.roughness = 0.88;
         m.metalness = 0.0;
@@ -786,8 +828,23 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
     },
     setPaintColor(hex) {
       api.baseColorHex = hex;
+      const r = ((hex >> 16) & 255) / 255;
+      const g = ((hex >> 8) & 255) / 255;
+      const b = (hex & 255) / 255;
+      const isDarkBlack = spec.id === 'flagship' && (r * 0.299 + g * 0.587 + b * 0.114) < 0.08;
       for (const m of paintMats) {
         m.color.setHex(hex);
+        if (spec.id === 'flagship') {
+          m.metalness = isDarkBlack ? 0.0 : 0.18;
+          m.clearcoat = isDarkBlack ? 0.72 : 0.88;
+          m.reflectivity = isDarkBlack ? 0.28 : 0.72;
+          m.envMapIntensity = isDarkBlack ? 0.18 : 0.75;
+        }
+      }
+      if (spec.id === 'flagship') {
+        for (const entry of bodyRoughEntries) {
+          if (entry.isPaint) entry.baseEnv = isDarkBlack ? 0.18 : 0.75;
+        }
       }
       if (!paintMats.length && api.paintMat && api.paintMat.color) {
         api.paintMat.color.setHex(hex);
@@ -797,12 +854,13 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2 } = {}) {
       const w = Math.max(0, Math.min(1, wetness));
       const md = Math.max(0, Math.min(1, mud));
       for (const entry of bodyRoughEntries) {
-        entry.mat.roughness = Math.max(0.08, Math.min(0.96, entry.baseRough - w * 0.24 + md * 0.28));
+        entry.mat.roughness = Math.max(0.03, Math.min(0.96, entry.baseRough - w * 0.24 + md * 0.28));
         if (entry.isPaint && entry.mat.clearcoatRoughness !== undefined) {
-          entry.mat.clearcoatRoughness = Math.max(0.03, 0.12 - w * 0.09 + md * 0.20);
+          const baseCcR = entry.baseClearcoatRough ?? 0.12;
+          entry.mat.clearcoatRoughness = Math.max(0.02, baseCcR - w * 0.06 + md * 0.20);
         }
         if (entry.baseEnv !== undefined) {
-          entry.mat.envMapIntensity = entry.baseEnv + w * 0.48 - md * 0.25;
+          entry.mat.envMapIntensity = Math.max(0.08, entry.baseEnv * (1 + w * 0.32 - md * 0.22));
         }
       }
     },

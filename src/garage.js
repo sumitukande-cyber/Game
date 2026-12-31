@@ -51,7 +51,7 @@ export const VEHICLE_BASE_SPECS = {
     armorMult: 0.78, // heavy 20%-larger reinforced flagship chassis resists rock impacts
     unlockPrice: 0,
     ownedByDefault: true,
-    defaultColor: 0x0f1216,
+    defaultColor: 0x020202,
   },
   buggy: {
     id: 'buggy',
