@@ -27,6 +27,7 @@ const TREE_SPECS = [
 
 const MUDDY_ROAD_FILE = './models/muddy_road_tile.glb';
 const DENSE_TERRAIN_FILE = './models/dense-forest-terrain.glb';
+const STONE_COLLECTION_FILE = './models/stone-collection.glb';
 
 /**
  * Convert a GLB ImageBitmap/HTMLImageElement (flipY=false) into an upright Three.js CanvasTexture
@@ -136,10 +137,34 @@ function sampleRoadCrossProfile(geo, cols = 9) {
 }
 
 
-function loadGlb(loader, url) {
-  return new Promise((resolve, reject) => {
-    loader.load(url, resolve, undefined, reject);
-  });
+async function loadGlb(loader, url, retries = 3) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, { cache: 'default' });
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status} loading ${url}`);
+        err.status = res.status;
+        // Never retry permanent 404 responses
+        if (res.status === 404) throw err;
+        throw err;
+      }
+      const buf = await res.arrayBuffer();
+      const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
+      return await new Promise((resolve, reject) => {
+        loader.parse(buf, baseDir, resolve, (parseErr) => {
+          reject(parseErr instanceof Error ? parseErr : new Error(`Failed parsing ${url}`));
+        });
+      });
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(`Failed loading ${url}: ${err?.type || err}`);
+      if (err && err.status === 404) break;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt)));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed loading ${url}`);
 }
 
 function configureTex(tex, maxAniso) {
@@ -360,7 +385,7 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
  */
 export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso = 2, isLowEnd = false, onProgress } = {}) {
   const loader = new GLTFLoader();
-  const total = TREE_SPECS.length + 2;
+  const total = TREE_SPECS.length + 3;
   let loaded = 0;
   const tick = (label) => {
     loaded++;
@@ -371,6 +396,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
   const grasses = {};
   let muddyRoad = null;
   let denseTerrain = null;
+  let stones = [];
 
   await Promise.all([
     ...TREE_SPECS.map(async (spec) => {
@@ -395,7 +421,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       configureTex(srcBark.roughnessMap, maxAniso);
       configureTex(srcBark.metalnessMap, maxAniso);
       const barkMat = new THREE.MeshStandardMaterial({
-        color: srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff),
+        color: (srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff)).multiplyScalar(0.80),
         map: srcBark.map || null,
         normalMap: srcBark.normalMap || null,
         normalScale: new THREE.Vector2(1.0, 1.0),
@@ -410,7 +436,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
         const srcLeaf = leafMesh.material;
         configureTex(srcLeaf.map, maxAniso);
         leafMat = new THREE.MeshLambertMaterial({
-          color: 0xffffff,
+          color: 0x8d9f80,
           map: srcLeaf.map,
           alphaTest: 0.44,
           side: THREE.DoubleSide,
@@ -480,7 +506,7 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
     }),
     (async () => {
       try {
-        const gltf = await loadGlb(loader, DENSE_TERRAIN_FILE);
+        const gltf = await loadGlb(loader, DENSE_TERRAIN_FILE, 0);
         const byMat = {};
         gltf.scene.traverse((c) => {
           if (!c.isMesh || !c.material) return;
@@ -557,9 +583,69 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       };
       tick('Loading muddy road model…');
     })(),
-  ]);
+    (async () => {
+      let gltf = null;
+      try {
+        gltf = await loadGlb(loader, STONE_COLLECTION_FILE);
+      } catch (err) {
+        console.warn('Could not load stone-collection.glb after retries:', err?.message || err);
+        stones = [];
+        tick('Loading stone collection models…');
+        return;
+      }
+      const seenNames = new Set();
+      const loadedStones = [];
+      gltf.scene.updateMatrixWorld(true);
+      gltf.scene.traverse((c) => {
+        if (!c.isMesh || !c.geometry) return;
+        const rawName = (c.name || (c.parent && c.parent.name) || (c.material && c.material.name) || `stone_${loadedStones.length}`).trim();
+        const key = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        if (seenNames.has(key)) return;
+        seenNames.add(key);
 
-  return { trees, grasses, muddyRoad, denseTerrain };
+        const geo = c.geometry.clone();
+        geo.computeBoundingBox();
+        const bb = geo.boundingBox;
+        const cx = (bb.min.x + bb.max.x) * 0.5;
+        const cz = (bb.min.z + bb.max.z) * 0.5;
+        const minY = bb.min.y;
+        geo.translate(-cx, -minY, -cz);
+        geo.computeBoundingBox();
+        geo.computeBoundingSphere();
+
+        const srcMat = c.material || {};
+        if (srcMat.map) {
+          configureTex(srcMat.map, maxAniso);
+          srcMat.map.encoding = THREE.sRGBEncoding;
+          srcMat.map.wrapS = THREE.RepeatWrapping;
+          srcMat.map.wrapT = THREE.RepeatWrapping;
+        }
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0xa6a097,
+          map: srcMat.map || null,
+          roughness: Math.max(0.36, (srcMat.roughness !== undefined ? srcMat.roughness : 0.86) - 0.08),
+          metalness: srcMat.metalness !== undefined ? srcMat.metalness : 0.04,
+          envMapIntensity: 0.42,
+        });
+
+        const sz = new THREE.Vector3();
+        geo.boundingBox.getSize(sz);
+        loadedStones.push({
+          id: key,
+          name: rawName,
+          geometry: geo,
+          material: mat,
+          width: sz.x,
+          height: sz.y,
+          depth: sz.z,
+        });
+        c.geometry.dispose();
+      });
+      stones = loadedStones;
+      tick('Loading stone collection models…');
+    })(),
+  ]);
+  return { trees, grasses, muddyRoad, denseTerrain, stones };
 }
 
 

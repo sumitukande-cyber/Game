@@ -21,10 +21,34 @@ export const VEHICLE_CATALOG = [
   { id: 'buggy', label: 'Off-Road Buggy', driveLabel: 'AWD', kmhLabel: '160', file: './models/offroad_buggy.glb', paintMatName: 'buggy_paint_blue', defaultColor: 0x1e4ea8 },
 ];
 
-function loadGlb(loader, url) {
-  return new Promise((resolve, reject) => {
-    loader.load(url, resolve, undefined, reject);
-  });
+async function loadGlb(loader, url, retries = 3) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, { cache: 'default' });
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status} loading ${url}`);
+        err.status = res.status;
+        // Never retry permanent 404 responses
+        if (res.status === 404) throw err;
+        throw err;
+      }
+      const buf = await res.arrayBuffer();
+      const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
+      return await new Promise((resolve, reject) => {
+        loader.parse(buf, baseDir, resolve, (parseErr) => {
+          reject(parseErr instanceof Error ? parseErr : new Error(`Failed parsing ${url}`));
+        });
+      });
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(`Failed loading ${url}: ${err?.type || err}`);
+      if (err && err.status === 404) break;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt)));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed loading ${url}`);
 }
 
 function makeDummyMat() {
@@ -474,8 +498,12 @@ export async function loadExtraVehicles(scene, { maxAniso = 2, isLowEnd = false,
 
   await Promise.all(
     glbSpecs.map(async (spec) => {
-      const gltf = await loadGlb(loader, spec.file);
-      out[spec.id] = buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso, isLowEnd });
+      try {
+        const gltf = await loadGlb(loader, spec.file);
+        out[spec.id] = buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso, isLowEnd });
+      } catch (err) {
+        console.warn(`Could not load vehicle ${spec.file}:`, err?.message || err);
+      }
       done++;
       if (onProgress) onProgress(done / glbSpecs.length, `Loading ${spec.label}…`);
     })

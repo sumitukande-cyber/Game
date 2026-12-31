@@ -31,7 +31,7 @@ export function createReactiveWater(
     heightAt,
     flowAt = null,
     sunDir,
-    fogColor = 0x9fb0a4,
+    fogColor = 0xa9afa0,
     fogNear = 66,
     fogFar = 290,
     fogDensity = 0.0076,

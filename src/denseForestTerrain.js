@@ -11,13 +11,22 @@
  *  - Spatial 72m InstancedMesh chunking with fast frustum + long-distance culling (zero per-tree CPU loop)
  */
 import * as THREE from 'three';
+import { mountEqualCountFixedStones } from './stonePlacer.js';
 
-export const FOG_HAZE_COLOR = 0x9fb0a4;
-export const FOG_HAZE_DENSITY = 0.0076;
-export const DENSE_HEMI_SKY = 0xdfeaff;
-export const DENSE_HEMI_GROUND = 0x3a3322;
-export const DENSE_SUN_COLOR = 0xffe2b0;
-export const DENSE_SUN_POS = [40, 70, 20];
+// Warm natural forest color grade (~10% desaturated browns, neutral-cool shadows, slightly warmed highlights)
+export const FOREST_GRADE = {
+  shadow: 0x2d1f1d,    // #2E1F17 cooled & -10% sat
+  dark: 0x483427,      // #4A3424 wet soil, trunks (-10% sat)
+  base: 0x684b32,      // #6B4A2F dirt, wood (-10% sat)
+  light: 0x99754d,     // #9A7449 dry ground (-10% sat, slightly warm)
+  highlight: 0xc6a475, // #C4A272 sunlit edges, dust (-10% sat, slightly warm)
+};
+export const FOG_HAZE_COLOR = 0xa9afa0;
+export const FOG_HAZE_DENSITY = 0.0044;
+export const DENSE_HEMI_SKY = 0xcad6dc;
+export const DENSE_HEMI_GROUND = FOREST_GRADE.shadow;
+export const DENSE_SUN_COLOR = 0xd9bb8c;
+export const DENSE_SUN_POS = [48, 68, 26];
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -114,6 +123,33 @@ export function buildDensePineGeometries() {
   return { trunkGeo, crownGeo };
 }
 
+/**
+ * Lightweight 4-tier far-LOD pine crown (9 planes / 18 tris vs 54 planes / 108 tris)
+ * keeping the tall layered silhouette intact at 120+ meters for 60-120 fps.
+ */
+export function buildDensePineLodCrownGeometry() {
+  const parts = [];
+  for (let k = 0; k < 4; k++) {
+    const t = k / 3;
+    const y = 7.8 + t * 14.5;
+    const len = 4.5 * (1 - t * 0.62);
+    for (let b = 0; b < 2; b++) {
+      const q = new THREE.PlaneGeometry(len * 1.15, len * 1.15);
+      q.translate(0, -len * 0.35, 0);
+      q.rotateX(-1.05);
+      q.rotateY(b * Math.PI * 0.5 + k * 0.78);
+      q.translate(0, y, 0);
+      parts.push(forceUpNormals(q));
+    }
+  }
+  const apex = new THREE.PlaneGeometry(2.6, 5.2);
+  apex.translate(0, 24.4, 0);
+  parts.push(forceUpNormals(apex));
+  const geo = mergeTexturedGeos(parts);
+  parts.forEach((g) => g.dispose());
+  return geo;
+}
+
 /** Build a lightweight 6-frond crossed fern cluster (12 tris total) with forced upward normals. */
 export function buildCrossedFernGeometry() {
   const parts = [];
@@ -129,22 +165,6 @@ export function buildCrossedFernGeometry() {
   return geo;
 }
 
-/** Build flat-shaded organic forest rock geometry matching dense-forest-terrain.html. */
-export function buildForestRockGeometry() {
-  const rock = new THREE.DodecahedronGeometry(0.6, 1);
-  const rp = rock.attributes.position;
-  for (let i = 0; i < rp.count; i++) {
-    const x = rp.getX(i);
-    const y = rp.getY(i);
-    const z = rp.getZ(i);
-    const k = 1 + 0.22 * Math.sin(x * 9 + y * 7) * Math.cos(z * 8);
-    rp.setXYZ(i, x * k, y * k * 0.65, z * k);
-  }
-  rock.computeVertexNormals();
-  rock.computeBoundingBox();
-  rock.computeBoundingSphere();
-  return rock;
-}
 
 /** Build fallen bark-wrapped forest log geometry matching dense-forest-terrain.html. */
 export function buildFallenLogGeometry() {
@@ -161,12 +181,13 @@ export function buildFallenLogGeometry() {
  */
 export function computeTerrainTrailColor(rdDist, roadHalfW = 5.0) {
   const shoulderStart = Math.max(1.6, roadHalfW * 0.56);
-  const shoulderSpan = Math.max(2.0, roadHalfW * 0.72);
+  const shoulderSpan = Math.max(2.2, roadHalfW * 0.78);
   const d = clamp((rdDist - shoulderStart) / shoulderSpan, 0, 1);
+  // Blend dry light dirt (#9A7449 -10% sat) smoothly into damp shaded forest soil (#4A3424 / #2E1F17)
   return {
-    r: 1.98 - 0.98 * d,
-    g: 1.52 - 0.52 * d,
-    b: 1.24 - 0.24 * d,
+    r: 0.92 - 0.36 * d,
+    g: 0.75 - 0.25 * d,
+    b: 0.55 - 0.15 * d,
   };
 }
 
@@ -194,6 +215,7 @@ export function generateDenseForestScatterSpecs({
   maxFernsTall = 1150,
   maxRocks = 420,
   maxLogs = 160,
+  roadsideDensity = 0.80,
   seed = 7001,
 }) {
   const rng = makeRng(seed);
@@ -230,9 +252,9 @@ export function generateDenseForestScatterSpecs({
     return out;
   };
 
-  const pines = sampleGrid(pineStep, 1.1, maxPines, maxAlt, ({ x, z, h }) => {
-    const s = 0.62 + rng() * 0.63;
-    const sy = s * (0.85 + rng() * 0.35);
+  const makePineItem = (x, z, h, tallBias = 0) => {
+    const s = 0.68 + rng() * 0.58 + tallBias * 0.12;
+    const sy = s * (0.94 + rng() * 0.36 + tallBias * 0.14);
     return {
       x,
       z,
@@ -242,11 +264,39 @@ export function generateDenseForestScatterSpecs({
       rx: (rng() - 0.5) * 0.04,
       ry: rng() * Math.PI * 2,
       rz: (rng() - 0.5) * 0.04,
-      hue: 0.22 + rng() * 0.08,
-      sat: 0.15,
-      lit: 0.70 + rng() * 0.30,
+      hue: 0.20 + rng() * 0.07,
+      sat: 0.12,
+      lit: 0.74 + rng() * 0.24,
     };
-  });
+  };
+
+  const pines = sampleGrid(pineStep, 1.35, maxPines, maxAlt, ({ x, z, h }) =>
+    makePineItem(x, z, h, 0)
+  );
+
+  // Add a lush ~80% tall pine corridor belt along both sides of the road (road stays 100% clear)
+  if (roadsideDensity > 0) {
+    const corridorStep = Math.max(3.9, pineStep * 0.76) * invScale;
+    const corridorInner = roadHalfW + 1.45;
+    const corridorOuter = roadHalfW + 19.5;
+    const fillChance = clamp(roadsideDensity, 0, 0.95);
+    const maxExtra = Math.round(maxPines * 0.32 * clamp(densityScale, 0.35, 1.2));
+    let added = 0;
+    for (let x = minX; x < maxX && added < maxExtra; x += corridorStep) {
+      for (let z = minZ; z < maxZ && added < maxExtra; z += corridorStep) {
+        const px = x + rng() * corridorStep;
+        const pz = z + rng() * corridorStep;
+        if (skipPoint && skipPoint(px, pz)) continue;
+        const rd = roadDistAt(px, pz);
+        if (rd < corridorInner || rd > corridorOuter) continue;
+        if (rng() > fillChance) continue;
+        const h = hAt(px, pz);
+        if (h < waterLevel + minAboveWater || h > maxAlt) continue;
+        pines.push(makePineItem(px, pz, h, 0.35));
+        added++;
+      }
+    }
+  }
 
   const fernsSmall = sampleGrid(fernSmallStep, 0.45, maxFernsSmall, Math.min(maxAlt, 34), ({ x, z, h }) => {
     const s = 0.55 + rng() * 0.75;
@@ -260,9 +310,9 @@ export function generateDenseForestScatterSpecs({
       rx: (rng() - 0.5) * 0.18,
       ry: rng() * Math.PI * 2,
       rz: (rng() - 0.5) * 0.18,
-      hue: 0.22 + rng() * 0.08,
-      sat: 0.16,
-      lit: 0.72 + rng() * 0.28,
+      hue: 0.21 + rng() * 0.06,
+      sat: 0.13,
+      lit: 0.74 + rng() * 0.24,
     };
   });
 
@@ -279,9 +329,9 @@ export function generateDenseForestScatterSpecs({
       rx: (rng() - 0.5) * 0.10,
       ry: rng() * Math.PI * 2,
       rz: (rng() - 0.5) * 0.10,
-      hue: 0.22 + rng() * 0.07,
-      sat: 0.15,
-      lit: 0.74 + rng() * 0.26,
+      hue: 0.21 + rng() * 0.06,
+      sat: 0.12,
+      lit: 0.76 + rng() * 0.22,
     };
   });
 
@@ -315,9 +365,9 @@ export function generateDenseForestScatterSpecs({
       rx: (rng() - 0.5) * 0.10,
       ry: rng() * Math.PI * 2,
       rz: (rng() - 0.5) * 0.10,
-      hue: 0.12 + rng() * 0.06,
-      sat: 0.12,
-      lit: 0.70 + rng() * 0.28,
+      hue: 0.08 + rng() * 0.04,
+      sat: 0.10,
+      lit: 0.72 + rng() * 0.26,
     };
   });
 
@@ -334,10 +384,10 @@ export function createMistyEnvTexture() {
   c.height = 32;
   const ctx = c.getContext('2d');
   const g = ctx.createLinearGradient(0, 0, 0, 32);
-  g.addColorStop(0.0, '#c2d0c8');
-  g.addColorStop(0.45, '#9fb0a4');
-  g.addColorStop(0.55, '#687664');
-  g.addColorStop(1.0, '#3a3322');
+  g.addColorStop(0.0, '#c8d4dc');
+  g.addColorStop(0.42, '#aab0a1');
+  g.addColorStop(0.56, '#5a4e3f');
+  g.addColorStop(1.0, '#2d1f1d');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 32);
   const t = new THREE.CanvasTexture(c);
@@ -376,9 +426,9 @@ export function buildDenseForestFallbackTextures(maxAniso = 2) {
     128,
     256,
     (g, w, h) => {
-      g.fillStyle = '#4a392b';
+      g.fillStyle = '#483427';
       g.fillRect(0, 0, w, h);
-      speckle(g, w, h, ['#2a1f17', '#6b533d', '#3b2d21', '#7d6a52'], 2200, 3, 18);
+      speckle(g, w, h, ['#2d1f1d', '#684b32', '#3f2d21', '#856648'], 2200, 3, 18);
     },
     true
   );
@@ -386,9 +436,9 @@ export function buildDenseForestFallbackTextures(maxAniso = 2) {
     512,
     512,
     (g, w, h) => {
-      g.fillStyle = '#3d3a22';
+      g.fillStyle = '#483427';
       g.fillRect(0, 0, w, h);
-      speckle(g, w, h, ['#2b2617', '#56522a', '#6e5531', '#34431f', '#80683c'], 18000, 5, 4);
+      speckle(g, w, h, ['#2d1f1d', '#684b32', '#99754d', '#444b2f', '#7a6144'], 18000, 5, 4);
     },
     true
   );
@@ -441,16 +491,18 @@ export function mountDenseForestChunkedWorld(
     hAt,
     solid = null,
     chunkSize = 72,
-    pineDist = 395,
-    fernSmallDist = 175,
-    fernTallDist = 225,
-    propDist = 210,
+    pineLodDist = 135,
+    pineDist = 385,
+    fernSmallDist = 118,
+    fernTallDist = 176,
+    propDist = 195,
     registerSolidLogs = true,
+    stoneModels = [],
   }
 ) {
   const { trunkGeo, crownGeo } = buildDensePineGeometries();
+  const crownLodGeo = buildDensePineLodCrownGeometry();
   const fernGeo = buildCrossedFernGeometry();
-  const rockGeo = buildForestRockGeometry();
   const logGeo = buildFallenLogGeometry();
 
   const barkTex = denseAssets.barkTex.clone();
@@ -465,49 +517,37 @@ export function mountDenseForestChunkedWorld(
   logBarkTex.repeat.set(2, 2);
   logBarkTex.needsUpdate = true;
 
-  const rockTex = (denseAssets.rockTex || denseAssets.soilTex).clone();
-  rockTex.wrapS = THREE.RepeatWrapping;
-  rockTex.wrapT = THREE.RepeatWrapping;
-  rockTex.repeat.set(2, 2);
-  rockTex.needsUpdate = true;
-
   const trunkMat = new THREE.MeshStandardMaterial({
+    color: FOREST_GRADE.base,
     map: barkTex,
-    roughness: 1.0,
+    roughness: 0.94,
     metalness: 0.0,
-    envMapIntensity: 0.12,
+    envMapIntensity: 0.22,
   });
   const crownMat = new THREE.MeshLambertMaterial({
     map: denseAssets.canopyTex,
-    color: 0xffffff,
+    color: 0x8fa181,
     alphaTest: 0.4,
     side: THREE.DoubleSide,
   });
   const fernSmallMat = new THREE.MeshLambertMaterial({
     map: denseAssets.fernTex,
-    color: 0xffffff,
+    color: 0x8ea073,
     alphaTest: 0.4,
     side: THREE.DoubleSide,
   });
   const fernTallMat = new THREE.MeshLambertMaterial({
     map: denseAssets.fernTex,
-    color: 0xb5c690,
+    color: 0x7c8e63,
     alphaTest: 0.4,
     side: THREE.DoubleSide,
   });
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: 0x77786c,
-    map: rockTex,
-    roughness: 0.95,
-    metalness: 0.0,
-    flatShading: true,
-    envMapIntensity: 0.12,
-  });
   const logMat = new THREE.MeshStandardMaterial({
+    color: FOREST_GRADE.base,
     map: logBarkTex,
-    roughness: 1.0,
+    roughness: 0.92,
     metalness: 0.0,
-    envMapIntensity: 0.12,
+    envMapIntensity: 0.20,
   });
 
   const chunkMap = new Map();
@@ -585,7 +625,7 @@ export function mountDenseForestChunkedWorld(
   chunkMap.forEach((b) => {
     const layers = [];
 
-    const addInstanced = (items, parts, sink, maxDist, onItem = null) => {
+    const addInstanced = (items, parts, sink, maxDist, onItem = null, minDist = 0) => {
       if (!items.length) return;
       const meshes = parts.map(([geo, mat]) => {
         const im = new THREE.InstancedMesh(geo, mat, items.length);
@@ -612,15 +652,18 @@ export function mountDenseForestChunkedWorld(
       for (let m = 0; m < meshes.length; m++) {
         meshes[m].instanceMatrix.needsUpdate = true;
         if (meshes[m].instanceColor) meshes[m].instanceColor.needsUpdate = true;
-        layers.push({ mesh: meshes[m], maxDist });
+        const partMin = parts[m][2] !== undefined ? parts[m][2] : minDist;
+        const partMax = parts[m][3] !== undefined ? parts[m][3] : maxDist;
+        layers.push({ mesh: meshes[m], minDist: partMin, maxDist: partMax });
       }
     };
 
     addInstanced(
       b.pines,
       [
-        [trunkGeo, trunkMat],
-        [crownGeo, crownMat],
+        [trunkGeo, trunkMat, 0, pineDist],
+        [crownGeo, crownMat, 0, pineLodDist],
+        [crownLodGeo, crownMat, pineLodDist, pineDist],
       ],
       0.34,
       pineDist,
@@ -654,28 +697,6 @@ export function mountDenseForestChunkedWorld(
     addInstanced(b.fernsSmall, [[fernGeo, fernSmallMat]], 0.05, fernSmallDist);
     addInstanced(b.fernsTall, [[fernGeo, fernTallMat]], 0.08, fernTallDist);
 
-    addInstanced(b.rocks, [[rockGeo, rockMat]], 0.12, propDist, (it, idx, gy, meshes, c) => {
-      if (!solid) return;
-      solid.push({
-        x: it.x,
-        z: it.z,
-        r: Math.max(0.28, it.s * 0.56),
-        height: Math.max(0.14, it.sy * 0.42),
-        type: 'rock',
-        hp: 1,
-        broken: false,
-        ms: meshes,
-        idx,
-        h: gy,
-        s: it.s,
-        sW: it.s,
-        sH: it.sy,
-        rotY: it.ry,
-        origRx: it.rx,
-        origRz: it.rz,
-        origTint: [c.r, c.g, c.b],
-      });
-    });
 
     addInstanced(b.logs, [[logGeo, logMat]], -0.14, propDist, (it, idx, gy, meshes, c) => {
       if (!solid || !registerSolidLogs) return;
@@ -731,18 +752,38 @@ export function mountDenseForestChunkedWorld(
       const d = Math.min(dCam, dFoc);
       for (let l = 0; l < ch.layers.length; l++) {
         const layer = ch.layers[l];
-        layer.mesh.visible = d <= layer.maxDist * scale;
+        const minD = layer.minDist > 0 ? layer.minDist * scale : -1;
+        layer.mesh.visible = d > minD && d <= layer.maxDist * scale;
       }
     }
   }
 
+  const fixedRocks = mountEqualCountFixedStones(parentGroup, {
+    stoneModels,
+    items: spec.rocks.map((r) => ({ x: r.x, z: r.z, tone: 0.96 })),
+    hAt,
+    seed: 7307,
+    vehicleClearance: 0.44,
+    lowMinH: 0.12,
+    lowMaxH: 0.34,
+    tallMinH: 0.56,
+    tallMaxH: 1.20,
+    tallFraction: 0.08,
+    embedRatio: 0.24,
+    maxFootprint: 2.5,
+    castShadow: false,
+    receiveShadow: true,
+    tintSpread: 0.10,
+    solid,
+  });
   return {
     chunks,
     counts: {
       pines: spec.pines.length,
       fernsSmall: spec.fernsSmall.length,
       fernsTall: spec.fernsTall.length,
-      rocks: spec.rocks.length,
+      rocks: fixedRocks.total,
+      rocksPerModel: fixedRocks.countsPerModel,
       logs: spec.logs.length,
     },
     update,

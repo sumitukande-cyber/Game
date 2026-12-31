@@ -40,6 +40,7 @@ import {
 import {
   FOG_HAZE_COLOR,
   FOG_HAZE_DENSITY,
+  FOREST_GRADE,
   computeTerrainTrailColor,
   generateDenseForestScatterSpecs,
   mountDenseForestChunkedWorld,
@@ -51,6 +52,7 @@ import {
 } from './levelCourse.js';
 import { buildObstacleGrid, WHEEL_OFFSETS } from './vehiclePhysics.js';
 import { createStaticEnvProps } from './staticEnvProps.js';
+import { mountEqualCountFixedStones } from './stonePlacer.js';
 
 const FOREST_WATER = -1.25;
 const FOREST_ROAD_HALF_W = 5.0;
@@ -250,7 +252,7 @@ export function createDenseForestMap(scene, opts) {
     rockTex,
     mossyRockTex,
     puddleMap,
-    mossyBoulderGeo,
+    stoneModels = [],
     envModels,
     sharedWindTime = { value: 0 },
     contactAOGeo,
@@ -393,7 +395,7 @@ export function createDenseForestMap(scene, opts) {
     const tc = computeTerrainTrailColor(rdDist, FOREST_ROAD_HALF_W);
     const mudAmt = Math.max(mudPitFactor(x, z), nSmooth((FOREST_WATER + 0.95 - h) / 1.35) * 0.78);
     const slopeDark = nClamp(nSmooth((slope - 0.48) / 0.35) * 0.32 + forestRockyAt(x, z) * 0.14, 0, 0.42);
-    const shade = (1.0 + micro * 0.08) * (1.0 - mudAmt * 0.34) * (1.0 - slopeDark) * terrainAO[i];
+    const shade = (1.0 + micro * 0.08) * (1.0 - mudAmt * 0.24) * (1.0 - slopeDark * 0.85) * (0.16 + terrainAO[i] * 0.84);
     col[i * 3] = tc.r * shade;
     col[i * 3 + 1] = tc.g * shade;
     col[i * 3 + 2] = tc.b * shade;
@@ -409,11 +411,12 @@ export function createDenseForestMap(scene, opts) {
   forestSoilTex.needsUpdate = true;
 
   const landMat = new THREE.MeshStandardMaterial({
+    color: 0xbfb09a,
     vertexColors: true,
     map: forestSoilTex,
     roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.14,
+    envMapIntensity: 0.16,
   });
   applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.055 });
   const land = new THREE.Mesh(tg, landMat);
@@ -452,15 +455,15 @@ export function createDenseForestMap(scene, opts) {
   // ── 4. Uploaded muddy_road_tile.glb PBR material harmonized with dense-forest trail ──
   const ROAD_COLS = (mudRoadModel && mudRoadModel.crossProfile) || [[-1.0, 0.04], [-0.52, 0.02], [0.0, 0.14], [0.52, 0.02], [1.0, 0.04]];
   const roadMat = new THREE.MeshStandardMaterial({
-    color: 0xdfc49e,
+    color: FOREST_GRADE.light,
     map: mudRoadModel ? mudRoadModel.map : null,
     normalMap: mudRoadModel ? mudRoadModel.normalMap : null,
     normalScale: new THREE.Vector2(0.28, 0.28),
     roughnessMap: mudRoadModel ? mudRoadModel.roughnessMap : null,
     alphaMap: mudRoadModel ? mudRoadModel.alphaMap : null,
-    roughness: 1.0,
-    metalness: 0.0,
-    envMapIntensity: 0.15,
+    roughness: 0.78,
+    metalness: 0.04,
+    envMapIntensity: 0.36,
     transparent: true,
     depthWrite: false,
     alphaTest: 0.03,
@@ -512,9 +515,9 @@ export function createDenseForestMap(scene, opts) {
   // Standing glossy brown mud bog puddle planes inside every mud pit
   const bogPuddleMat = new THREE.MeshStandardMaterial({
     map: puddleMap,
-    color: 0x6b4729,
+    color: FOREST_GRADE.dark,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.64,
     roughness: 0.14,
     metalness: 0.18,
     envMapIntensity: 0.85,
@@ -779,16 +782,17 @@ export function createDenseForestMap(scene, opts) {
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
     skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 11.5 || Math.hypot(px + 10, pz + 42) < 14.5,
     densityScale: qScale,
-    pineStep: 5.8,
-    fernSmallStep: 2.4,
-    fernTallStep: 5.2,
-    rockStep: 12.0,
-    logStep: 22.0,
-    maxPines: 4400,
-    maxFernsSmall: 14000,
-    maxFernsTall: 3200,
-    maxRocks: 460,
-    maxLogs: 160,
+    pineStep: 5.1,
+    fernSmallStep: 2.25,
+    fernTallStep: 4.7,
+    rockStep: 11.5,
+    logStep: 17.5,
+    maxPines: 5400,
+    maxFernsSmall: 15500,
+    maxFernsTall: 3500,
+    maxRocks: 500,
+    maxLogs: 220,
+    roadsideDensity: 0.80,
     seed: 7801,
   });
   const forestDenseField = mountDenseForestChunkedWorld(group, {
@@ -797,16 +801,18 @@ export function createDenseForestMap(scene, opts) {
     hAt,
     solid,
     chunkSize: 72,
-    pineDist: isLowEnd ? 280 : 395,
-    fernSmallDist: isLowEnd ? 88 : 125,
-    fernTallDist: isLowEnd ? 135 : 185,
-    propDist: isLowEnd ? 145 : 205,
+    pineLodDist: isLowEnd ? 92 : (isMobile ? 115 : 138),
+    pineDist: isLowEnd ? 265 : (isMobile ? 320 : 385),
+    fernSmallDist: isLowEnd ? 78 : (isMobile ? 96 : 118),
+    fernTallDist: isLowEnd ? 122 : (isMobile ? 148 : 176),
+    propDist: isLowEnd ? 135 : (isMobile ? 165 : 195),
     registerSolidLogs: true,
+    stoneModels,
   });
 
   // ── 8. Overhead drooping jungle liana vines spanning narrow muddy trails (Image 2!) ──
   const vineGeo = buildVineCurtainGeo();
-  const vineMat = new THREE.MeshStandardMaterial({ color: 0x3b4827, roughness: 0.92, metalness: 0.0 });
+  const vineMat = new THREE.MeshStandardMaterial({ color: 0x56643c, roughness: 0.92, metalness: 0.0 });
   const canopyAnchors = [...rwItems, ...brItems, ...forestDenseSpec.pines.slice(0, 800)];
   const vinePts = [];
   curves.forEach((c) => {
@@ -853,12 +859,12 @@ export function createDenseForestMap(scene, opts) {
   logGeo.translate(0, 0.34, 0);
   const logMat = new THREE.MeshStandardMaterial({
     map: redwoodBarkTex,
-    color: 0x8b7d65,
+    color: FOREST_GRADE.base,
     roughness: 0.95,
     metalness: 0.0,
   });
   const postMat = new THREE.MeshStandardMaterial({
-    color: 0x7b5e3c,
+    color: FOREST_GRADE.base,
     roughness: 0.92,
     metalness: 0.0,
   });
@@ -918,37 +924,33 @@ export function createDenseForestMap(scene, opts) {
 
   // Roadside wooden trail guideposts removed so small shoulder rods never snag or clutter the road.
 
-  // Mossy wet boulders along the jungle river & rocky rapids (Image 4!)
-  const boulderN = Math.round(280 * qScale);
-  const boulderMesh = new THREE.InstancedMesh(mossyBoulderGeo, mossyArchMat, boulderN);
-  boulderMesh.castShadow = !isLowRam;
-  boulderMesh.receiveShadow = true;
-  boulderMesh.frustumCulled = false;
-  let bCnt = 0;
-  for (let i = 0; i < boulderN * 6 && bCnt < boulderN; i++) {
+  // Equal-count fixed stones along the jungle river & rocky rapids (no collision, no animation)
+  const riverStoneN = Math.round(280 * qScale);
+  const riverStoneItems = [];
+  for (let i = 0; i < riverStoneN * 6 && riverStoneItems.length < riverStoneN; i++) {
     const bx = nLerp(-260, 260, rng());
     const bz = forestRiverZ(bx) + nLerp(-19, 19, rng());
-    const bh = hAt(bx, bz);
     if (nearRoad(bx, bz)[0] < 4.5) continue;
-    const bs = nLerp(0.45, 1.55, rng());
-    const bsY = bs * nLerp(0.7, 1.1, rng());
-    const rx0 = rng() * 0.4;
-    const ry0 = rng() * 6.28;
-    const rz0 = rng() * 0.4;
-    dm.position.set(bx, bh - 0.16, bz);
-    dm.scale.set(bs, bsY, bs);
-    dm.rotation.set(rx0, ry0, rz0);
-    dm.updateMatrix();
-    boulderMesh.setMatrixAt(bCnt, dm.matrix);
-    solid.push({
-      x: bx, z: bz, r: bs * 0.78, height: Math.max(0.18, bsY * 0.85 - 0.16), type: 'rock', hp: 1, broken: false,
-      ms: [boulderMesh], idx: bCnt, h: bh - 0.16, s: bs, sW: bs, sH: bsY, rotY: ry0, origRx: rx0, origRz: rz0,
-    });
-    bCnt++;
+    riverStoneItems.push({ x: bx, z: bz, tone: 0.90 });
   }
-  boulderMesh.count = bCnt;
-  boulderMesh.instanceMatrix.needsUpdate = true;
-  group.add(boulderMesh);
+  mountEqualCountFixedStones(group, {
+    stoneModels,
+    items: riverStoneItems,
+    hAt,
+    seed: 8821,
+    vehicleClearance: 0.44,
+    lowMinH: 0.12,
+    lowMaxH: 0.34,
+    tallMinH: 0.56,
+    tallMaxH: 1.24,
+    tallFraction: 0.08,
+    embedRatio: 0.24,
+    maxFootprint: 2.5,
+    castShadow: false,
+    receiveShadow: true,
+    tintSpread: 0.12,
+    solid,
+  });
 
   // Old sun shafts & floating spores removed for clean misty dense-forest fog atmosphere
 
@@ -996,8 +998,8 @@ export function createDenseForestMap(scene, opts) {
     return { g, brd };
   });
 
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x8f663e, map: redwoodBarkTex, roughness: 0.88, metalness: 0.0 });
-  const barrelMat = new THREE.MeshStandardMaterial({ color: 0xb83624, roughness: 0.45, metalness: 0.48 });
+  const crateMat = new THREE.MeshStandardMaterial({ color: 0x4f3822, map: redwoodBarkTex, roughness: 0.88, metalness: 0.0 });
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0x7a1f16, roughness: 0.45, metalness: 0.48 });
   const dynLogGeo = new THREE.CylinderGeometry(0.32, 0.42, 2.4, 7);
   dynLogGeo.rotateZ(Math.PI / 2);
   dynLogGeo.translate(0, 0.32, 0);
@@ -1006,10 +1008,16 @@ export function createDenseForestMap(scene, opts) {
   const dynBarrelGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.05, 8);
   dynBarrelGeo.translate(0, 0.52, 0);
 
-  const dynPool = Array.from({ length: 26 }, () => {
+  const dynPool = Array.from({ length: 26 }, (_, di) => {
     const g = new THREE.Group();
-    const mBoulder = new THREE.Mesh(mossyBoulderGeo, mossyArchMat);
-    mBoulder.position.y = 0.28;
+    const sm = stoneModels.length ? stoneModels[di % stoneModels.length] : null;
+    const mBoulder = sm ? new THREE.Mesh(sm.geometry, sm.material) : new THREE.Group();
+    if (sm) {
+      const targetH = 0.32;
+      const sc = targetH / Math.max(0.18, sm.height || 1.0);
+      mBoulder.scale.setScalar(sc);
+      mBoulder.position.y = -0.06;
+    }
     const mLog = new THREE.Mesh(dynLogGeo, logMat);
     const mCrate = new THREE.Mesh(dynCrateGeo, crateMat);
     const mBarrel = new THREE.Mesh(dynBarrelGeo, barrelMat);
@@ -1053,10 +1061,18 @@ export function createDenseForestMap(scene, opts) {
       slot.mLog.visible = hz.kind === 'log';
       slot.mCrate.visible = hz.kind === 'crate';
       slot.mBarrel.visible = hz.kind === 'barrel';
-      dynamicSolid.push({
-        x: hz.x, z: hz.z, r: hz.r, type: hz.physType,
-        hp: 1, broken: false, mesh: slot.g, py: hz.y, origRotY: hz.yaw, origScale: hz.scale,
-      });
+      if (hz.kind !== 'boulder') {
+        dynamicSolid.push({
+          x: hz.x, z: hz.z, r: hz.r, type: hz.physType,
+          hp: 1, broken: false, mesh: slot.g, py: hz.y, origRotY: hz.yaw, origScale: hz.scale,
+        });
+      } else {
+        dynamicSolid.push({
+          x: hz.x, z: hz.z, r: Math.max(0.28, hz.r * 0.72), height: Math.max(0.20, 0.34 * hz.scale),
+          type: 'rock', permanent: true, fixedTerrain: true,
+          hp: 1, broken: false, mesh: slot.g, py: hz.y, origRotY: hz.yaw, origScale: hz.scale,
+        });
+      }
     }
     activeObstacles.length = 0;
     for (let i = 0; i < solid.length; i++) activeObstacles.push(solid[i]);
@@ -1117,6 +1133,7 @@ export function createDenseForestMap(scene, opts) {
     worldHalf: 270,
     rockTex,
     mossyRockTex,
+    stoneModels,
     woodTex: { map: redwoodBarkTex, normalMap: null },
     isLowEnd,
     seed: 9419,

@@ -93,10 +93,10 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: treadTex },
-      uFogColor: { value: new THREE.Color(0x9fb0a4) },
+      uFogColor: { value: new THREE.Color(0xa9afa0) },
       uFogNear: { value: 52.0 },
       uFogFar: { value: 210.0 },
-      uFogDensity: { value: 0.0076 },
+      uFogDensity: { value: 0.0044 },
     },
     vertexShader: /* glsl */ `
       attribute vec4 color;

@@ -671,7 +671,7 @@ function sampleObstacleTerrainLift(query, wx, wz, clearance, dampMult) {
     if (!isArr && o.broken) continue;
     const oRad = isArr ? o[2] : o.r;
     const stoneH = getStoneObstacleHeight(o, isArr, oRad);
-    if (stoneH >= clearance && oRad >= LARGE_ROCK_MIN_RADIUS) continue;
+    if (stoneH > clearance * 1.05 && oRad >= LARGE_ROCK_MIN_RADIUS) continue;
     const ox = isArr ? o[0] : (o.curX !== undefined ? o.curX : o.x);
     const oz = isArr ? o[1] : (o.curZ !== undefined ? o.curZ : o.z);
     const dx = wx - ox;
@@ -769,7 +769,7 @@ function resolveObstacles(s, query, dt) {
     const oType = isArr ? 'rock' : (o.type || 'rock');
     const isTreeObs = oType === 'pine' || oType === 'spruce' || oType === 'broadleaf';
     const isLightProp = oType === 'crate' || oType === 'barrel';
-    const isPermanent = !isArr && (!!o.permanent || isTreeObs);
+    const isPermanent = !isArr && (!!o.permanent || !!o.fixedTerrain || isTreeObs || oType === 'rock');
     const isDisplaced = !isArr && !isPermanent && !!o.broken;
 
     const ox = isArr ? o[0] : (o.curX !== undefined ? o.curX : o.x);
@@ -777,26 +777,32 @@ function resolveObstacles(s, query, dt) {
     const oRad = isArr ? o[2] : o.r;
     const prevHp = isArr ? 1.0 : (o.hp !== undefined ? o.hp : 1.0);
 
-    // Any stone shorter than the car's ground clearance (or small stone) acts as drivable terrain!
+    // Fixed hard-terrain stones: stones <= ground clearance act as hard drivable terrain (lift wheels, zero damage).
+    // Stones > ground clearance act as immovable hard terrain that stops/deflects and damages the car!
+    if (oType === 'cairn') continue;
     const stoneClearance = query.groundClearance !== undefined ? query.groundClearance : CAR_GROUND_CLEARANCE;
-    if (oType === 'rock') {
+    let rockClearanceDmgMult = 1.0;
+    const isFixedRock = oType === 'rock';
+    if (isFixedRock) {
       const stoneHeight = getStoneObstacleHeight(o, isArr, oRad);
-      if (stoneHeight < stoneClearance || oRad < LARGE_ROCK_MIN_RADIUS) {
+      if (stoneHeight <= stoneClearance) {
         const dxS = nx - ox;
         const dzS = nz - oz;
         const reachS = CAR_OBB_HALF_L + oRad + 0.25;
         if (dxS * dxS + dzS * dzS < reachS * reachS && !s.airborne) {
           const sp = Math.hypot(s.vel.x, s.vel.z);
           if (sp > 0.6) {
-            const hRatio = clamp(stoneHeight / stoneClearance, 0.2, 1.0);
-            const bump = clamp(hRatio * (0.28 + 0.24 * Math.min(1, sp / 18)) * vehStoneDamp, 0.05, 0.68);
+            const hRatio = clamp(stoneHeight / Math.max(0.18, stoneClearance), 0.15, 1.0);
+            const bump = clamp(hRatio * (0.28 + 0.26 * Math.min(1, sp / 18)) * vehStoneDamp, 0.05, 0.72);
             s.stoneBumpImpact = Math.max(s.stoneBumpImpact || 0, bump);
           }
         }
         continue;
       }
+      // Stone is bigger/taller than car ground clearance — real hard-terrain excess-height damage multiplier!
+      const clearanceExcess = stoneHeight - stoneClearance;
+      rockClearanceDmgMult = clamp(0.48 + (clearanceExcess / Math.max(0.22, stoneClearance)) * 0.85, 0.48, 1.85);
     }
-
     if (oType === 'post') continue;
 
     const oBaseY = isArr
@@ -1082,7 +1088,8 @@ function resolveObstacles(s, query, dt) {
       }
 
       const rawRes = resolveMaterialImpact({ type: oType, impactSpeed: impact, headOn, prevHp: isPermanent ? 1.0 : prevHp });
-      const canDamage = isDamageableObstacle(oType, effRad);
+      const canDamage = isFixedRock ? true : isDamageableObstacle(oType, effRad);
+      const scaledCarDamageAdd = canDamage ? rawRes.carDamageAdd * (isFixedRock ? rockClearanceDmgMult : 1.0) : 0.0;
       const res = isPermanent
         ? {
             ...rawRes,
@@ -1095,12 +1102,12 @@ function resolveObstacles(s, query, dt) {
             tangentKeep: isTreeObs
               ? (headOn > 0.65 ? 0.52 : 0.78)
               : (headOn > 0.55 ? 0.40 : Math.max(0.46, rawRes.mat.tangentKeep * 0.78)),
-            carDamageAdd: canDamage ? rawRes.carDamageAdd : 0.0,
+            carDamageAdd: scaledCarDamageAdd,
             hitStun: canDamage && impact > 2.8 ? Math.min(isTreeObs ? 0.14 : 0.24, impact * (isTreeObs ? 0.012 : 0.022)) : 0.0,
           }
         : {
             ...rawRes,
-            carDamageAdd: canDamage ? rawRes.carDamageAdd : 0.0,
+            carDamageAdd: scaledCarDamageAdd,
             hitStun: canDamage ? rawRes.hitStun : 0.0,
           };
       const cross = fx * nmz - fz * nmx;

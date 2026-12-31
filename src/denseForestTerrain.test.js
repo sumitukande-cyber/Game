@@ -3,17 +3,30 @@ import assert from 'node:assert/strict';
 import {
   FOG_HAZE_COLOR,
   FOG_HAZE_DENSITY,
+  FOREST_GRADE,
   buildDensePineGeometries,
+  buildDensePineLodCrownGeometry,
   buildCrossedFernGeometry,
-  buildForestRockGeometry,
   buildFallenLogGeometry,
   computeTerrainTrailColor,
   generateDenseForestScatterSpecs,
 } from './denseForestTerrain.js';
 
-test('fog constants match foggy dense-forest palette', () => {
-  assert.equal(FOG_HAZE_COLOR, 0x9fb0a4);
-  assert.ok(FOG_HAZE_DENSITY > 0.004 && FOG_HAZE_DENSITY < 0.015);
+test('fog constants match light warm forest haze palette', () => {
+  assert.equal(FOG_HAZE_COLOR, 0xa9afa0);
+  assert.equal(FOREST_GRADE.base, 0x684b32);
+  assert.ok(FOG_HAZE_DENSITY >= 0.004 && FOG_HAZE_DENSITY < 0.010);
+});
+
+test('buildDensePineLodCrownGeometry creates far-LOD crown with drastically fewer verts', () => {
+  const { crownGeo } = buildDensePineGeometries();
+  const lodGeo = buildDensePineLodCrownGeometry();
+  assert.equal(lodGeo.attributes.position.count, 9 * 6);
+  assert.ok(lodGeo.attributes.position.count < crownGeo.attributes.position.count / 4);
+  const nrm = lodGeo.attributes.normal;
+  for (let i = 0; i < nrm.count; i++) {
+    assert.equal(nrm.getY(i), 1);
+  }
 });
 
 test('buildDensePineGeometries creates tall tapered trunk and 13-tier upward-normal crown', () => {
@@ -46,21 +59,19 @@ test('buildCrossedFernGeometry builds 6 crossed fronds with upward normals', () 
   }
 });
 
-test('buildForestRockGeometry and buildFallenLogGeometry return valid grounded geometries', () => {
-  const rock = buildForestRockGeometry();
+test('buildFallenLogGeometry returns a valid grounded geometry', () => {
   const log = buildFallenLogGeometry();
-  assert.ok(rock.attributes.position.count > 20);
-  assert.ok(rock.boundingBox.max.y < 0.55);
   assert.ok(log.boundingBox.max.x - log.boundingBox.min.x >= 4.9);
 });
 
 test('computeTerrainTrailColor blends warm dirt trail cleanly into mossy forest soil', () => {
   const onTrail = computeTerrainTrailColor(0.5, 5.0);
   const offTrail = computeTerrainTrailColor(15.0, 5.0);
-  assert.ok(onTrail.r > 1.8 && onTrail.g > 1.4);
-  assert.equal(offTrail.r, 1);
-  assert.equal(offTrail.g, 1);
-  assert.equal(offTrail.b, 1);
+  assert.ok(onTrail.r > onTrail.g && onTrail.r > offTrail.r);
+  assert.ok(offTrail.r > 0.50 && offTrail.r < 0.65);
+  assert.ok(offTrail.g > 0.45 && offTrail.g < 0.58);
+  assert.ok(offTrail.b > 0.35 && offTrail.b < 0.48);
+  assert.ok(onTrail.r > offTrail.r && onTrail.r > onTrail.g && onTrail.g > onTrail.b);
 });
 
 test('generateDenseForestScatterSpecs respects road clearance, water line, and includes tall 3/4-car-height ferns', () => {

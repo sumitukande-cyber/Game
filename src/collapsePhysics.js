@@ -141,25 +141,26 @@ export function createCollapseBody({
     };
   }
 
-  if (type === 'rock') {
+  if (type === 'rock' || type === 'cairn') {
+    // Stones are strictly fixed — zero collision animation
     return {
       type,
       nx,
       nz,
-      broken,
-      dmgRatio,
+      broken: false,
+      dmgRatio: 0,
       angle: 0,
-      targetAngle: broken ? 0.92 : clamp(0.16 + dmgRatio * 0.42, 0.16, 0.52),
-      angVel: broken ? clamp(1.4 + forceNorm * 2.4, 1.4, 5.4) : clamp(0.8 + forceNorm * 1.2, 0.5, 2.8),
+      targetAngle: 0,
+      angVel: 0,
       delay: 0,
       elapsed: 0,
-      gravityScale: 2.2,
-      bounce: 0.14,
+      gravityScale: 0,
+      bounce: 0,
       bounced: false,
       justHitGround: false,
-      settled: false,
+      settled: true,
       slideDist: 0,
-      slideVel: broken ? clamp(spd * 0.34, 1.5, 6.2) : clamp(spd * 0.18, 0.45, 2.4),
+      slideVel: 0,
       wobble: 0,
       dropY: 0,
       dropVel: 0,

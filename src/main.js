@@ -74,10 +74,7 @@ import {
 import { createStaticEnvProps } from './staticEnvProps.js';
 import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
-import {
-  buildRoadsideStoneGeo,
-  buildMossyBoulderGeo,
-} from './treeBuilder.js';
+import { mountEqualCountFixedStones } from './stonePlacer.js';
 import {
   loadEnvironmentModels,
   groundTreeTransform,
@@ -85,6 +82,7 @@ import {
 import {
   FOG_HAZE_COLOR,
   FOG_HAZE_DENSITY,
+  FOREST_GRADE,
   DENSE_HEMI_SKY,
   DENSE_HEMI_GROUND,
   DENSE_SUN_COLOR,
@@ -191,7 +189,7 @@ const baseDpr=1;
 // Misty sage-forest exponential fog atmosphere (matching dense-forest-terrain.glb / .html)
 const FOG_COLOR=FOG_HAZE_COLOR,FOG_DENSITY=FOG_HAZE_DENSITY;
 const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.FogExp2(FOG_COLOR,FOG_DENSITY);
-const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?460:580);
+const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?440:540);
 const ren=new T.WebGLRenderer({
   antialias:!isLowEnd&&!isMobile,
   powerPreference:'high-performance',
@@ -204,7 +202,7 @@ ren.shadowMap.enabled=false;
 ren.shadowMap.autoUpdate=false;
 ren.outputEncoding=T.sRGBEncoding;
 ren.toneMapping=T.ACESFilmicToneMapping;
-ren.toneMappingExposure=1.15;
+ren.toneMappingExposure=0.96;
 $('stage').prepend(ren.domElement);
 const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isMobile?2:4);
 const sharedWindTime={value:0};
@@ -242,7 +240,7 @@ const contactAOMat=new T.MeshBasicMaterial({
   map:contactAOMap,
   transparent:true,
   depthWrite:false,
-  opacity:0.24,
+  opacity:0.42,
   polygonOffset:true,
   polygonOffsetFactor:-2,
   polygonOffsetUnits:-2,
@@ -292,28 +290,28 @@ function fit(){
 onresize=fit;fit();
 
 // Hazy misty-forest lighting matching dense-forest-terrain.html
-const hemiLight=new T.HemisphereLight(DENSE_HEMI_SKY,DENSE_HEMI_GROUND,0.95);
+const hemiLight=new T.HemisphereLight(DENSE_HEMI_SKY,DENSE_HEMI_GROUND,0.72);
 scene.add(hemiLight);
-const sun=new T.DirectionalLight(DENSE_SUN_COLOR,1.5);sun.position.copy(sunVec);sun.castShadow=false;
+const sun=new T.DirectionalLight(DENSE_SUN_COLOR,1.48);sun.position.copy(sunVec);sun.castShadow=false;
 scene.add(sun);
-const carGlint=new T.PointLight(0xf2f7f0,0.42,16,1.5);scene.add(carGlint);
+const carGlint=new T.PointLight(0xe6d4b5,0.28,16,1.5);scene.add(carGlint);
 
-const M=c=>new T.MeshLambertMaterial({color:c});
+const M=c=>new T.MeshLambertMaterial({color:new T.Color(c).multiplyScalar(0.80)});
 const woodMatCache=new Map();
-const woodMat=c=>{if(!woodMatCache.has(c))woodMatCache.set(c,new T.MeshStandardMaterial({color:c,map:woodTex.map,normalMap:woodTex.normalMap,normalScale:new T.Vector2(.62,.62),roughnessMap:woodTex.roughnessMap,aoMap:woodTex.aoMap,aoMapIntensity:.85,roughness:1.0,metalness:0,envMapIntensity:.28}));return woodMatCache.get(c)};
+const woodMat=c=>{if(!woodMatCache.has(c))woodMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),map:woodTex.map,normalMap:woodTex.normalMap,normalScale:new T.Vector2(.62,.62),roughnessMap:woodTex.roughnessMap,aoMap:woodTex.aoMap,aoMapIntensity:.85,roughness:1.0,metalness:0,envMapIntensity:.28}));return woodMatCache.get(c)};
 const roofMatCache=new Map();
-const roofMat=c=>{if(!roofMatCache.has(c))roofMatCache.set(c,new T.MeshStandardMaterial({color:c,map:roofTex.map,normalMap:roofTex.normalMap,normalScale:new T.Vector2(.95,.95),roughnessMap:roofTex.roughnessMap,aoMap:roofTex.aoMap,aoMapIntensity:.88,roughness:1.0,metalness:.06,envMapIntensity:.34}));return roofMatCache.get(c)};
+const roofMat=c=>{if(!roofMatCache.has(c))roofMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.74),map:roofTex.map,normalMap:roofTex.normalMap,normalScale:new T.Vector2(.95,.95),roughnessMap:roofTex.roughnessMap,aoMap:roofTex.aoMap,aoMapIntensity:.88,roughness:1.0,metalness:.06,envMapIntensity:.34}));return roofMatCache.get(c)};
 const rockMatCache=new Map();
-const rockMat=c=>{if(!rockMatCache.has(c))rockMatCache.set(c,new T.MeshStandardMaterial({color:c,map:rockTex.map,normalMap:rockTex.normalMap,normalScale:new T.Vector2(1.25,1.25),roughnessMap:rockTex.roughnessMap,aoMap:rockTex.aoMap,aoMapIntensity:.95,roughness:1.0,metalness:.04,envMapIntensity:.32}));return rockMatCache.get(c)};
+const rockMat=c=>{if(!rockMatCache.has(c))rockMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),map:rockTex.map,normalMap:rockTex.normalMap,normalScale:new T.Vector2(1.25,1.25),roughnessMap:rockTex.roughnessMap,aoMap:rockTex.aoMap,aoMapIntensity:.95,roughness:1.0,metalness:.04,envMapIntensity:.32}));return rockMatCache.get(c)};
 const furrowMatCache=new Map();
-const furrowMat=c=>{if(!furrowMatCache.has(c))furrowMatCache.set(c,new T.MeshStandardMaterial({color:c,map:terrainTex.map,normalMap:furrowTex.normalMap,normalScale:new T.Vector2(.75,.75),roughnessMap:furrowTex.roughnessMap,aoMap:furrowTex.aoMap,aoMapIntensity:.78,roughness:1.0,metalness:0,envMapIntensity:.18}));return furrowMatCache.get(c)};
+const furrowMat=c=>{if(!furrowMatCache.has(c))furrowMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.80),map:terrainTex.map,normalMap:furrowTex.normalMap,normalScale:new T.Vector2(.75,.75),roughnessMap:furrowTex.roughnessMap,aoMap:furrowTex.aoMap,aoMapIntensity:.78,roughness:1.0,metalness:0,envMapIntensity:.18}));return furrowMatCache.get(c)};
 const clothMatCache=new Map();
-const clothMat=c=>{if(!clothMatCache.has(c))clothMatCache.set(c,new T.MeshStandardMaterial({color:c,normalMap:clothTex.normalMap,normalScale:new T.Vector2(.55,.55),roughnessMap:clothTex.roughnessMap,roughness:1.0,metalness:0,envMapIntensity:.25,side:T.DoubleSide}));return clothMatCache.get(c)};
+const clothMat=c=>{if(!clothMatCache.has(c))clothMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),normalMap:clothTex.normalMap,normalScale:new T.Vector2(.55,.55),roughnessMap:clothTex.roughnessMap,roughness:1.0,metalness:0,envMapIntensity:.25,side:T.DoubleSide}));return clothMatCache.get(c)};
 const brassRoofMat=new T.MeshStandardMaterial({color:0xd59a2b,normalMap:metalTex.normalMap,normalScale:new T.Vector2(.45,.45),roughnessMap:metalTex.brassRoughnessMap,aoMap:metalTex.aoMap,aoMapIntensity:.75,roughness:1.0,metalness:.72,envMapIntensity:1.15});
 
 function add(p,geo,c,x,y,z){ensureUV2(geo);const m=new T.Mesh(geo,c.isMaterial?c:M(c));m.position.set(x,y,z);m.castShadow=false;m.receiveShadow=false;p.add(m);return m}
 const box=(p,w,h,d,c,x,y,z)=>add(p,new T.BoxGeometry(w,h,d),c,x,y,z);
-function sign(text,bg,fg,w,h){const c=document.createElement('canvas');c.width=512;c.height=Math.round(512*h/w);const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,512,c.height);g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font='900 '+Math.min(c.height*.65,860/text.length*1.1)+'px system-ui';g.fillText(text,256,c.height/2);return new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map:new T.CanvasTexture(c)}))}
+function sign(text,bg,fg,w,h){const c=document.createElement('canvas');c.width=512;c.height=Math.round(512*h/w);const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,512,c.height);g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font='900 '+Math.min(c.height*.65,860/text.length*1.1)+'px system-ui';g.fillText(text,256,c.height/2);return new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshStandardMaterial({map:new T.CanvasTexture(c),roughness:0.62,metalness:0.05,envMapIntensity:0.22}))}
 
 // Helper to perturb rock/mountain geometries with deterministic procedural noise
 function noisyGeometry(geo,amp,freq,seed,keepRadius=false){
@@ -413,7 +411,7 @@ for(let i=0;i<P.count;i++){
   const trail=computeTerrainTrailColor(rdDist,ROAD_HALF_W);
   const shoreDark=1-nSmooth((h-WATER-0.1+micro*0.35)/1.5);
   const slopeDark=nSmooth((slope-0.55)/0.38)*0.22;
-  const shade=(1+micro*0.08)*(1-shoreDark*0.32)*(1-slopeDark)*terrainAO[i];
+  const shade=(1+micro*0.08)*(1-shoreDark*0.24)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
   col.push(trail.r*shade,trail.g*shade,trail.b*shade);
 }
 tg.setAttribute('color',new T.Float32BufferAttribute(col,3));ensureUV2(tg);tg.computeVertexNormals();
@@ -427,6 +425,7 @@ if(valleySoilTex){
   valleySoilTex.needsUpdate=true;
 }
 const landMat=new T.MeshStandardMaterial({
+  color:0xc2b29a,
   vertexColors:true,
   map:valleySoilTex,
   normalMap:terrainTex.normalMap,
@@ -483,15 +482,15 @@ const _jeepVel=new T.Vector3();
 // Widened smooth rally road network to reduce off-road bumps
 const ROAD_COLS=(mudRoadModel&&mudRoadModel.crossProfile)||[[-1.0,0.03],[-0.5,0.09],[0.0,0.13],[0.5,0.09],[1.0,0.03]];
 const roadMat=new T.MeshStandardMaterial({
-  color:0xdfc49e,
+  color:FOREST_GRADE.light,
   map:mudRoadModel?mudRoadModel.map:null,
   normalMap:mudRoadModel?mudRoadModel.normalMap:null,
   normalScale:new T.Vector2(0.24,0.24),
   roughnessMap:mudRoadModel?mudRoadModel.roughnessMap:null,
   alphaMap:mudRoadModel?mudRoadModel.alphaMap:null,
-  roughness:1.0,
-  metalness:0.0,
-  envMapIntensity:0.12,
+  roughness:0.78,
+  metalness:0.04,
+  envMapIntensity:0.36,
   transparent:true,
   depthWrite:false,
   alphaTest:0.03,
@@ -523,7 +522,7 @@ curves.forEach((c,n)=>{
   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));ensureUV2(g);g.setIndex(ix);g.computeVertexNormals();
   const m=new T.Mesh(g,roadMat);m.receiveShadow=false;m.castShadow=false;m.frustumCulled=false;m.renderOrder=1;scene.add(m);
 });
-const postMat=woodMat(0x6b4b32);
+const postMat=woodMat(FOREST_GRADE.base);
 const solid=[],bendCells=new Map(),activeBent=[],prayerFlags=[],dm=new T.Object3D(),aoM=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
 const damagedObjects=[];
 const activeCollapses=[];
@@ -631,6 +630,7 @@ function spawnGroundDust(x,y,z,rgb,count=8,spread=2.8){
   }
 }
 function startObstacleCollapse(o,dirX,dirZ,impactSpeed,broken){
+  if(!o||o.type==='rock'||o.type==='cairn')return;
   if(o.struct){
     o.struct.triggerImpact(dirX,dirZ,impactSpeed,broken);
     return;
@@ -686,6 +686,7 @@ function restoreSingleObstacle(o){
   }
 }
 function applyCollapsePose(o){
+  if(!o||o.type==='rock'||o.type==='cairn')return;
   const cb=o.cBody;
   if(!cb)return;
   const ease=cb.returnEase!==undefined?cb.returnEase:1.0;
@@ -917,14 +918,13 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
 }
 
 const mossyRockMat=new T.MeshStandardMaterial({
-  color:0xffffff,map:mossyRockTex.map,normalMap:mossyRockTex.normalMap,
+  color:0x8c877c,map:mossyRockTex.map,normalMap:mossyRockTex.normalMap,
   normalScale:new T.Vector2(1.35,1.35),roughnessMap:mossyRockTex.roughnessMap,
   aoMap:mossyRockTex.aoMap,aoMapIntensity:0.92,roughness:1.0,metalness:0.05,envMapIntensity:0.78,
 });
 
 const qScale=isLowEnd?0.56:(isMobile?0.84:1.0);
-const roadsideStoneGeo=buildRoadsideStoneGeo();
-const mossyBoulderGeo=buildMossyBoulderGeo();
+const stoneModels=envModels.stones||[];
 const {trees:T_GLB}=envModels;
 
 // Greatly reduced legacy 5-species accent trees (~10% of old count) so tall dense pines dominate the forest!
@@ -974,7 +974,7 @@ const stonePts=[];
 const edgeRng=createRng(2107);
 const er=(a,b)=>a+edgeRng()*(b-a);
 const puddleMat=new T.MeshStandardMaterial({
-  map:puddleMap,color:0x584d3b,transparent:true,opacity:0.54,roughness:0.16,metalness:0.12,
+  map:puddleMap,color:FOREST_GRADE.dark,transparent:true,opacity:0.60,roughness:0.08,metalness:0.24,
   envMapIntensity:0.60,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
 });
 const puddleGeo=new T.CircleGeometry(0.5,18);puddleGeo.rotateX(-Math.PI/2);
@@ -1005,16 +1005,17 @@ const valleyDenseSpec=generateDenseForestScatterSpecs({
   roadDistAt:(x,z)=>near(x,z)[0],
   skipPoint:(x,z)=>Math.hypot(x,z-124)<11.5,
   densityScale:isLowEnd?0.72:(isMobile?0.88:1.0),
-  pineStep:6.2,
-  fernSmallStep:2.5,
-  fernTallStep:5.4,
-  rockStep:13.0,
-  logStep:26.0,
-  maxPines:5200,
-  maxFernsSmall:16500,
-  maxFernsTall:3800,
-  maxRocks:520,
-  maxLogs:180,
+  pineStep:5.2,
+  fernSmallStep:2.3,
+  fernTallStep:4.8,
+  rockStep:12.0,
+  logStep:18.0,
+  maxPines:6000,
+  maxFernsSmall:17000,
+  maxFernsTall:4000,
+  maxRocks:540,
+  maxLogs:240,
+  roadsideDensity:0.80,
   seed:7103,
 });
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
@@ -1023,13 +1024,14 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   hAt,
   solid,
   chunkSize:72,
-  pineDist:isLowEnd?290:(isMobile?340:395),
-  fernSmallDist:isLowEnd?88:(isMobile?108:128),
-  fernTallDist:isLowEnd?135:(isMobile?160:185),
-  propDist:isLowEnd?145:(isMobile?175:205),
+  pineLodDist:isLowEnd?92:(isMobile?115:138),
+  pineDist:isLowEnd?265:(isMobile?320:385),
+  fernSmallDist:isLowEnd?78:(isMobile?96:118),
+  fernTallDist:isLowEnd?122:(isMobile?148:176),
+  propDist:isLowEnd?135:(isMobile?165:195),
   registerSolidLogs:true,
+  stoneModels,
 });
-scatterLodChunks(stonePts,roadsideStoneGeo,rockMat(0x6d6a64),0.5,1.4,isLowEnd?85:(isMobile?110:155),0.16,-0.02,88,839);
 scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?85:(isMobile?110:155),0.0,0.01,96,853);
 // Ultra-lightweight static instanced PBR props (pebbles, boulders, bollards, logs, river/pond plants & wet rocks)
 createStaticEnvProps(scene,{
@@ -1043,35 +1045,74 @@ createStaticEnvProps(scene,{
   worldHalf:330,
   rockTex,
   mossyRockTex,
+  stoneModels,
+  solid,
   woodTex,
   isLowEnd,
   seed:9013,
 });
-const valleySmallStones=stonePts
-  .filter(st=>st.s*0.58<LARGE_ROCK_MIN_RADIUS)
-  .map(st=>({x:st.x,z:st.z,r:Math.max(0.24,st.s*0.52),h:Math.min(0.48,Math.max(0.14,st.sY*0.42))}));
+const valleySmallStones=[];
 const rockSlots=computeCuratedPlacements({
   count:Math.round(420*qScale),seed:2213,bounds:[-330,330,-330,330],
   clusters:[{x:-125,z:-115,r:48},{x:165,z:-145,r:52},{x:-240,z:25,r:45},{x:215,z:95,r:42}],
   clusterShare:0.62,lo:0.42,hi:2.4,aspectSpread:0.15,
 });
-scatter(0,[[noisyGeometry(new T.DodecahedronGeometry(1,1),.24,1.3,701,true).translate(0,.22,0),rockMat(0x66615b)]],.9,.4,2.5,null,.16,1.55,false,true,'rock',{slots:rockSlots,yOffset:-0.12,seed:2214});
 const rgSlots=computeCuratedPlacements({
   count:Math.round(280*qScale),seed:2287,bounds:[105,275,-245,-75],
   clusters:[{x:186,z:-150,r:56},{x:148,z:-215,r:44}],
   clusterShare:0.78,lo:0.5,hi:2.6,aspectSpread:0.18,
 });
-scatter(0,[[noisyGeometry(new T.DodecahedronGeometry(1,1),.28,1.5,733,true).translate(0,.22,0),rockMat(0x746f6a)]],.9,.5,2.7,null,.16,1.60,false,true,'rock',{slots:rgSlots,yOffset:-0.14,seed:2288});
-// Wet mossy river boulders framing riverbanks & alpine streams cleanly
 const riverBoulderRng=createRng(2347);
 const rbr=(a,b)=>a+riverBoulderRng()*(b-a);
-scatter(Math.round(330*qScale),[[mossyBoulderGeo,mossyRockMat]],.82,.38,1.48,()=>{
-  if(riverBoulderRng()<0.72){const x=rbr(-335,335);return[x,riverZ(x)+rbr(-20,20)]}
-  const z=rbr(-315,315);return[streamX(z)+rbr(-15,15),z];
-},.14,1.50,false,true,'rock',{yOffset:-0.18,minRoadDist:4.8,seed:2349});
+const allValleyStoneItems=[];
+for(let i=0;i<stonePts.length;i++){
+  const st=stonePts[i];
+  allValleyStoneItems.push({x:st.x,z:st.z,tone:0.96,isTall:false});
+}
+for(let i=0;i<rockSlots.length;i++){
+  const s=rockSlots[i];
+  if(hAt(s.x,s.z)<WATER+0.12||near(s.x,s.z)[0]<4.6)continue;
+  allValleyStoneItems.push({x:s.x,z:s.z,tone:0.94,isTall:(i%14===0)});
+}
+for(let i=0;i<rgSlots.length;i++){
+  const s=rgSlots[i];
+  if(hAt(s.x,s.z)<WATER+0.12||near(s.x,s.z)[0]<4.6)continue;
+  allValleyStoneItems.push({x:s.x,z:s.z,tone:0.95,isTall:(i%11===0)});
+}
+const riverStoneTarget=Math.round(330*qScale);
+for(let i=0;i<riverStoneTarget*5&&allValleyStoneItems.length<stonePts.length+rockSlots.length+rgSlots.length+riverStoneTarget;i++){
+  const rx=riverBoulderRng()<0.72?rbr(-335,335):null;
+  const x=rx!==null?rx:streamX(rbr(-315,315))+rbr(-15,15);
+  const z=rx!==null?riverZ(rx)+rbr(-20,20):rbr(-315,315);
+  if(near(x,z)[0]<4.8||hAt(x,z)<WATER-0.15)continue;
+  allValleyStoneItems.push({x,z,tone:0.88,isTall:(i%18===0)});
+}
+// Apex marker spots (formerly stacked cairns) & R3 NE switchback spots (formerly procedural boulders)
+[[13,30],[-8,30],[186,-122],[202,-128],[124,-256],[142,-256],[-248,58],[-230,68],[86,-102],[0,-128],
+ [172,-96],[184,-108],[204,-136],[178,-156],[198,-172],[168,-212],[150,-234]].forEach(([kx,kz])=>{
+  if(near(kx,kz)[0]<4.4||hAt(kx,kz)<WATER+0.2)return;
+  allValleyStoneItems.push({x:kx,z:kz,tone:0.96,isTall:true,targetH:0.85});
+});
+mountEqualCountFixedStones(scene,{
+  stoneModels,
+  items:allValleyStoneItems,
+  hAt,
+  seed:2401,
+  vehicleClearance:0.44,
+  lowMinH:0.12,
+  lowMaxH:0.32,
+  tallMinH:0.56,
+  tallMaxH:1.25,
+  embedRatio:0.24,
+  maxFootprint:2.6,
+  castShadow:false,
+  receiveShadow:true,
+  tintSpread:0.12,
+  solid,
+});
 
 // Realistic Kashmir timber-and-stone alpine chalet cottages
-const winLitMat=new T.MeshStandardMaterial({color:0xffe4b3,emissive:0xffb85c,emissiveIntensity:0.62,roughness:0.30,metalness:0.0});
+const winLitMat=new T.MeshStandardMaterial({color:0xffe4b3,emissive:0xffb85c,emissiveIntensity:1.18,roughness:0.24,metalness:0.0});
 const winFrameMat=woodMat(0x3f291a);
 const darkTimberMat=woodMat(0x4b311f);
 function hut(x,z,rotY){
@@ -1120,7 +1161,7 @@ for(let i=0;i<5;i++){
   }
 }
 // Multiple rich destructible roadside props aligned mathematically to actual road curves & pull-offs!
-const propWoodLight=woodMat(0x9a6d42),propWoodDark=woodMat(0x5b3b24);
+const propWoodLight=woodMat(FOREST_GRADE.light),propWoodDark=woodMat(FOREST_GRADE.dark);
 const barrelRedMat=new T.MeshStandardMaterial({color:0xb83222,roughness:0.46,metalness:0.48});
 const barrelMetalMat=new T.MeshStandardMaterial({color:0x4b5862,roughness:0.42,metalness:0.62});
 const cairnStoneMat=rockMat(0x767069);
@@ -1161,23 +1202,7 @@ curves.forEach((c)=>{
   bs.record.struct=bs;destructibleStructures.push(bs);solid.push(bs.record);
 });
 
-// Stone cairns marking key apexes & landmark entrances (clear of center lane)
-[[13,30],[-8,30],[186,-122],[202,-128],[124,-256],[142,-256],[-248,58],[-230,68],[86,-102],[0,-128]].forEach(([kx,kz])=>{
-  if(near(kx,kz)[0]<4.6)return;
-  const ky=hAt(kx,kz);if(ky<WATER+0.2)return;
-  const ks=buildDestructibleCairn(scene,kx,kz,ky,cairnStoneMat,false);
-  ks.record.struct=ks;destructibleStructures.push(ks);solid.push(ks.record);
-});
-
-// Intentional Rock Garden boulders flanking R3 NE switchback shoulders (fair rally weaving line!)
-const rgRockMat=rockMat(0x6e6962);
-[[172,-96,2.1],[184,-108,1.8],[204,-136,2.3],[178,-156,1.9],[198,-172,2.1],[168,-212,2.0],[150,-234,1.8]].forEach(([rx,rz,rs])=>{
-  if(near(rx,rz)[0]<4.2)return;
-  const ry=hAt(rx,rz);if(ry<WATER+0.2)return;
-  const rm=add(scene,noisyGeometry(new T.DodecahedronGeometry(rs,1),0.26,0.16,Math.abs(rx+rz)|0,true),rgRockMat,rx,ry+rs*0.28,rz);
-  rm.castShadow=!isLowRam;rm.receiveShadow=true;
-  solid.push({x:rx,z:rz,r:rs*0.82,height:rs*1.15,type:'rock',hp:1,broken:false,mesh:rm,py:ry+rs*0.28});
-});
+const rgRockMat=rockMat(0x6e6962); // Legacy cairns & rock-garden boulders replaced above by fixed equal-count stone-collection.glb
 
 // multi-tier destructible mountain temple flanking the Snow Temple crest on R3
 {
@@ -1221,7 +1246,7 @@ const drops=new T.Points(fall,new T.PointsMaterial({color:0xeefaff,size:.95,tran
 
 [['Village',0,128],['River Ford',6,30],['Blue Lake',88,-112],['East Hamlet',232,72],['Deep Jungle',-144,242],['Rock Garden',194,-124],['Snow Temple',132,-248],['Waterfall Cliff',-238,56]].forEach(([n,x,z])=>{
  const fr=closestRoadFrame(x,z),sx=fr.px+fr.nx*6.5,sz=fr.pz+fr.nz*6.5,y=hAt(sx,sz),g=new T.Group();
- box(g,.25,6.8,.25,woodMat(0x5b3d2a),0,3.4,0);const f=sign(n,'#a82d1c','#ffe9b0',5,1.2);f.position.set(0,6.6,0.135);const fb=new T.Mesh(f.geometry,f.material);fb.rotation.y=Math.PI;fb.position.set(0,6.6,-0.135);g.add(f,fb);
+ box(g,.25,6.8,.25,woodMat(0x5b3d2a),0,3.4,0);const f=sign(n,'#5e1a12','#dfc38c',5,1.2);f.position.set(0,6.6,0.135);const fb=new T.Mesh(f.geometry,f.material);fb.rotation.y=Math.PI;fb.position.set(0,6.6,-0.135);g.add(f,fb);
  g.position.set(sx,y,sz);g.rotation.y=fr.yaw;scene.add(g)});
 
 // Per-level Valley dynamic course pool (sharp-turn chevron arrows + escalating stage chicane props)
@@ -1238,9 +1263,11 @@ const valleyChevronPool=Array.from({length:30},()=>{
 const vDynLogGeo=new T.CylinderGeometry(0.32,0.42,2.4,7).rotateZ(Math.PI/2).translate(0,0.32,0);
 const vDynCrateGeo=new T.BoxGeometry(1.15,1.05,1.15).translate(0,0.52,0);
 const vDynBarrelGeo=new T.CylinderGeometry(0.42,0.42,1.05,8).translate(0,0.52,0);
-const valleyDynPool=Array.from({length:26},()=>{
+const valleyDynPool=Array.from({length:26},(_,di)=>{
   const g=new T.Group();
-  const mBoulder=new T.Mesh(mossyBoulderGeo,rgRockMat);mBoulder.position.y=0.28;
+  const sm=stoneModels.length?stoneModels[di%stoneModels.length]:null;
+  const mBoulder=sm?new T.Mesh(sm.geometry,sm.material):new T.Group();
+  if(sm){const sc=0.32/Math.max(0.18,sm.height||1.0);mBoulder.scale.setScalar(sc);mBoulder.position.y=-0.06;}
   const mLog=new T.Mesh(vDynLogGeo,propWoodDark);
   const mCrate=new T.Mesh(vDynCrateGeo,propWoodLight);
   const mBarrel=new T.Mesh(vDynBarrelGeo,barrelRedMat);
@@ -1266,7 +1293,7 @@ function configureValleyCourse(level){
     slot.mLog.visible=hz.kind==='log';
     slot.mCrate.visible=hz.kind==='crate';
     slot.mBarrel.visible=hz.kind==='barrel';
-    valleyDynSolid.push({x:hz.x,z:hz.z,r:hz.r,type:hz.physType,hp:1,broken:false,mesh:slot.g,py:hz.y,origRotY:hz.yaw,origScale:hz.scale});
+    if(hz.kind!=='boulder')valleyDynSolid.push({x:hz.x,z:hz.z,r:hz.r,type:hz.physType,hp:1,broken:false,mesh:slot.g,py:hz.y,origRotY:hz.yaw,origScale:hz.scale});else valleyDynSolid.push({x:hz.x,z:hz.z,r:Math.max(0.28,hz.r*0.72),height:Math.max(0.20,0.34*hz.scale),type:'rock',permanent:true,fixedTerrain:true,hp:1,broken:false,mesh:slot.g,py:hz.y,origRotY:hz.yaw,origScale:hz.scale});
   }
   valleyActiveObstacles.length=0;
   for(let i=0;i<solid.length;i++)valleyActiveObstacles.push(solid[i]);
@@ -1318,7 +1345,7 @@ scene.add(valleyGroup);
 setLoadProgress(68,'Growing Dense Forest pines & waterfall arch…');
 const forestMap=createDenseForestMap(scene,{
   isMobile,isLowRam,isSoftwareGl,maxAniso,sunDir,
-  terrainTex,rockTex,mossyRockTex,puddleMap,mossyBoulderGeo,
+  terrainTex,rockTex,mossyRockTex,puddleMap,stoneModels,
   envModels,sharedWindTime,
   fogDensity:FOG_DENSITY,ensureUV2,
 });
@@ -1541,10 +1568,10 @@ const applyActiveMap=lv=>{
   scene.background=new T.Color(baseFogCol);
   hemiLight.color.setHex(DENSE_HEMI_SKY);
   hemiLight.groundColor.setHex(DENSE_HEMI_GROUND);
-  hemiLight.intensity=0.95;
-  sun.intensity=1.5;
+  hemiLight.intensity=0.72;
+  sun.intensity=1.48;
   sun.color.setHex(DENSE_SUN_COLOR);
-  carGlint.color.setHex(0xf2f7f0);
+  carGlint.color.setHex(0xe6d4b5);
   scene.fog.color.setHex(baseFogCol);
   scene.fog.density=targetDensity;
   reactiveWater.uniforms.uFogColor.value.setHex(baseFogCol);
@@ -2633,11 +2660,7 @@ function loop(now=performance.now()){
      timeLeft:levelTimeLeft,
    },simDt);
    updateMissionHud();
-   if((vs.stoneBumpImpact||0)>0.14&&now-lastStoneBumpSfxAt>220){
-     lastStoneBumpSfxAt=now;
-     camShake=Math.max(camShake,Math.min(0.10,(vs.stoneBumpImpact||0)*0.18));
-     audio.playStoneClatter(clamp((vs.stoneBumpImpact||0)*0.7,0.18,0.45));
-   }
+   if((vs.stoneBumpImpact||0)>0.18&&now-lastStoneBumpSfxAt>240){lastStoneBumpSfxAt=now;camShake=Math.max(camShake,Math.min(0.08,(vs.stoneBumpImpact||0)*0.14));audio.playStoneClatter(clamp((vs.stoneBumpImpact||0)*0.55,0.14,0.34));}
    if(vs.landingImpact>0.05){
      camShake=Math.max(camShake,vs.landingImpact*0.32);
      if(vs.landingImpact>0.18)audio.playLanding(vs.landingImpact);
@@ -2673,7 +2696,6 @@ function loop(now=performance.now()){
      const hitT=ev0.type||(ev0.obstacle?ev0.obstacle.type:'');
      const sfxAmp=clamp(ev0.impact*0.14,0.28,1.35);
      if(hitT==='barrel')audio.playMetalClank(clamp(ev0.impact*0.09,0.24,0.9));
-     else if(hitT==='cairn')audio.playStoneClatter(sfxAmp);
      else if(hitT==='foliage'||hitT==='treeLeaf')audio.playBrushRustle(clamp(ev0.impact*0.09,0.25,0.85));
      else if(hitT==='treeBranch'){audio.playWoodBreak(clamp(ev0.impact*0.09,0.24,0.72));audio.playBrushRustle(0.45);}
      else if(hitT==='pine'||hitT==='spruce'||hitT==='broadleaf')audio.playTreeCrash(sfxAmp);
@@ -2692,6 +2714,11 @@ function loop(now=performance.now()){
          spawnSnappedBranch(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,1);
          spawnLeafBurst(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,6);
          spawnDebris(ev.hitX,ev.hitY||vs.y+1.2,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,3,ev.impact);
+         continue;
+       }
+       if(ev.obstacle&&(ev.obstacle.type==='rock'||ev.obstacle.type==='cairn')){
+         spawnDebris(ev.hitX,vs.y+0.55,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,4,ev.impact);
+         spawnGroundDust(ev.hitX,vs.y+0.5,ev.hitZ,ev.debrisColor,5,1.8);
          continue;
        }
        const isPerm=!!(ev.permanent||(ev.obstacle&&ev.obstacle.permanent));
@@ -2847,7 +2874,7 @@ function loop(now=performance.now()){
          }
        }
        if(o.cBody.justHitGround){
-         const dustCol=o.type==='rock'||o.type==='cliff'?[0.48,0.45,0.42]:o.type==='terrace'?[0.52,0.44,0.30]:[0.38,0.32,0.22];
+         const dustCol=o.type==='cliff'?[0.58,0.53,0.46]:o.type==='terrace'?[0.64,0.52,0.37]:[0.77,0.64,0.46];
          spawnGroundDust(o.x+o.cBody.nx*2.2,activeHAt(o.x,o.z)+0.25,o.z+o.cBody.nz*2.2,dustCol,o.type==='pine'||o.type==='broadleaf'?12:7,o.type==='pine'?3.6:1.8);
          audio.playLanding(o.type==='pine'||o.type==='broadleaf'?0.75:0.42);
        }
@@ -3356,6 +3383,7 @@ function loop(now=performance.now()){
 if(isSoftwareGl)frameId=setTimeout(()=>loop(performance.now()),0);
 else frameId=requestAnimationFrame(loop);
 })().catch(err=>{
-  console.error('Failed to boot Kashmir Rally:',err);
-  setLoadProgress(100,'Failed to load 3D models');
+  const msg=err&&err.message?err.message:(err&&err.type?`Event(${err.type})`:String(err));
+  console.error('Failed to boot Kashmir Rally:',msg,err);
+  setLoadProgress(100,'Failed to load 3D models: '+msg);
 });

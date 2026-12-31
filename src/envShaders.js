@@ -66,9 +66,9 @@ export function applyTerrainPbrEnhancement(material, waterLevel, { wetHeight = 1
         float wetNoise = (mN2 - 0.5) * 0.42;
         float _wetMask = 1.0 - smoothstep(uWetWaterY - 0.15, uWetWaterY + uWetHeight + wetNoise, vTerrainWp.y);
         float _subMask = 1.0 - smoothstep(uWetWaterY - 0.9, uWetWaterY + 0.08, vTerrainWp.y);
-        diffuseColor.rgb *= mix(1.0, 0.58, _wetMask * 0.85);
+        diffuseColor.rgb *= mix(1.0, 0.66, _wetMask * 0.82);
         // Subtle warm river-sandstone tint on shallow submerged gravel beds
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.06, 1.02, 0.92), _subMask * 0.42);`
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.07, 1.01, 0.90), _subMask * 0.40);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -85,7 +85,7 @@ export function applyTerrainPbrEnhancement(material, waterLevel, { wetHeight = 1
  * Photorealistic animated cascading waterfall GLSL curtain material with sunlit foam streaks,
  * roaring aerated base mist, soft lateral alpha feathering, and horizon fog matching.
  */
-export function createWaterfallShaderMaterial({ fogColor = 0x9fb0a4, fogNear = 66, fogFar = 290, fogDensity = 0.0076, speed = 3.6 } = {}) {
+export function createWaterfallShaderMaterial({ fogColor = 0xa9afa0, fogNear = 66, fogFar = 290, fogDensity = 0.0044, speed = 3.6 } = {}) {
   const uniforms = {
     uTime: { value: 0 },
     uSpeed: { value: speed },

@@ -11,6 +11,7 @@
  *     4. Stacked pine timber log piles resting outside curves & village turnouts
  */
 import * as THREE from 'three';
+import { mountEqualCountFixedStones } from './stonePlacer.js';
 
 function makeRng(seed = 7717) {
   let s = seed >>> 0;
@@ -52,6 +53,8 @@ export function createStaticEnvProps(parent, {
   waterLevel = -1.3,
   rockTex = null,
   mossyRockTex = null,
+  stoneModels = [],
+  solid = null,
   woodTex = null,
   isLowEnd = false,
   waterDistAt = null,
@@ -508,77 +511,7 @@ export function createStaticEnvProps(parent, {
     return { stemGeo, bloomGeo };
   }
 
-  // 1) Micro-pebble particle scatter (1 draw call)
-  if (pebbleItems.length) {
-    const pebbleGeo = new THREE.DodecahedronGeometry(1, 0);
-    const pebbleMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.88,
-      metalness: 0.04,
-      map: rockTex ? rockTex.map : null,
-    });
-    const pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleItems.length);
-    pebbleMesh.castShadow = false;
-    pebbleMesh.receiveShadow = false;
-    pebbleMesh.matrixAutoUpdate = false;
-    for (let i = 0; i < pebbleItems.length; i++) {
-      const it = pebbleItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(it.rx, it.ry, it.rz);
-      dummy.scale.set(it.sx, it.sy, it.sz);
-      dummy.updateMatrix();
-      pebbleMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(
-        it.tone * (0.86 + it.warm * 0.16),
-        it.tone * (0.84 + it.warm * 0.09),
-        it.tone * (0.80 - it.warm * 0.05)
-      );
-      pebbleMesh.setColorAt(i, tint);
-    }
-    pebbleMesh.instanceMatrix.needsUpdate = true;
-    if (pebbleMesh.instanceColor) pebbleMesh.instanceColor.needsUpdate = true;
-    pebbleMesh.frustumCulled = false;
-    group.add(pebbleMesh);
-  }
-
-  // 2) Mossy granite boulders (1 draw call)
-  if (boulderItems.length) {
-    const bGeo = new THREE.DodecahedronGeometry(1, 1);
-    const pos = bGeo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
-      const n = 1 + 0.16 * Math.sin(vx * 3.1 + vz * 2.7) * Math.cos(vy * 3.3);
-      pos.setXYZ(i, vx * n, vy * (vy < 0 ? 0.65 : n), vz * n);
-    }
-    bGeo.computeVertexNormals();
-    const bMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.90,
-      metalness: 0.03,
-      map: mossyRockTex ? mossyRockTex.map : (rockTex ? rockTex.map : null),
-      normalMap: mossyRockTex ? mossyRockTex.normalMap : (rockTex ? rockTex.normalMap : null),
-      normalScale: new THREE.Vector2(0.85, 0.85),
-    });
-    const bMesh = new THREE.InstancedMesh(bGeo, bMat, boulderItems.length);
-    bMesh.castShadow = false;
-    bMesh.receiveShadow = false;
-    bMesh.matrixAutoUpdate = false;
-    for (let i = 0; i < boulderItems.length; i++) {
-      const it = boulderItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(it.rx, it.ry, it.rz);
-      dummy.scale.set(it.sx, it.sy, it.sz);
-      dummy.updateMatrix();
-      bMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone * 0.92, it.tone * 0.95, it.tone * 0.90);
-      bMesh.setColorAt(i, tint);
-    }
-    bMesh.instanceMatrix.needsUpdate = true;
-    if (bMesh.instanceColor) bMesh.instanceColor.needsUpdate = true;
-    bMesh.frustumCulled = false;
-    group.add(bMesh);
-  }
-
+  // Old procedural pebbles & granite boulders removed — replaced with fixed equal-count stone-collection.glb
   // 3) Stone kilometer bollards (1 draw call)
   if (bollardItems.length) {
     const kGeo = new THREE.CylinderGeometry(0.14, 0.19, 0.92, 6);
@@ -610,7 +543,7 @@ export function createStaticEnvProps(parent, {
     const lGeo = new THREE.CylinderGeometry(0.16, 0.19, 2.35, 7);
     lGeo.rotateX(Math.PI / 2);
     const lMat = new THREE.MeshStandardMaterial({
-      color: 0x7b5c42,
+      color: 0x684b32,
       roughness: 0.92,
       metalness: 0.0,
       map: woodTex ? woodTex.map : null,
@@ -638,7 +571,7 @@ export function createStaticEnvProps(parent, {
   if (cattailItems.length) {
     const { stemGeo, headGeo } = makeCattailGeos();
     const stemMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
-    const headMat = new THREE.MeshStandardMaterial({ color: 0x4b2f1c, roughness: 0.96, metalness: 0.0 });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0x483427, roughness: 0.96, metalness: 0.0 });
     const stemMesh = new THREE.InstancedMesh(stemGeo, stemMat, cattailItems.length);
     const headMesh = new THREE.InstancedMesh(headGeo, headMat, cattailItems.length);
     stemMesh.castShadow = stemMesh.receiveShadow = false;
@@ -743,81 +676,55 @@ export function createStaticEnvProps(parent, {
     group.add(stMesh, blMesh);
   }
 
-  // 9) Wet Smooth River Cobbles (1 draw call, damp dark sheen)
-  if (riverCobbleItems.length) {
-    const rcGeo = new THREE.DodecahedronGeometry(1, 1);
-    const rcMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.36,
-      metalness: 0.08,
-      map: rockTex ? rockTex.map : null,
-      normalMap: rockTex ? rockTex.normalMap : null,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-    });
-    const rcMesh = new THREE.InstancedMesh(rcGeo, rcMat, riverCobbleItems.length);
-    rcMesh.castShadow = rcMesh.receiveShadow = false;
-    rcMesh.matrixAutoUpdate = false;
-    rcMesh.frustumCulled = false;
-    for (let i = 0; i < riverCobbleItems.length; i++) {
-      const it = riverCobbleItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(it.rx, it.ry, it.rz);
-      dummy.scale.set(it.sx, it.sy, it.sz);
-      dummy.updateMatrix();
-      rcMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone * 0.94, it.tone * 0.97, it.tone * 1.02);
-      rcMesh.setColorAt(i, tint);
-    }
-    rcMesh.instanceMatrix.needsUpdate = true;
-    if (rcMesh.instanceColor) rcMesh.instanceColor.needsUpdate = true;
-    group.add(rcMesh);
+  // Fixed equal-count stone collection (roadside + riverbank, ~92% low ground clearance, ~8% above, zero collision)
+  const combinedStoneItems = [];
+  for (let i = 0; i < pebbleItems.length; i++) {
+    const it = pebbleItems[i];
+    combinedStoneItems.push({ x: it.x, z: it.z, tone: Math.max(0.76, it.tone), isTall: false });
   }
-
-  // 10) Flat Layered River Slate Slabs (1 draw call)
-  if (slateSlabItems.length) {
-    const slGeo = new THREE.CylinderGeometry(0.92, 1.0, 1.0, 6);
-    const slMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.58,
-      metalness: 0.06,
-      map: mossyRockTex ? mossyRockTex.map : (rockTex ? rockTex.map : null),
-      normalMap: mossyRockTex ? mossyRockTex.normalMap : (rockTex ? rockTex.normalMap : null),
-      normalScale: new THREE.Vector2(0.75, 0.75),
-    });
-    const slMesh = new THREE.InstancedMesh(slGeo, slMat, slateSlabItems.length);
-    slMesh.castShadow = slMesh.receiveShadow = false;
-    slMesh.matrixAutoUpdate = false;
-    slMesh.frustumCulled = false;
-    for (let i = 0; i < slateSlabItems.length; i++) {
-      const it = slateSlabItems[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(it.rx, it.ry, it.rz);
-      dummy.scale.set(it.sx, it.sy, it.sz);
-      dummy.updateMatrix();
-      slMesh.setMatrixAt(i, dummy.matrix);
-      tint.setRGB(it.tone * 0.88, it.tone * 0.92, it.tone * 0.96);
-      slMesh.setColorAt(i, tint);
-    }
-    slMesh.instanceMatrix.needsUpdate = true;
-    if (slMesh.instanceColor) slMesh.instanceColor.needsUpdate = true;
-    group.add(slMesh);
+  for (let i = 0; i < riverCobbleItems.length; i++) {
+    const it = riverCobbleItems[i];
+    combinedStoneItems.push({ x: it.x, z: it.z, tone: Math.max(0.70, it.tone * 1.15), isTall: false });
   }
-
+  for (let i = 0; i < slateSlabItems.length; i++) {
+    const it = slateSlabItems[i];
+    combinedStoneItems.push({ x: it.x, z: it.z, tone: Math.max(0.72, it.tone * 1.1), isTall: false });
+  }
+  for (let i = 0; i < boulderItems.length; i++) {
+    const it = boulderItems[i];
+    // Keep only a very small subset of shoulder boulders above vehicle ground clearance
+    combinedStoneItems.push({ x: it.x, z: it.z, tone: it.tone, isTall: (i % 4 === 0) });
+  }
+  const fixedStoneRes = mountEqualCountFixedStones(group, {
+    stoneModels,
+    items: combinedStoneItems,
+    hAt,
+    seed: seed + 311,
+    vehicleClearance: 0.44,
+    lowMinH: 0.11,
+    lowMaxH: 0.30,
+    tallMinH: 0.56,
+    tallMaxH: 1.05,
+    embedRatio: 0.24,
+    maxFootprint: 2.2,
+    castShadow: false,
+    receiveShadow: true,
+    tintSpread: 0.12,
+    solid,
+  });
   group.updateMatrixWorld(true);
   parent.add(group);
   return {
     group,
     counts: {
-      pebbles: pebbleItems.length,
-      boulders: boulderItems.length,
+      stones: fixedStoneRes.total,
+      stonesPerModel: fixedStoneRes.countsPerModel,
       bollards: bollardItems.length,
       logs: logItems.length,
       cattails: cattailItems.length,
       ferns: fernItems.length,
       broadleaf: broadleafItems.length,
       flowers: flowerItems.length,
-      riverCobbles: riverCobbleItems.length,
-      slateSlabs: slateSlabItems.length,
     },
   };
 }
