@@ -131,6 +131,7 @@ export function mountEqualCountFixedStones(parent, {
   receiveShadow = true,
   tintSpread = 0.12,
   solid = null,
+  contactAOMat = null,
 } = {}) {
   const models = Array.isArray(stoneModels) ? stoneModels.filter(Boolean) : [];
   if (!models.length || !Array.isArray(items) || items.length < models.length) {
@@ -148,6 +149,7 @@ export function mountEqualCountFixedStones(parent, {
   let tallCount = 0;
   const countsPerModel = [];
   const colliders = [];
+  const aoEntries = [];
 
   for (let mi = 0; mi < models.length; mi++) {
     const model = models[mi];
@@ -195,6 +197,10 @@ export function mountEqualCountFixedStones(parent, {
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
 
+      if (contactAOMat && tr.exposedH >= 0.16) {
+        aoEntries.push({ x: tr.x, y: tr.groundY, z: tr.z, r: Math.max(0.45, tr.colliderR * 2.8) });
+      }
+
       const tone = (raw.tone !== undefined ? raw.tone : 1.0) * (1.0 - tintSpread * 0.5 + rng() * tintSpread);
       color.setRGB(tone, tone * (0.98 + rng() * 0.03), tone * (0.96 + rng() * 0.04));
       inst.setColorAt(i, color);
@@ -219,6 +225,30 @@ export function mountEqualCountFixedStones(parent, {
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     group.add(inst);
     meshes.push(inst);
+  }
+
+  if (contactAOMat && aoEntries.length) {
+    const aoGeo = new THREE.PlaneGeometry(1, 1);
+    aoGeo.rotateX(-Math.PI / 2);
+    const aoMesh = new THREE.InstancedMesh(aoGeo, contactAOMat, aoEntries.length);
+    aoMesh.name = 'fixed_stone_contact_ao';
+    aoMesh.matrixAutoUpdate = false;
+    aoMesh.frustumCulled = false;
+    const up = new THREE.Vector3(0, 1, 0);
+    const nrm = new THREE.Vector3();
+    for (let i = 0; i < aoEntries.length; i++) {
+      const a = aoEntries[i];
+      const hx = hAt(a.x + 0.6, a.z) - hAt(a.x - 0.6, a.z);
+      const hz = hAt(a.x, a.z + 0.6) - hAt(a.x, a.z - 0.6);
+      nrm.set(-hx, 1.2, -hz).normalize();
+      dummy.position.set(a.x, a.y + 0.04, a.z);
+      dummy.quaternion.setFromUnitVectors(up, nrm);
+      dummy.scale.set(a.r, 1, a.r);
+      dummy.updateMatrix();
+      aoMesh.setMatrixAt(i, dummy.matrix);
+    }
+    aoMesh.instanceMatrix.needsUpdate = true;
+    group.add(aoMesh);
   }
 
   group.updateMatrixWorld(true);

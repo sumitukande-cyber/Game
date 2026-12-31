@@ -25,6 +25,7 @@ import {
   createClothMaps,
   createFurrowMaps,
   createContactAOTexture,
+  createHDRISkyTexture,
 } from './textures.js';
 import { createRealisticJeep } from './jeepModel.js';
 import { loadExtraVehicles } from './vehicleLibrary.js';
@@ -69,11 +70,13 @@ import { WaterFX } from './WaterFX.js';
 import { createNavArrow2D } from './navArrow.js';
 import {
   applyTerrainPbrEnhancement,
+  applyFoliageTranslucencyShader,
   createWaterfallShaderMaterial,
 } from './envShaders.js';
 import { createStaticEnvProps } from './staticEnvProps.js';
 import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
+import { createRoadParticleEmitterState, resetRoadParticleEmitterState, emitRoadParticles } from './roadParticles.js';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
 import {
   loadEnvironmentModels,
@@ -87,6 +90,14 @@ import {
   DENSE_HEMI_GROUND,
   DENSE_SUN_COLOR,
   DENSE_SUN_POS,
+  CINEMATIC_HEMI_SKY,
+  CINEMATIC_HEMI_GROUND,
+  CINEMATIC_SUN_COLOR,
+  CINEMATIC_SUN_POS,
+  VALLEY_FOG_COLOR,
+  VALLEY_FOG_DENSITY,
+  FOREST_SKY_FOG_COLOR,
+  FOREST_SKY_FOG_DENSITY,
   computeTerrainTrailColor,
   generateDenseForestScatterSpecs,
   mountDenseForestChunkedWorld,
@@ -100,6 +111,7 @@ import {
   computeRenderResolution,
 } from './androidGpuScaler.js';
 import { initAndroidNative, isAndroidRuntime } from './androidNative.js';
+import { computeMotionBlurParams, createMotionBlurPost } from './motionBlur.js';
 import {
   LOD_NEAR,
   LOD_MID,
@@ -156,15 +168,26 @@ import {
 import { applyVehicleVisualTuning } from './vehicleVisuals.js';
 
 const T=THREE,$=id=>document.getElementById(id);
-const loadScreenEl=$('loadScreen'),loadBarFillEl=$('loadBarFill'),loadStatusEl=$('loadStatus'),loadPctEl=$('loadPct');
+const splashScreenEl=$('splashScreen');
+const splashStartMs=performance.now();
+let bootReady=false,splashHidden=false;
 document.body.dataset.state='loading';
-function setLoadProgress(pct,text){
-  const p=Math.max(0,Math.min(100,Math.round(pct)));
-  if(loadBarFillEl)loadBarFillEl.style.width=p+'%';
-  if(loadPctEl)loadPctEl.textContent=p+'%';
-  if(loadStatusEl&&text)loadStatusEl.textContent=text;
+function hideSplash(immediate=false){
+  if(splashHidden||!splashScreenEl)return;
+  splashHidden=true;
+  if(immediate){
+    splashScreenEl.style.transition='none';
+    splashScreenEl.classList.add('hide');
+  }else{
+    splashScreenEl.classList.add('hide');
+  }
 }
-setLoadProgress(12,'Initializing WebGL renderer…');
+const skipSplashOnInteract=()=>{if(bootReady)hideSplash(false)};
+if(splashScreenEl){
+  splashScreenEl.addEventListener('pointerdown',skipSplashOnInteract,{passive:true});
+  splashScreenEl.addEventListener('touchstart',skipSplashOnInteract,{passive:true});
+}
+window.addEventListener('keydown',skipSplashOnInteract,{passive:true});
 
 const isSoftwareGl=(()=>{
   try{
@@ -186,10 +209,10 @@ const isLowRam=(typeof navigator!=='undefined'&&navigator.deviceMemory&&navigato
 const isLowCpu=(typeof navigator!=='undefined'&&navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4);
 const isLowEnd=isSoftwareGl||isLowRam||isLowCpu;
 const baseDpr=1;
-// Misty sage-forest exponential fog atmosphere (matching dense-forest-terrain.glb / .html)
-const FOG_COLOR=FOG_HAZE_COLOR,FOG_DENSITY=FOG_HAZE_DENSITY;
+// Sunlit alpine atmospheric exponential fog matched 1:1 to clouded sky dome horizon
+const FOG_COLOR=VALLEY_FOG_COLOR,FOG_DENSITY=VALLEY_FOG_DENSITY;
 const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.FogExp2(FOG_COLOR,FOG_DENSITY);
-const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?440:540);
+const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?560:680);
 const ren=new T.WebGLRenderer({
   antialias:!isLowEnd&&!isMobile,
   powerPreference:'high-performance',
@@ -198,32 +221,29 @@ const ren=new T.WebGLRenderer({
   depth:true,
 });
 ren.setPixelRatio(1);
-ren.shadowMap.enabled=false;
-ren.shadowMap.autoUpdate=false;
+ren.shadowMap.enabled=!isLowEnd;
+ren.shadowMap.type=T.PCFSoftShadowMap;
+ren.shadowMap.autoUpdate=true;
 ren.outputEncoding=T.sRGBEncoding;
 ren.toneMapping=T.ACESFilmicToneMapping;
-ren.toneMappingExposure=0.96;
+ren.toneMappingExposure=1.06;
 $('stage').prepend(ren.domElement);
-const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isMobile?2:4);
+const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isLowEnd?2:(isMobile?4:8));
 const sharedWindTime={value:0};
 
 (async function boot(){
 // Procedural noise texture library + photorealistic GLB terrain/tree loader
-setLoadProgress(22,'Loading forest terrain & trees…');
 const envModels=await loadEnvironmentModels(ren,sharedWindTime,{
   maxAniso,isLowEnd,
-  onProgress:(p,label)=>setLoadProgress(22+p*20,label),
 });
-setLoadProgress(44,'Synthesizing PBR terrain textures…');
 const terrainTex=createTerrainTextures(maxAniso);
-const mudRoadModel=envModels.muddyRoad;
 const rockTex=createRockTextures(maxAniso);
 const mossyRockTex=createMossyRockTextures(maxAniso);
 const foliageTex=createFoliageTextures(maxAniso);
 const woodTex=createWoodTextures(maxAniso);
 const roofTex=createRoofTextures(maxAniso);
-// Warm sunlit key matching dense-forest-terrain.html: (40, 70, 20)
-const sunVec=new T.Vector3(...DENSE_SUN_POS);
+// Warm low-angle golden-afternoon sun sculpting mountain ridges, trees, and chassis relief
+const sunVec=new T.Vector3(...CINEMATIC_SUN_POS);
 const sunDir=sunVec.clone().normalize();
 const particleTex=createParticleTexture();
 const metalTex=createMetalMaps(maxAniso);
@@ -235,7 +255,6 @@ const puddleMap=createPuddleTexture();
 const clothTex=createClothMaps(maxAniso);
 const furrowTex=createFurrowMaps(maxAniso);
 const contactAOMap=createContactAOTexture();
-setLoadProgress(50,'Sculpting misty forest terrain & riverbeds…');
 const contactAOMat=new T.MeshBasicMaterial({
   map:contactAOMap,
   transparent:true,
@@ -248,19 +267,48 @@ const contactAOMat=new T.MeshBasicMaterial({
 const contactAOGeo=new T.PlaneGeometry(1,1);contactAOGeo.rotateX(-Math.PI/2);
 const ensureUV2=geo=>{if(geo&&geo.attributes.uv&&!geo.attributes.uv2)geo.setAttribute('uv2',geo.attributes.uv);return geo};
 
-// Misty sage-forest PMREM environment ONLY for metallic/glass vehicle reflections (background stays clean fog)
+// Full HDRI sky dome + PMREM environment IBL for crisp car clearcoat, glass, and wet reflections
 scene.background=new T.Color(FOG_COLOR);
+let hdrSkyTex=null;
+let forestSkyTex=null;
 try{
-  const mistyEnvTex=createMistyEnvTexture();
+  hdrSkyTex=createHDRISkyTexture(sunDir,maxAniso,{
+    horRGB:[0.686,0.835,0.941],
+    midRGB:[0.22,0.56,0.86],
+    zenRGB:[0.08,0.39,0.76],
+  });
+  forestSkyTex=createHDRISkyTexture(sunDir,maxAniso,{
+    horRGB:[0.624,0.761,0.776],
+    midRGB:[0.24,0.52,0.72],
+    zenRGB:[0.10,0.35,0.62],
+  });
   const pmrem=new T.PMREMGenerator(ren);
   pmrem.compileEquirectangularShader();
-  const envRT=pmrem.fromEquirectangular(mistyEnvTex);
+  const envRT=pmrem.fromEquirectangular(hdrSkyTex);
   scene.environment=envRT.texture;
-  mistyEnvTex.dispose();
   pmrem.dispose();
 }catch(_){
-  // Safe fallback if PMREM shader compilation fails on restricted software WebGL
+  try{
+    const mistyEnvTex=createMistyEnvTexture();
+    const pmrem=new T.PMREMGenerator(ren);
+    pmrem.compileEquirectangularShader();
+    const envRT=pmrem.fromEquirectangular(mistyEnvTex);
+    scene.environment=envRT.texture;
+    mistyEnvTex.dispose();
+    pmrem.dispose();
+  }catch(__){}
 }
+const skyDomeMat=new T.MeshBasicMaterial({
+  map:hdrSkyTex||null,
+  color:hdrSkyTex?0xffffff:FOG_COLOR,
+  side:T.BackSide,
+  fog:false,
+  depthWrite:false,
+});
+const skyDome=new T.Mesh(new T.SphereGeometry(430,32,20),skyDomeMat);
+skyDome.renderOrder=-1;
+skyDome.frustumCulled=false;
+scene.add(skyDome);
 
 const gpuScaler=createGpuScalerState({
   baseDpr,
@@ -268,9 +316,22 @@ const gpuScaler=createGpuScalerState({
   startTier:isLowEnd?0:1,
   maxTier:isMobile?1:(isLowEnd?1:2),
 });
+const QUALITY_PRESETS={
+  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:22,postBypass:true,bloom:false,blurSamples:4,maxHeight:540,vegScale:0.72},
+  medium:{label:'GFX: MED',shadows:true,shadowRes:1024,shadowRange:28,postBypass:false,bloom:false,blurSamples:5,maxHeight:720,vegScale:0.96},
+  high:{label:'GFX: HIGH',shadows:true,shadowRes:2048,shadowRange:36,postBypass:false,bloom:true,blurSamples:6,maxHeight:isMobile?1080:2160,vegScale:1.12},
+};
+let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
+try{
+  const savedQ=localStorage.getItem('kr_quality');
+  if(savedQ&&QUALITY_PRESETS[savedQ])qualityPreset=savedQ;
+}catch(_){}
 const initGpuCfg=getGpuTierSettings(gpuScaler);
-let curTargetHeight=initGpuCfg.targetHeight||720;
-let curVegDistScale=initGpuCfg.vegDistScale||1.0;
+let curTargetHeight=Math.min(QUALITY_PRESETS[qualityPreset].maxHeight,initGpuCfg.targetHeight||720);
+let curVegDistScale=QUALITY_PRESETS[qualityPreset].vegScale;
+let curShadowRange=QUALITY_PRESETS[qualityPreset].shadowRange;
+let post=null;
+let roadParticles=null;
 let tall=false;
 let cachedGasRect=null,cachedBrkRect=null,cachedWhRect=null;
 const clamp0=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -279,24 +340,69 @@ function fit(){
   const W=tall?innerHeight:innerWidth,H=tall?innerWidth:innerHeight,s=$('stage').style;
   s.width=W+'px';s.height=H+'px';
   s.transform=tall?'translateX('+innerWidth+'px) rotate(90deg)':'none';
-  const effTargetH=(!isMobile&&!isLowEnd&&gpuScaler.tier===2)?Math.max(curTargetHeight,900):curTargetHeight;
+  const presetMaxH=QUALITY_PRESETS[qualityPreset]?QUALITY_PRESETS[qualityPreset].maxHeight:900;
+  const tierMaxH=(!isMobile&&!isLowEnd&&gpuScaler.tier===2)?Math.max(curTargetHeight,900):curTargetHeight;
+  const effTargetH=Math.min(presetMaxH,tierMaxH);
   const res=computeRenderResolution(W,H,{dpr:1,maxHeight:effTargetH,minHeight:360});
   ren.setPixelRatio(1);
   ren.setSize(res.w,res.h,false);
+  if(post)post.setSize(res.w,res.h,1);
+  if(roadParticles)roadParticles.setDrawingHeight(res.h);
   $('wheel').style.width=Math.round(clamp0(H*.44,130,210))+'px';
   cam.aspect=W/H;cam.fov=55;cam.updateProjectionMatrix();
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
 }
+post=createMotionBlurPost(ren,Math.max(1,innerWidth),Math.max(1,innerHeight),{maxPixelRatio:1});
 onresize=fit;fit();
 
-// Hazy misty-forest lighting matching dense-forest-terrain.html
-const hemiLight=new T.HemisphereLight(DENSE_HEMI_SKY,DENSE_HEMI_GROUND,0.72);
+// Warm low-angle key sun + cool azure sky fill + warm earth ground bounce
+const hemiLight=new T.HemisphereLight(CINEMATIC_HEMI_SKY,CINEMATIC_HEMI_GROUND,0.84);
 scene.add(hemiLight);
-const sun=new T.DirectionalLight(DENSE_SUN_COLOR,1.48);sun.position.copy(sunVec);sun.castShadow=false;
+const sun=new T.DirectionalLight(CINEMATIC_SUN_COLOR,1.88);sun.position.copy(sunVec);
+const shadowRange=curShadowRange;
+const shadowMapRes=QUALITY_PRESETS[qualityPreset].shadowRes;
+sun.castShadow=QUALITY_PRESETS[qualityPreset].shadows&&!isSoftwareGl;
+ren.shadowMap.enabled=sun.castShadow;
+sun.shadow.mapSize.set(shadowMapRes,shadowMapRes);
+sun.shadow.camera.left=-shadowRange;
+sun.shadow.camera.right=shadowRange;
+sun.shadow.camera.top=shadowRange;
+sun.shadow.camera.bottom=-shadowRange;
+sun.shadow.camera.near=4;
+sun.shadow.camera.far=230;
+sun.shadow.bias=-0.0004;
+sun.shadow.normalBias=0.055;
+sun.shadow.camera.updateProjectionMatrix();
 scene.add(sun);
-const carGlint=new T.PointLight(0xe6d4b5,0.28,16,1.5);scene.add(carGlint);
+const carGlint=new T.PointLight(0xfff1d6,0.24,18,1.5);scene.add(carGlint);
+const qualityBtnEl=$('qualityBtn');
+function applyQualityPreset(mode,save=true){
+  if(!QUALITY_PRESETS[mode])return;
+  qualityPreset=mode;
+  const cfg=QUALITY_PRESETS[mode];
+  const allowShadows=cfg.shadows&&!isSoftwareGl;
+  ren.shadowMap.enabled=allowShadows;
+  sun.castShadow=allowShadows;
+  curShadowRange=cfg.shadowRange;
+  sun.shadow.camera.left=-curShadowRange;
+  sun.shadow.camera.right=curShadowRange;
+  sun.shadow.camera.top=curShadowRange;
+  sun.shadow.camera.bottom=-curShadowRange;
+  sun.shadow.camera.updateProjectionMatrix();
+  if(sun.shadow.mapSize.width!==cfg.shadowRes){
+    sun.shadow.mapSize.set(cfg.shadowRes,cfg.shadowRes);
+    if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null;}
+  }
+  if(post)post.setQuality({blurSamples:cfg.blurSamples,bloomEnabled:cfg.bloom,postBypass:cfg.postBypass});
+  curTargetHeight=cfg.maxHeight;
+  curVegDistScale=cfg.vegScale;
+  fit();
+  if(qualityBtnEl)qualityBtnEl.textContent=cfg.label;
+  if(save){try{localStorage.setItem('kr_quality',mode)}catch(_){}}
+}
+applyQualityPreset(qualityPreset,false);
 
-const M=c=>new T.MeshLambertMaterial({color:new T.Color(c).multiplyScalar(0.80)});
+const M=c=>new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.82),roughness:0.84,metalness:0.02,envMapIntensity:0.35});
 const woodMatCache=new Map();
 const woodMat=c=>{if(!woodMatCache.has(c))woodMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),map:woodTex.map,normalMap:woodTex.normalMap,normalScale:new T.Vector2(.62,.62),roughnessMap:woodTex.roughnessMap,aoMap:woodTex.aoMap,aoMapIntensity:.85,roughness:1.0,metalness:0,envMapIntensity:.28}));return woodMatCache.get(c)};
 const roofMatCache=new Map();
@@ -309,9 +415,9 @@ const clothMatCache=new Map();
 const clothMat=c=>{if(!clothMatCache.has(c))clothMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),normalMap:clothTex.normalMap,normalScale:new T.Vector2(.55,.55),roughnessMap:clothTex.roughnessMap,roughness:1.0,metalness:0,envMapIntensity:.25,side:T.DoubleSide}));return clothMatCache.get(c)};
 const brassRoofMat=new T.MeshStandardMaterial({color:0xd59a2b,normalMap:metalTex.normalMap,normalScale:new T.Vector2(.45,.45),roughnessMap:metalTex.brassRoughnessMap,aoMap:metalTex.aoMap,aoMapIntensity:.75,roughness:1.0,metalness:.72,envMapIntensity:1.15});
 
-function add(p,geo,c,x,y,z){ensureUV2(geo);const m=new T.Mesh(geo,c.isMaterial?c:M(c));m.position.set(x,y,z);m.castShadow=false;m.receiveShadow=false;p.add(m);return m}
+function add(p,geo,c,x,y,z){ensureUV2(geo);const m=new T.Mesh(geo,c.isMaterial?c:M(c));m.position.set(x,y,z);m.castShadow=!isLowEnd&&(!m.material||!m.material.transparent);m.receiveShadow=true;p.add(m);return m}
 const box=(p,w,h,d,c,x,y,z)=>add(p,new T.BoxGeometry(w,h,d),c,x,y,z);
-function sign(text,bg,fg,w,h){const c=document.createElement('canvas');c.width=512;c.height=Math.round(512*h/w);const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,512,c.height);g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font='900 '+Math.min(c.height*.65,860/text.length*1.1)+'px system-ui';g.fillText(text,256,c.height/2);return new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshStandardMaterial({map:new T.CanvasTexture(c),roughness:0.62,metalness:0.05,envMapIntensity:0.22}))}
+function sign(text,bg,fg,w,h){const c=document.createElement('canvas');c.width=512;c.height=Math.round(512*h/w);const g=c.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,512,c.height);g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font='900 '+Math.min(c.height*.65,860/text.length*1.1)+'px system-ui';g.fillText(text,256,c.height/2);const tex=new T.CanvasTexture(c);tex.encoding=T.sRGBEncoding;return new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshStandardMaterial({map:tex,roughness:0.62,metalness:0.05,envMapIntensity:0.22}))}
 
 // Helper to perturb rock/mountain geometries with deterministic procedural noise
 function noisyGeometry(geo,amp,freq,seed,keepRadius=false){
@@ -409,10 +515,18 @@ for(let i=0;i<P.count;i++){
   const micro=fbm2D(x*0.07,z*0.07,{octaves:2,seed:419});
   const rdDist=near(x,z)[0];
   const trail=computeTerrainTrailColor(rdDist,ROAD_HALF_W);
+  // Rich golden-brown dirt track contrasting sharply with lush emerald mossy grass right outside the road edge
+  const meadowMask=nSmooth((rdDist-ROAD_HALF_W+0.05)/2.9)*(1-nSmooth((slope-0.38)/0.28))*nSmooth((h-WATER-0.3)/1.4)*(1-nSmooth((h-14.0)/4.8))*(0.74+micro*0.26);
+  const trR=mix(trail.r,trail.r*0.92,1-meadowMask),trG=mix(trail.g,trail.g*0.80,1-meadowMask),trB=mix(trail.b,trail.b*0.64,1-meadowMask);
+  const rGrass=mix(trR,0.28,meadowMask*0.86),gGrass=mix(trG,0.68,meadowMask*0.86),bGrass=mix(trB,0.16,meadowMask*0.86);
   const shoreDark=1-nSmooth((h-WATER-0.1+micro*0.35)/1.5);
   const slopeDark=nSmooth((slope-0.55)/0.38)*0.22;
   const shade=(1+micro*0.08)*(1-shoreDark*0.24)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
-  col.push(trail.r*shade,trail.g*shade,trail.b*shade);
+  const snowAlt=nSmooth((h-15.5+micro*1.8)/5.5);
+  const snowSlope=1-nSmooth((slope-0.52)/0.30)*0.78;
+  const snowVert=snowAlt*snowSlope;
+  const vr=mix(rGrass,0.89,snowVert),vg=mix(gGrass,0.92,snowVert),vb=mix(bGrass,0.96,snowVert);
+  col.push(vr*shade,vg*shade,vb*shade);
 }
 tg.setAttribute('color',new T.Float32BufferAttribute(col,3));ensureUV2(tg);tg.computeVertexNormals();
 const valleySoilTex=(envModels.denseTerrain&&envModels.denseTerrain.soilTex)
@@ -425,19 +539,19 @@ if(valleySoilTex){
   valleySoilTex.needsUpdate=true;
 }
 const landMat=new T.MeshStandardMaterial({
-  color:0xc2b29a,
+  color:0xd8e0d0,
   vertexColors:true,
   map:valleySoilTex,
   normalMap:terrainTex.normalMap,
-  normalScale:new T.Vector2(0.42,0.42),
+  normalScale:new T.Vector2(0.58,0.58),
   roughnessMap:terrainTex.roughnessMap,
   roughness:1.0,
   metalness:0.0,
-  envMapIntensity:0.14,
+  envMapIntensity:0.24,
 });
-applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.055});
+applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.06,snowHeight:17.5,snowBand:5.0});
 const land=new T.Mesh(tg,landMat);
-land.receiveShadow=false;scene.add(land);
+land.receiveShadow=true;scene.add(land);
 
 // Photorealistic real-time flowing GLSL water surface (river currents, lake swirls, shallow caustics, cloud reflections)
 const valleyFlowAt=(x,z)=>{
@@ -479,85 +593,18 @@ if(reactiveWater.uniforms&&reactiveWater.uniforms.uHasReflection){
 const waterFX=new WaterFX(scene,WATER);
 const _jeepVel=new T.Vector3();
 
-// Widened smooth rally road network to reduce off-road bumps
-const ROAD_COLS=(mudRoadModel&&mudRoadModel.crossProfile)||[[-1.0,0.03],[-0.5,0.09],[0.0,0.13],[0.5,0.09],[1.0,0.03]];
-const roadMat=new T.MeshStandardMaterial({
-  color:FOREST_GRADE.light,
-  map:mudRoadModel?mudRoadModel.map:null,
-  normalMap:mudRoadModel?mudRoadModel.normalMap:null,
-  normalScale:new T.Vector2(0.24,0.24),
-  roughnessMap:mudRoadModel?mudRoadModel.roughnessMap:null,
-  alphaMap:mudRoadModel?mudRoadModel.alphaMap:null,
-  roughness:0.78,
-  metalness:0.04,
-  envMapIntensity:0.36,
-  transparent:true,
-  depthWrite:false,
-  alphaTest:0.03,
-  side:T.DoubleSide,
-  polygonOffset:true,
-  polygonOffsetFactor:-3,
-  polygonOffsetUnits:-3,
-});
-curves.forEach((c,n)=>{
-  const cols=ROAD_COLS.length,v=[],uv=[],ix=[];let dist=0;
-  c.forEach((p,i)=>{
-    if(i)dist+=Math.hypot(p.x-c[i-1].x,p.z-c[i-1].z);
-    const a=c[Math.max(0,i-1)],b=c[Math.min(c.length-1,i+1)],l=Math.hypot(b.x-a.x,b.z-a.z)||1;
-    const nx=-(b.z-a.z)/l,nz=(b.x-a.x)/l;
-    for(let ci=0;ci<cols;ci++){
-      const[lat,lift]=ROAD_COLS[ci];
-      const x=p.x+nx*lat*ROAD_HALF_W,z=p.z+nz*lat*ROAD_HALF_W;
-      v.push(x,hAt(x,z)+lift+n*.004,z);
-      uv.push(ci/(cols-1),dist/8.0);
-    }
-    if(i){
-      const row=i*cols,prev=(i-1)*cols;
-      for(let ci=0;ci<cols-1;ci++){
-        const p0=prev+ci,p1=p0+1,c0=row+ci,c1=c0+1;
-        ix.push(p0,p1,c0,p1,c1,c0);
-      }
-    }
-  });
-  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));ensureUV2(g);g.setIndex(ix);g.computeVertexNormals();
-  const m=new T.Mesh(g,roadMat);m.receiveShadow=false;m.castShadow=false;m.frustumCulled=false;m.renderOrder=1;scene.add(m);
-});
 const postMat=woodMat(FOREST_GRADE.base);
 const solid=[],bendCells=new Map(),activeBent=[],prayerFlags=[],dm=new T.Object3D(),aoM=new T.Object3D(),tintC=new T.Color(),_up=new T.Vector3(0,1,0),_nrm=new T.Vector3(),_bEuler=new T.Euler();
 const damagedObjects=[];
 const activeCollapses=[];
 const destructibleStructures=[];
-// Zero-allocation pooled flying debris chunks (wood splinters, stone chips, planks) — friendly to low-RAM Android!
-const DEBRIS_POOL_N=isLowRam?28:48;
-const debrisGeo=new T.DodecahedronGeometry(0.24,0);
-const debrisPool=Array.from({length:DEBRIS_POOL_N},()=>{
-  const m=new T.Mesh(debrisGeo,new T.MeshStandardMaterial({color:0x665544,roughness:0.9,metalness:0.0}));
-  m.visible=false;m.castShadow=false;m.receiveShadow=false;
-  scene.add(m);
-  return{m,vx:0,vy:0,vz:0,rx:0,ry:0,life:0,active:false};
-});
-let debrisHead=0;
-function spawnDebris(x,y,z,dirX,dirZ,rgb,count,impact){
-  const n=Math.min(count,isLowRam?6:10);
-  for(let i=0;i<n;i++){
-    const d=debrisPool[debrisHead];debrisHead=(debrisHead+1)%DEBRIS_POOL_N;
-    d.m.visible=true;d.m.position.set(x+rnd(-.35,.35),y+rnd(0.2,1.1),z+rnd(-.35,.35));
-    d.m.scale.set(rnd(0.45,1.25),rnd(0.35,0.9),rnd(0.55,1.4));
-    d.m.material.color.setRGB(rgb[0]*rnd(0.78,1.12),rgb[1]*rnd(0.78,1.12),rgb[2]*rnd(0.78,1.12));
-    const spd=Math.min(12,2.2+impact*0.48)*rnd(0.5,1.25);
-    d.vx=dirX*spd+rnd(-3.5,3.5);
-    d.vy=rnd(2.6,6.8);
-    d.vz=dirZ*spd+rnd(-3.5,3.5);
-    d.rx=rnd(-8,8);d.ry=rnd(-8,8);
-    d.life=rnd(2.5,5.0);d.active=true;
-  }
-}
 // Pooled 3D snapping tree branches (forked wooden limb + leafy twig cluster pushed & rolled by vehicle OBB)
 const BRANCH_POOL_N=isLowRam?20:34;
 const branchMainGeo=new T.CylinderGeometry(0.055,0.095,1.45,5).rotateZ(Math.PI/2);
 const branchTwigGeo=new T.CylinderGeometry(0.025,0.048,0.68,5).rotateZ(0.85).translate(0.35,0.22,0.08);
 const branchBarkMat=new T.MeshStandardMaterial({color:0x4b3420,roughness:0.93,metalness:0.0});
-const branchLeafMat=new T.MeshLambertMaterial({color:0x2f6824,side:T.DoubleSide});
+const branchLeafMat=new T.MeshStandardMaterial({color:0x3c762b,roughness:0.64,metalness:0.0,envMapIntensity:0.55,side:T.DoubleSide});
+applyFoliageTranslucencyShader(branchLeafMat,{wrap:0.44,translucency:0.34,underFill:0.30});
 const branchTuftGeo=new T.PlaneGeometry(0.62,0.48);
 const branchPool=Array.from({length:BRANCH_POOL_N},()=>{
   const g=new T.Group();
@@ -588,45 +635,6 @@ function spawnSnappedBranch(x,y,z,dirX,dirZ,impact,count=2){
     b.vz=dirZ*pushSpd+sideZ*lat;
     b.rx=rnd(-7,7);b.ry=rnd(-6,6);b.rz=rnd(-7,7);
     b.life=rnd(4.5,8.0);b.active=true;
-  }
-}
-// Active tree leaf-crown sideways deflection trackers (only ms[1] foliage shifts/sways aside; ms[0] trunk stays rock-solid!)
-const activeLeafBends=[];
-function pushTreeLeaves(o,dirX,dirZ,impact){
-  if(!o||!o.ms||o.ms.length<2||o.idx===undefined)return;
-  const spd=clamp(impact,2.0,26.0);
-  if(!o._leafBend){
-    o._leafBend={o,dx:0,dz:0,vx:0,vz:0,rx:0,rz:0,rvx:0,rvz:0,active:false};
-  }
-  const lb=o._leafBend;
-  const kick=clamp(spd*0.24,0.85,4.2);
-  lb.vx+=dirX*kick;
-  lb.vz+=dirZ*kick;
-  lb.rvx+=dirZ*kick*0.42;
-  lb.rvz-=dirX*kick*0.42;
-  if(!lb.active){lb.active=true;activeLeafBends.push(lb);}
-}
-function spawnLeafBurst(x,y,z,dirX,dirZ,impact,count=7){
-  const n=Math.min(count,isLowRam?4:9);
-  const sideX=-dirZ,sideZ=dirX;
-  const spd=clamp(impact*0.65,2.0,12.0);
-  for(let i=0;i<n;i++){
-    const lat=(Math.random()-0.5)*spd*0.9;
-    fxParticles.spawn(
-      x+rnd(-0.7,0.7),y+rnd(-0.3,0.9),z+rnd(-0.7,0.7),
-      dirX*spd*rnd(0.4,1.1)+sideX*lat,rnd(1.2,4.4),dirZ*spd*rnd(0.4,1.1)+sideZ*lat,
-      rnd(0.18,0.34),rnd(0.44,0.62),rnd(0.12,0.22),
-      rnd(0.28,0.58),0.95,0.4,2.8,1.8,0.88
-    );
-  }
-}
-function spawnGroundDust(x,y,z,rgb,count=8,spread=2.8){
-  for(let i=0;i<count;i++){
-    fxParticles.spawn(
-      x+rnd(-spread*.5,spread*.5),y+rnd(0.1,0.5),z+rnd(-spread*.5,spread*.5),
-      rnd(-2.4,2.4),rnd(0.8,3.2),rnd(-2.4,2.4),
-      rgb[0],rgb[1],rgb[2],rnd(0.6,1.35),0.68,2.2,2.4,1.6,0.92
-    );
   }
 }
 function startObstacleCollapse(o,dirX,dirZ,impactSpeed,broken){
@@ -775,7 +783,7 @@ function scatter(n,layers,r,lo,hi,where,tintAmt=0,aoScale=0,bendable=false,castS
  // In Three.js r128, InstancedMesh.frustumCulled uses only the base geometry sphere at (0,0,0)
  // so world-spanning scatter batches must keep frustumCulled=false to never vanish off-origin.
  const ms=layers.map(([geo,c,depthMat])=>{ensureUV2(geo);const m=new T.InstancedMesh(geo,c.isMaterial?c:M(c),totalN);m.castShadow=castSh&&!isLowEnd;m.receiveShadow=castSh;if(depthMat)m.customDepthMaterial=depthMat;m.frustumCulled=false;scene.add(m);return m});
- const aoMesh=aoScale>0&&!isLowEnd?new T.InstancedMesh(contactAOGeo,contactAOMat,totalN):null;
+ const aoMesh=aoScale>0?new T.InstancedMesh(contactAOGeo,contactAOMat,totalN):null;
  if(aoMesh){aoMesh.frustumCulled=false;scene.add(aoMesh)}
  let count=0;
  const maxTries=slots?slots.length:n*12;
@@ -861,7 +869,7 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
    const sl=slots?slots[t]:null;
    const[x,z]=sl?[sl.x,sl.z]:(where?where():[sr(-345,345),sr(-345,345)]);
    const s=sl?sl.s:sr(lo,hi),h=hAt(x,z);
-   if(h<-.6||h>72||!clear(x,z,minRoadDist)||Math.hypot(x,z-124)<13.5)continue;
+   if(h<-.6||h>23||!clear(x,z,minRoadDist)||Math.hypot(x,z-124)<13.5)continue;
    const sW=(sl?sl.sW:(aspectSpread?s*sr(1-aspectSpread,1+aspectSpread*0.85):s));
    const sH=(sl?sl.sH:(aspectSpread?s*sr(1-aspectSpread*0.65,1+aspectSpread*1.1):s))*tallMult;
    const rotY=sl?sl.rotY:sr(0,6.283);
@@ -879,16 +887,17 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
  if(treeAsset.leafGeo&&treeAsset.leafMat)layerList.push([treeAsset.leafGeo,treeAsset.leafMat]);
  rawChunks.forEach(rc=>{
    const cnt=rc.items.length;if(!cnt)return;
-   const ms=layerList.map(([geo,mat])=>{
+   const ms=layerList.map(([geo,mat],li)=>{
      const m=new T.InstancedMesh(geo,mat,cnt);
-     m.castShadow=false;m.receiveShadow=false;
+     m.castShadow=!isLowEnd;m.receiveShadow=true;
+     if(li===1&&treeAsset.depthMat)m.customDepthMaterial=treeAsset.depthMat;
      m.frustumCulled=false;
      m.visible=false;
      scene.add(m);
      return m;
    });
    const midMesh=new T.InstancedMesh(treeAsset.lodGeo,treeAsset.lodMat,cnt);
-   midMesh.castShadow=false;midMesh.receiveShadow=false;midMesh.frustumCulled=false;
+   midMesh.castShadow=false;midMesh.receiveShadow=true;midMesh.frustumCulled=false;
    midMesh.visible=true;
    scene.add(midMesh);
    for(let i=0;i<cnt;i++){
@@ -974,8 +983,8 @@ const stonePts=[];
 const edgeRng=createRng(2107);
 const er=(a,b)=>a+edgeRng()*(b-a);
 const puddleMat=new T.MeshStandardMaterial({
-  map:puddleMap,color:FOREST_GRADE.dark,transparent:true,opacity:0.60,roughness:0.08,metalness:0.24,
-  envMapIntensity:0.60,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
+  map:puddleMap,color:0x3b2f24,transparent:true,opacity:0.78,roughness:0.06,metalness:0.28,
+  envMapIntensity:1.55,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,
 });
 const puddleGeo=new T.CircleGeometry(0.5,18);puddleGeo.rotateX(-Math.PI/2);
 const puddlePts=[];
@@ -989,9 +998,9 @@ curves.forEach(c=>{
     const sx=p.x+nx*side*lat+er(-0.5,0.5),sz=p.z+nz*side*lat+er(-0.5,0.5),sh=hAt(sx,sz);
     if(sh<WATER+0.15)continue;
     stonePts.push({x:sx,z:sz,h:sh,s:er(0.45,1.45),sY:er(0.45,1.15),rx:er(-0.25,0.25),rz:er(-0.25,0.25)});
-    if(i%16===0&&Math.abs(p.z-riverZ(p.x))<68&&sh>WATER+0.25){
-      const px=p.x+nx*er(-1.0,1.0),pz=p.z+nz*er(-1.0,1.0);
-      puddlePts.push({x:px,z:pz,h:hAt(px,pz)+0.22,s:er(2.1,3.6),sY:1});
+    if(i%10===0&&(Math.abs(p.z-riverZ(p.x))<82||Math.abs(p.x-streamX(p.z))<56||sh<WATER+2.10)&&sh>WATER+0.12){
+      const px=p.x+nx*er(-1.5,1.5),pz=p.z+nz*er(-1.5,1.5);
+      puddlePts.push({x:px,z:pz,h:hAt(px,pz)+0.028,s:er(2.4,4.2),sY:1});
     }
   }
 });
@@ -999,23 +1008,24 @@ const valleyDenseSpec=generateDenseForestScatterSpecs({
   bounds:[-385,385,-385,385],
   waterLevel:WATER,
   minAboveWater:0.12,
-  maxAlt:48,
+  maxAlt:21,
   roadHalfW:ROAD_HALF_W,
   hAt,
   roadDistAt:(x,z)=>near(x,z)[0],
   skipPoint:(x,z)=>Math.hypot(x,z-124)<11.5,
   densityScale:isLowEnd?0.72:(isMobile?0.88:1.0),
   pineStep:5.2,
-  fernSmallStep:2.3,
-  fernTallStep:4.8,
+  fernSmallStep:1.80,
+  fernTallStep:3.8,
   rockStep:12.0,
   logStep:18.0,
   maxPines:6000,
-  maxFernsSmall:17000,
-  maxFernsTall:4000,
+  maxFernsSmall:22000,
+  maxFernsTall:5600,
+  maxGrassTufts:isLowEnd?4200:(isMobile?6800:11500),
   maxRocks:540,
   maxLogs:240,
-  roadsideDensity:0.80,
+  roadsideDensity:0.90,
   seed:7103,
 });
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
@@ -1026,11 +1036,14 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   chunkSize:72,
   pineLodDist:isLowEnd?92:(isMobile?115:138),
   pineDist:isLowEnd?265:(isMobile?320:385),
-  fernSmallDist:isLowEnd?78:(isMobile?96:118),
-  fernTallDist:isLowEnd?122:(isMobile?148:176),
+  fernSmallDist:isLowEnd?84:(isMobile?106:132),
+  fernTallDist:isLowEnd?128:(isMobile?156:186),
+  grassDist:isLowEnd?58:(isMobile?76:104),
   propDist:isLowEnd?135:(isMobile?165:195),
   registerSolidLogs:true,
   stoneModels,
+  contactAOMat,
+  castSh:!isLowEnd,
 });
 scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?85:(isMobile?110:155),0.0,0.01,96,853);
 // Ultra-lightweight static instanced PBR props (pebbles, boulders, bollards, logs, river/pond plants & wet rocks)
@@ -1050,6 +1063,7 @@ createStaticEnvProps(scene,{
   woodTex,
   isLowEnd,
   seed:9013,
+  contactAOMat,
 });
 const valleySmallStones=[];
 const rockSlots=computeCuratedPlacements({
@@ -1105,10 +1119,11 @@ mountEqualCountFixedStones(scene,{
   tallMaxH:1.25,
   embedRatio:0.24,
   maxFootprint:2.6,
-  castShadow:false,
+  castShadow:!isLowEnd,
   receiveShadow:true,
   tintSpread:0.12,
   solid,
+  contactAOMat,
 });
 
 // Realistic Kashmir timber-and-stone alpine chalet cottages
@@ -1252,7 +1267,8 @@ const drops=new T.Points(fall,new T.PointsMaterial({color:0xeefaff,size:.95,tran
 // Per-level Valley dynamic course pool (sharp-turn chevron arrows + escalating stage chicane props)
 const vChevCanvas=document.createElement('canvas');vChevCanvas.width=128;vChevCanvas.height=128;
 {const cg=vChevCanvas.getContext('2d');cg.fillStyle='#1f1613';cg.fillRect(0,0,128,128);cg.strokeStyle='#ffd54f';cg.lineWidth=6;cg.strokeRect(4,4,120,120);cg.fillStyle='#f2b92e';cg.beginPath();cg.moveTo(32,24);cg.lineTo(96,64);cg.lineTo(32,104);cg.lineTo(52,64);cg.closePath();cg.fill();}
-const vChevMat=new T.MeshStandardMaterial({map:new T.CanvasTexture(vChevCanvas),roughness:0.45,metalness:0.1,emissive:new T.Color(0x3a2804),emissiveIntensity:0.35});
+const vChevTex=new T.CanvasTexture(vChevCanvas);vChevTex.encoding=T.sRGBEncoding;
+const vChevMat=new T.MeshStandardMaterial({map:vChevTex,roughness:0.45,metalness:0.1,emissive:new T.Color(0x3a2804),emissiveIntensity:0.35});
 const vChevPostGeo=new T.CylinderGeometry(0.06,0.08,1.5,5).translate(0,0.75,0);
 const vChevBrdGeo=new T.BoxGeometry(1.15,0.78,0.08);
 const valleyChevronPool=Array.from({length:30},()=>{
@@ -1304,20 +1320,25 @@ function configureValleyCourse(level){
 
 // Exact surface height query matching rendered PlaneGeometry triangles, piecewise-linear road crown & non-negative bumps
 const waterDepthAt=(px,pz)=>Math.max(0,WATER-Math.max(hAt(px,pz),WATER-1.25));
+function isValleyMudAt(px,pz,th){
+  if(th>=WATER-0.25&&th<WATER+0.92)return true;
+  for(let i=0;i<puddlePts.length;i++){
+    const p=puddlePts[i];
+    const r=p.s*0.58;
+    const dx=px-p.x,dz=pz-p.z;
+    if(dx*dx+dz*dz<r*r)return true;
+  }
+  return false;
+}
 function surfaceAt(px,pz,py){
   if(py>20)return'snow';
   const th=hAt(px,pz);
+  if(isValleyMudAt(px,pz,th))return'mud';
   const rd=near(px,pz)[0];
   if(rd<=ROAD_HALF_W+1.2)return'road';
-  if(th<WATER+0.82&&th>=WATER-0.25)return'mud';
   if(rd<=ROAD_HALF_W+6.5)return'gravel';
   if(rocky(px,pz)>0.62)return'rocky';
   return'grass';
-}
-function roadCrownLift(rd){
-  const lat=clamp(rd/ROAD_HALF_W,0,1);
-  if(lat<=0.5)return mix(0.14,0.10,lat/0.5);
-  return mix(0.10,0.04,(lat-0.5)/0.5);
 }
 const gnd=(px,pz)=>{
   const th=Math.max(hAt(px,pz),WATER-1.15);
@@ -1328,35 +1349,32 @@ const gnd=(px,pz)=>{
   const offRoadBump=bump*(.004+.016*rough);
   if(rd<=ROAD_HALF_W+1.2){
     const shoulderBlend=rd<=ROAD_HALF_W?1:1-sm((rd-ROAD_HALF_W)/1.2);
-    const roadLift=(roadCrownLift(rd)+0.022)*shoulderBlend;
-    return th+Math.max(roadLift,offRoadBump*(1-shoulderBlend));
+    return th+Math.max(0.014*shoulderBlend,offRoadBump*(1-shoulderBlend));
   }
   return th+offRoadBump;
 };
 
 // Isolate Era 1 Himalayan Valley objects into valleyGroup so Era 2 Dense Forest toggles cleanly in 1 draw-call check!
 const valleyGroup=new T.Group();
-const _sharedSceneSet=new Set([hemiLight,sun,carGlint,...debrisPool.map(d=>d.m),...branchPool.map(b=>b.m)]);
+const _sharedSceneSet=new Set([hemiLight,sun,carGlint,skyDome,...branchPool.map(b=>b.m)]);
 scene.children.slice().forEach(obj=>{
   if(!_sharedSceneSet.has(obj))valleyGroup.add(obj);
 });
 scene.add(valleyGroup);
 
-setLoadProgress(68,'Growing Dense Forest pines & waterfall arch…');
 const forestMap=createDenseForestMap(scene,{
   isMobile,isLowRam,isSoftwareGl,maxAniso,sunDir,
   terrainTex,rockTex,mossyRockTex,puddleMap,stoneModels,
   envModels,sharedWindTime,
+  contactAOGeo,contactAOMat,
   fogDensity:FOG_DENSITY,ensureUV2,
 });
 forestMap.physQuery.activeCollapses=activeCollapses;
 
-setLoadProgress(80,'Assembling expedition vehicles & audio…');
 const baseJeep=createRealisticJeep(scene,0xe05a1b,'12',{metalTex,tireTex,wearTex,rearMudMap,sidewallMap,ensureUV2});scene.add(sun.target);
 baseJeep.setEnvironmentState(0,0.16);
 const extraVehicles=await loadExtraVehicles(scene,{
   maxAniso,isLowEnd,
-  onProgress:(p,label)=>setLoadProgress(80+p*10,label),
 });
 const garageState=loadGarageState();
 const vehicles={jeep:baseJeep,...extraVehicles};
@@ -1440,12 +1458,27 @@ let _lastRollSfxAt=0,_lastDashKmh=-1,_lastDashGear='',_lastDashRpm='',_lastDashO
 let _wasFlippedPrompt=false;
 
 const jeepAOMat=contactAOMat.clone();
-const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.visible=false;jeepAO.scale.set(0,0,0);scene.add(jeepAO);
+jeepAOMat.opacity=0.56;
+const jeepAO=new T.Mesh(contactAOGeo,jeepAOMat);jeepAO.visible=true;jeepAO.scale.set(3.2,1,5.2);scene.add(jeepAO);
+const wheelAOs=['FL','FR','RL','RR'].map(()=>{
+  const wm=contactAOMat.clone();wm.opacity=0.68;
+  const m=new T.Mesh(contactAOGeo,wm);m.scale.set(0.78,1,1.12);scene.add(m);
+  return{m,mat:wm};
+});
+const _wheelAoPos=new T.Vector3();
+const _aoQuat=new T.Quaternion();
+const _aoYawQuat=new T.Quaternion();
+const _aoUp=new T.Vector3(0,1,0);
+const _aoNrm=new T.Vector3();
 
 // Persistent 4-wheel surface-scratching tire tracks / skid marks & motion-reactive soft GLSL particles
 const tracks=createTireTrackSystem(scene,{wheelOffsets:WHEEL_OFFSETS,maxSegments:isLowRam?950:2200});
-const fxParticles=createMotionParticles(scene,particleTex,{maxParticles:isLowRam?260:640});
-fxParticles.spawn=()=>{};
+roadParticles=createMotionParticles(scene,particleTex,{maxParticles:isLowEnd?260:(isMobile?420:720),maxPointSize:210.0});
+roadParticles.setDrawingHeight(ren.domElement.height||curTargetHeight||720);
+const roadParticleState=createRoadParticleEmitterState();
+const _roadWheels=[{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0}];
+const _roadWheelKeys=['FL','FR','RL','RR'];
+const _roadQualityMult={low:0.58,medium:0.95,high:1.30};
 const audio=createAudioEngine();
 const sndBtn=$('snd'),lobbySndBtn=$('lobbySndBtn'),hornBtn=$('hornBtn');
 const toggleSound=e=>{
@@ -1458,6 +1491,16 @@ const toggleSound=e=>{
 if(sndBtn)sndBtn.onclick=toggleSound;
 if(lobbySndBtn)lobbySndBtn.onclick=toggleSound;
 if(hornBtn)hornBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playHorn();};
+if(qualityBtnEl){
+  qualityBtnEl.onclick=e=>{
+    e.stopPropagation();
+    audio.unlock();
+    audio.playSwitchClick();
+    const order=['low','medium','high'];
+    const next=order[(order.indexOf(qualityPreset)+1)%order.length];
+    applyQualityPreset(next,true);
+  };
+}
 document.addEventListener('visibilitychange',()=>{
   const hidden=document.hidden;
   audio.setPaused(hidden);
@@ -1566,12 +1609,17 @@ const applyActiveMap=lv=>{
   const baseDensity=isForest?forestMap.fogDensity:FOG_DENSITY;
   const targetDensity=baseDensity/Math.max(0.84,lv.fogScale||1.0);
   scene.background=new T.Color(baseFogCol);
-  hemiLight.color.setHex(DENSE_HEMI_SKY);
-  hemiLight.groundColor.setHex(DENSE_HEMI_GROUND);
-  hemiLight.intensity=0.72;
-  sun.intensity=1.48;
-  sun.color.setHex(DENSE_SUN_COLOR);
-  carGlint.color.setHex(0xe6d4b5);
+  if(skyDomeMat){
+    const targetSkyTex=isForest&&forestSkyTex?forestSkyTex:hdrSkyTex;
+    if(targetSkyTex&&skyDomeMat.map!==targetSkyTex){skyDomeMat.map=targetSkyTex;skyDomeMat.needsUpdate=true;}
+    if(!targetSkyTex)skyDomeMat.color.setHex(baseFogCol);
+  }
+  hemiLight.color.setHex(CINEMATIC_HEMI_SKY);
+  hemiLight.groundColor.setHex(CINEMATIC_HEMI_GROUND);
+  hemiLight.intensity=isForest?0.88:0.84;
+  sun.intensity=isForest?1.58:1.88;
+  sun.color.setHex(CINEMATIC_SUN_COLOR);
+  carGlint.color.setHex(0xfff1d6);
   scene.fog.color.setHex(baseFogCol);
   scene.fog.density=targetDensity;
   reactiveWater.uniforms.uFogColor.value.setHex(baseFogCol);
@@ -1730,18 +1778,9 @@ function spawnDetachedCrashPart(zone,impactSpeed,dirX,dirZ){
   });
   activeDetachedParts.push({key:partKey,mesh:cloneMesh,phys});
   audio.playMetalClank(clamp(impactSpeed*0.12,0.55,1.25));
-  for(let s=0;s<6;s++){
-    fxParticles.spawn(
-      _detachPos.x+rnd(-0.22,0.22),
-      _detachPos.y+rnd(-0.15,0.25),
-      _detachPos.z+rnd(-0.22,0.22),
-      rnd(-4.2,4.2),rnd(1.8,5.2),rnd(-4.2,4.2),
-      1.0,rnd(0.55,0.85),0.22,rnd(0.18,0.38),0.45,0.24,9.5,1.0,0.92
-    );
-  }
   return partKey;
 }
-const hudEl=$('hud'),lobbyEl=$('lobby'),gasBtn=$('gas'),brkBtn=$('brk'),mapEl=$('map'),wheelEl=$('wheel'),zoneEl=$('zone'),gearEl=$('gear');
+const hudEl=$('hud'),lobbyEl=$('lobby'),gasBtn=$('gas'),brkBtn=$('brk'),mapEl=$('map'),wheelEl=$('wheel'),zoneEl=$('zone'),gearEl=$('gear'),hudRpmFillEl=$('hudRpmFill');
 const camBtn=$('camBtn'),selfRightBarEl=$('selfRightBar'),selfRightBtn=$('selfRightBtn');
 const cockpitDashEl=$('cockpitDash'),spdNeedleEl=$('spdNeedle'),rpmNeedleEl=$('rpmNeedle');
 const dashKmhEl=$('dashKmh'),dashRpmEl=$('dashRpm'),dashGearValEl=$('dashGearVal');
@@ -1844,9 +1883,16 @@ function setGarageOpen(open){
   if(lobbyGarageBtn)lobbyGarageBtn.classList.toggle('active',garageOpen);
   if(garageOpen){
     renderGarage();
+    if(ownedOrTipCheck()){
+      setGarageMsg('Win stages & clean bonuses to earn CR for upgrades.');
+    }
   }else{
     setGarageMsg('');
   }
+}
+function ownedOrTipCheck(){
+  if(!isVehicleOwned(garageState,activeVehicleId))return false;
+  return garageState.wallet<750;
 }
 function renderGarage(){
   syncWalletDisplays();
@@ -2148,7 +2194,7 @@ function reset(){
   camPos.set(sp.x-fx0s*10.5,vs.y+5.2,sp.z-fz0s*10.5);
   _lookTarget.set(sp.x+fx0s*5.2,vs.y+1.55,sp.z+fz0s*5.2);
   camShake=0;camFov=55;cam.fov=55;cam.updateProjectionMatrix();
-  tracks.clear();fxParticles.clear();waterFX.reset();navArrow.reset();wasWet=false;prevYaw=vs.a;impactFlash=0;carWetness=0;carMud=activeMapId==='forest'?0.34:0.16;
+  tracks.clear();roadParticles.clear();resetRoadParticleEmitterState(roadParticleState);waterFX.reset();navArrow.reset();wasWet=false;prevYaw=vs.a;impactFlash=0;carWetness=0;carMud=activeMapId==='forest'?0.34:0.16;
   wrecked=false;wreckTimer=0;smokeAccum=0;hitVigAmt=0;
   resetCrashDirector(crashDirector,{reducedMotion:prefersReducedMotion});
   _prevCrashMode=CRASH_MODES.NONE;
@@ -2177,17 +2223,7 @@ function reset(){
   activeCollapses.length=0;
   if(activeMapId==='forest')forestMap.configureLevel(currentLevel);
   else configureValleyCourse(currentLevel);
-  for(const d of debrisPool){d.active=false;d.m.visible=false}
   for(const b of branchPool){b.active=false;b.m.visible=false}
-  for(let i=activeLeafBends.length-1;i>=0;i--){
-    const lb=activeLeafBends[i],o=lb.o;
-    lb.dx=lb.dz=lb.vx=lb.vz=lb.rx=lb.rz=lb.rvx=lb.rvz=0;lb.active=false;
-    if(o&&o.ms&&o.ms[1]){
-      dm.position.set(o.x,o.h,o.z);dm.scale.set(o.sW||o.s,o.sH||o.s,o.sW||o.s);dm.rotation.set(0,o.rotY||0,0);dm.updateMatrix();
-      o.ms[1].setMatrixAt(o.idx,dm.matrix);o.ms[1].instanceMatrix.needsUpdate=true;
-    }
-  }
-  activeLeafBends.length=0;
   bendCells.forEach(arr=>arr.forEach(it=>{
     if(it.crushed){it.crushed=false;it.rx=it.rz=it.rvx=it.rvz=0;it.active=false;dm.position.set(it.x,it.h,it.z);dm.scale.setScalar(it.s);dm.rotation.set(0,it.rotY,0);dm.updateMatrix();for(let m=0;m<it.ms.length;m++){it.ms[m].setMatrixAt(it.idx,dm.matrix);it.ms[m].instanceMatrix.needsUpdate=true}}
   }));
@@ -2228,6 +2264,7 @@ function recoverVehicle(){
 function openLobby(){
   run=false;
   inLobby=true;
+  audio.silenceRaceAudio({keepAmbience:true});
   document.body.dataset.state='lobby';
   touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();
   if(gasBtn)gasBtn.classList.remove('on');
@@ -2276,6 +2313,7 @@ function startLevel(id,opts={}){
 function openLevelMenu(){
   run=false;
   inLobby=false;
+  audio.silenceRaceAudio({keepAmbience:true});
   setGarageOpen(false);
   document.body.dataset.state='menu';
   if(lobbyEl)lobbyEl.classList.add('hidden');
@@ -2501,7 +2539,7 @@ const up=id=>{
   if(lobbyDrag&&lobbyDrag.id===id)lobbyDrag=null;
   if(fingers.delete(id))update();
 };
-const ignoreTarget=t=>!t||!t.closest||t.closest('#over')||t.closest('#wreckBar')||t.closest('.hBtn')||t.closest('#hud')||t.closest('#lobbyDock')||t.closest('#lobbyBrand')||t.closest('#lobbyTopRight')||t.closest('#loadScreen');
+const ignoreTarget=t=>!t||!t.closest||t.closest('#over')||t.closest('#wreckBar')||t.closest('.hBtn')||t.closest('#hud')||t.closest('#lobbyDock')||t.closest('#lobbyBrand')||t.closest('#lobbyTopRight')||t.closest('#splashScreen');
 const touchKey=t=>'t:'+t.identifier;
 const onPedalTouchStart=forcedKind=>e=>{
   if(e.cancelable)e.preventDefault();
@@ -2586,10 +2624,15 @@ const key=on=>e=>{
 
 // Pre-compile WebGL shaders before first race frame so exploring new areas never hitches
 try{ren.compile(scene,cam)}catch(_){}
-// Finish loading screen transition once scene & shaders initialize
-setLoadProgress(100,'Ready for the valley');
+// Dissolve studio splash reveal straight into live interactive 3D lobby
+bootReady=true;
 if(!autoStart)document.body.dataset.state='lobby';
-setTimeout(()=>{if(loadScreenEl)loadScreenEl.classList.add('hide')},autoStart?60:320);
+if(autoStart){
+  hideSplash(true);
+}else{
+  const splashWait=Math.max(0,1150-(performance.now()-splashStartMs));
+  setTimeout(()=>hideSplash(false),splashWait);
+}
 
 // Pre-allocated streaming target buffer for zero GC in 120-144 FPS loop
 const _treeTargets=streamChunks.map(()=>({lod:LOD_NEAR,dist:0}));
@@ -2632,6 +2675,11 @@ function loop(now=performance.now()){
    }
    if(levelTimeLeft<=0){
      timeUp=true;document.body.dataset.state='gameover';vs.v=0;vs.vx=0;vs.vz=0;
+     touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();update();
+     setRaceUiVisible(false);
+     audio.silenceRaceAudio({keepAmbience:true});
+     audio.setEngineOn(false,{playSound:false});
+     audio.playGameOverCue('timeUp');
      if(lvlGridEl)lvlGridEl.style.display='none';
      if(mapTabsEl)mapTabsEl.style.display='none';
      overTitle.textContent='TIME UP';
@@ -2642,7 +2690,7 @@ function loop(now=performance.now()){
      if(allLvBtn)allLvBtn.style.display='inline-block';
      overEl.style.display='flex';
    }
-   stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),simDt);
+   if(!timeUp)stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),simDt);
    const jumpLandedNow=prevAirborneForMission&&!vs.airborne;
    prevAirborneForMission=Boolean(vs.airborne);
    const rockHitNow=(vs.rockHitCountFrame||0)>0;
@@ -2672,9 +2720,6 @@ function loop(now=performance.now()){
      camShake=Math.max(camShake,Math.min(0.65,rAmp*0.38));
      hitVigAmt=Math.max(hitVigAmt,clamp(rAmp*0.42,0.22,0.92));
      audio.playMetalClank(clamp(rAmp*0.85,0.4,1.3));
-     for(let i=0;i<10;i++){
-       fxParticles.spawn(vs.x+rnd(-.9,.9),vs.y+0.6+rnd(0,.8),vs.z+rnd(-.9,.9),rnd(-4.8,4.8),rnd(1.5,5.2),rnd(-4.8,4.8),1.0,rnd(0.55,0.88),0.22,rnd(.20,.42),0.48,0.22,11.0,1.0,0.88);
-     }
    }
    if(now-lastOdoSaveAt>5000){lastOdoSaveAt=now;persistOdometer(false);}
    const showSelfRight=Boolean(run&&!wrecked&&!levelComplete&&!timeUp&&vs.flipped&&(vs.flipRestTimer||0)>0.6);
@@ -2686,9 +2731,6 @@ function loop(now=performance.now()){
      camShake=Math.max(camShake,Math.min(0.62,vs.collisionImpact*0.068));
      impactFlash=Math.max(impactFlash,clamp(vs.collisionImpact*0.095,0.16,0.92));
      hitVigAmt=Math.max(hitVigAmt,clamp(vs.collisionImpact*0.08,0.28,0.95));
-     for(let i=0;i<10;i++){
-       fxParticles.spawn(vs.collisionX+rnd(-.3,.3),vs.y+0.8+rnd(-.2,.4),vs.collisionZ+rnd(-.3,.3),rnd(-5.2,5.2),rnd(1.8,6.2),rnd(-5.2,5.2),1.0,0.74,0.28,rnd(.22,.48),0.45,0.2,10.5,1.2,0.92);
-     }
    }
    // Per-element authentic crash SFX & physical response (leaves push aside, branches snap & fly, trunks stay hard!)
    if(vs.hitEvents&&vs.hitEvents.length){
@@ -2705,20 +2747,13 @@ function loop(now=performance.now()){
      for(let i=0;i<vs.hitEvents.length;i++){
        const ev=vs.hitEvents[i];
        if(ev.leafPush){
-         pushTreeLeaves(ev.obstacle,ev.dirX,ev.dirZ,ev.impact);
-         spawnLeafBurst(ev.hitX,ev.hitY||vs.y+1.1,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,ev.debrisCount);
          continue;
        }
        if(ev.branchSnap){
-         pushTreeLeaves(ev.obstacle,ev.dirX,ev.dirZ,ev.impact*1.15);
          spawnSnappedBranch(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,1);
-         spawnLeafBurst(ev.hitX,ev.hitY||vs.y+1.4,ev.hitZ,ev.dirX,ev.dirZ,ev.impact,6);
-         spawnDebris(ev.hitX,ev.hitY||vs.y+1.2,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,3,ev.impact);
          continue;
        }
        if(ev.obstacle&&(ev.obstacle.type==='rock'||ev.obstacle.type==='cairn')){
-         spawnDebris(ev.hitX,vs.y+0.55,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,4,ev.impact);
-         spawnGroundDust(ev.hitX,vs.y+0.5,ev.hitZ,ev.debrisColor,5,1.8);
          continue;
        }
        const isPerm=!!(ev.permanent||(ev.obstacle&&ev.obstacle.permanent));
@@ -2728,8 +2763,6 @@ function loop(now=performance.now()){
          if(damagedObjects.indexOf(ev.obstacle)===-1)damagedObjects.push(ev.obstacle);
          startObstacleCollapse(ev.obstacle,ev.dirX,ev.dirZ,ev.impact,ev.broken);
        }
-       spawnDebris(ev.hitX,vs.y+0.7,ev.hitZ,ev.dirX,ev.dirZ,ev.debrisColor,isPerm?Math.min(4,ev.debrisCount):ev.debrisCount,ev.impact);
-       spawnGroundDust(ev.hitX,vs.y+0.7,ev.hitZ,ev.debrisColor,isPerm?5:(ev.broken?10:6),ev.obstacle.type==='hut'?4.2:2.2);
      }
    }else if(vs.collisionImpact>1.2){
      audio.playCrash(clamp(vs.collisionImpact*0.14,0.28,1.4));
@@ -2739,13 +2772,15 @@ function loop(now=performance.now()){
    if(activeCp&&!cpVisited.has(cpIndex)&&Math.hypot(activeCp.x-vs.x,activeCp.z-vs.z)<12.5){
      cpVisited.add(cpIndex);
      audio.playFlagChime();
-     for(let i=0;i<20;i++)fxParticles.spawn(activeCp.x,activeGnd(activeCp.x,activeCp.z)+4.5,activeCp.z,rnd(-5.2,5.2),rnd(2.2,6.8),rnd(-5.2,5.2),1.0,0.85,0.28,rnd(.5,1.0),0.72,1.2,4.0,1.4,0.92);
      cpIndex++;
      updateBeacon();
      if(cpIndex>=currentLevel.checkpoints.length){
        levelComplete=true;
        document.body.dataset.state='gameover';
        touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();update();
+       setRaceUiVisible(false);
+       audio.silenceRaceAudio({keepAmbience:true});
+       audio.setEngineOn(false,{playSound:false});
        const wasForestLocked=!isMapUnlocked('forest',levelProgress);
        const timeUsed=Math.max(1,currentLevel.timeLimit-levelTimeLeft);
        const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
@@ -2810,12 +2845,7 @@ function loop(now=performance.now()){
      speedKmh:Math.abs(vs.v||0)*3.6,
    });
    if(crashDirector.mode!==_prevCrashMode){
-     if(crashDirector.mode===CRASH_MODES.HEAVY_CUT){
-       // Highlight non-fatal heavy crash beat with sparks (zero restart buttons, auto-resumes)
-       for(let i=0;i<14;i++){
-         fxParticles.spawn(vs.collisionX+rnd(-.4,.4),vs.y+0.9+rnd(-.2,.5),vs.collisionZ+rnd(-.4,.4),rnd(-6.2,6.2),rnd(2.4,7.4),rnd(-6.2,6.2),1.0,rnd(0.45,0.82),0.16,rnd(.28,.62),0.55,0.28,9.5,1.1,0.95);
-       }
-     }else if(crashDirector.mode===CRASH_MODES.WRECK_IMPACT&&!wrecked){
+     if(crashDirector.mode===CRASH_MODES.WRECK_IMPACT&&!wrecked){
        wrecked=true;
        document.body.dataset.state='gameover';
        touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();update();
@@ -2827,11 +2857,9 @@ function loop(now=performance.now()){
        }
        audio.playCrash(1.65);
        audio.playMetalClank(1.1);
-       audio.setEngineOn(false,{playSound:true});
-       const fxW=Math.sin(vs.a),fzW=-Math.cos(vs.a);
-       for(let i=0;i<28;i++){
-         fxParticles.spawn(vs.x+fxW*0.9+rnd(-.8,.8),vs.y+1.15+rnd(-.2,.55),vs.z+fzW*0.9+rnd(-.8,.8),rnd(-4.6,4.6),rnd(2.2,7.2),rnd(-4.6,4.6),i%3===0?1.0:0.16,i%3===0?0.48:0.14,0.10,rnd(.65,1.45),0.95,1.9,i%3===0?5.5:-1.5,1.4,0.94);
-       }
+       audio.setEngineOn(false,{playSound:false});
+       audio.silenceRaceAudio({keepAmbience:true});
+       audio.playGameOverCue('wrecked');
      }
      _prevCrashMode=crashDirector.mode;
      syncCinemaUi();
@@ -2874,8 +2902,6 @@ function loop(now=performance.now()){
          }
        }
        if(o.cBody.justHitGround){
-         const dustCol=o.type==='cliff'?[0.58,0.53,0.46]:o.type==='terrace'?[0.64,0.52,0.37]:[0.77,0.64,0.46];
-         spawnGroundDust(o.x+o.cBody.nx*2.2,activeHAt(o.x,o.z)+0.25,o.z+o.cBody.nz*2.2,dustCol,o.type==='pine'||o.type==='broadleaf'?12:7,o.type==='pine'?3.6:1.8);
          audio.playLanding(o.type==='pine'||o.type==='broadleaf'?0.75:0.42);
        }
      }
@@ -2916,23 +2942,9 @@ function loop(now=performance.now()){
  if(activeMapId!=='forest'){
    for(let i=0;i<destructibleStructures.length;i++){
      destructibleStructures[i].step(simDt,(tx,ty,tz,role)=>{
-       const rgb=role==='chimney'||role==='tier'?[0.52,0.48,0.44]:role==='roof'?[0.52,0.28,0.22]:[0.58,0.42,0.28];
-       spawnGroundDust(tx,ty,tz,rgb,role==='roof'?10:4,role==='roof'?3.2:1.6);
        if(role==='roof'||role==='tier')audio.playLanding(0.62);
      },vs,realDt,activeHAt);
    }
- }
- // Step pooled physical debris chunks (gravity, ground bounce, OBB car deflection, settle)
- for(let i=0;i<debrisPool.length;i++){
-   const d=debrisPool[i];if(!d.active)continue;
-   d.life-=simDt;
-   if(d.life<=0){d.active=false;d.m.visible=false;continue}
-   d.vy-=18.0*simDt;
-   d.m.position.x+=d.vx*simDt;d.m.position.y+=d.vy*simDt;d.m.position.z+=d.vz*simDt;
-   deflectPointOutOfVehicleOBB(d.m.position,d,vs,0.26);
-   const gy=activeHAt(d.m.position.x,d.m.position.z)+0.1;
-   if(d.m.position.y<gy){d.m.position.y=gy;d.vy=-d.vy*0.18;d.vx*=0.62;d.vz*=0.62;d.rx*=0.5;d.ry*=0.5}
-   d.m.rotation.x+=d.rx*simDt;d.m.rotation.y+=d.ry*simDt;
  }
  // Step pooled 3D snapped tree branches (gravity, tumble, continuous car OBB push, settle)
  for(let i=0;i<branchPool.length;i++){
@@ -2950,8 +2962,6 @@ function loop(now=performance.now()){
    }
    b.m.rotation.x+=b.rx*simDt;b.m.rotation.y+=b.ry*simDt;b.m.rotation.z+=b.rz*simDt;
  }
- // Fully still world: tree canopies stay rigid and static (no live swaying/spring animation)
- activeLeafBends.length=0;
  // Step directional detached car parts (fly outward from struck zone, deflect off OBB, bounce & settle)
  for(let i=0;i<activeDetachedParts.length;i++){
    const dp=activeDetachedParts[i];
@@ -2961,7 +2971,6 @@ function loop(now=performance.now()){
      dp.mesh.position.set(dp.phys.pos.x,dp.phys.pos.y,dp.phys.pos.z);
      dp.mesh.rotation.set(dp.phys.rot.x,dp.phys.rot.y,dp.phys.rot.z);
      if(dp.phys.justHitGround){
-       spawnGroundDust(dp.phys.pos.x,gy+0.15,dp.phys.pos.z,[0.45,0.42,0.38],4,1.2);
        audio.playLanding(0.32);
      }
    }
@@ -3018,8 +3027,52 @@ function loop(now=performance.now()){
  car.brakeLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.braking?2.6:0.45;
  car.reverseLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.reversing?2.2:0.0;
 
- // Car shadow completely removed (no contact AO shadow blob beneath the vehicle)
- jeepAO.visible=false;
+ // Grounded chassis contact shadow & 4 individual tyre contact AO patches so car never floats
+ {
+   const cgY=activeHAt(vs.x,vs.z);
+   const airGap=Math.max(0,vs.y-cgY);
+   const cgFade=Math.exp(-airGap*0.85);
+   jeepAO.visible=cgFade>0.03;
+   if(jeepAO.visible){
+     const hx=activeHAt(vs.x+1.2,vs.z)-activeHAt(vs.x-1.2,vs.z);
+     const hz=activeHAt(vs.x,vs.z+1.2)-activeHAt(vs.x,vs.z-1.2);
+     _aoNrm.set(-hx,2.4,-hz).normalize();
+     jeepAO.position.set(vs.x,cgY+0.045,vs.z);
+     _aoQuat.setFromUnitVectors(_aoUp,_aoNrm);
+     _aoYawQuat.setFromAxisAngle(_aoUp,vs.a);
+     jeepAO.quaternion.copy(_aoQuat).multiply(_aoYawQuat);
+     const scPad=1+Math.min(0.45,airGap*0.25);
+     jeepAO.scale.set(3.15*scPad,1,5.15*scPad);
+     jeepAOMat.opacity=0.52*cgFade;
+   }
+   const wKeys=['FL','FR','RL','RR'];
+   for(let wi=0;wi<4;wi++){
+     const wKey=wKeys[wi];
+     const wo=WHEEL_OFFSETS[wKey];
+     const wObj=car.wheels&&car.wheels[wKey];
+     const wxBase=wObj?wObj.mount.position.x:wo.x;
+     const wzBase=wObj?wObj.mount.position.z:wo.z;
+     const wx=vs.x+rx*wxBase-fx*wzBase;
+     const wz=vs.z+rz*wxBase-fz*wzBase;
+     const wgY=activeHAt(wx,wz);
+     const wLift=Math.max(0,(vs.y+(vs.wheelY?vs.wheelY[wKey]:0))-wgY);
+     const wFade=Math.exp(-wLift*2.2);
+     const wao=wheelAOs[wi];
+     wao.m.visible=wFade>0.04;
+     if(wao.m.visible){
+       const whx=activeHAt(wx+0.5,wz)-activeHAt(wx-0.5,wz);
+       const whz=activeHAt(wx,wz+0.5)-activeHAt(wx,wz-0.5);
+       _aoNrm.set(-whx,1.0,-whz).normalize();
+       wao.m.position.set(wx,wgY+0.055,wz);
+       _aoQuat.setFromUnitVectors(_aoUp,_aoNrm);
+       const stYaw=vs.a+(wi<2?(vs.wheelSteerRad||0):0);
+       _aoYawQuat.setFromAxisAngle(_aoUp,stYaw);
+       wao.m.quaternion.copy(_aoQuat).multiply(_aoYawQuat);
+       wao.m.scale.set(0.76,1,1.10);
+       wao.mat.opacity=0.68*wFade;
+     }
+   }
+ }
 
  // Live 2D top navigation arrow pointing toward next checkpoint with live metre distance
  const navCp=currentLevel&&currentLevel.checkpoints[cpIndex];
@@ -3066,7 +3119,41 @@ function loop(now=performance.now()){
  else if(run&&absSpd>4.0)carMud=Math.min(0.68,carMud+simDt*(activeMapId==='forest'?0.032:0.015));
  if(car.setEnvironmentState)car.setEnvironmentState(carWetness,carMud);
 
- // Fully still world: dust/mud/smoke particles disabled (only water simulates live)
+ // Rear-tire road particles (dust plumes + ballistic dirt/gravel/mud/snow/water clods thrown backward)
+ if(run&&!inLobby&&!levelComplete&&!timeUp){
+   for(let wi=0;wi<4;wi++){
+     const wKey=_roadWheelKeys[wi];
+     const wo=WHEEL_OFFSETS[wKey];
+     const wObj=car.wheels&&car.wheels[wKey];
+     const wxBase=wObj?wObj.mount.position.x:(wo?wo.right:0);
+     const wzBase=wObj?wObj.mount.position.z:(wo?-wo.fwd:0);
+     const wx=vs.x+rx*wxBase-fx*wzBase;
+     const wz=vs.z+rz*wxBase-fz*wzBase;
+     _roadWheels[wi].x=wx;
+     _roadWheels[wi].z=wz;
+     _roadWheels[wi].y=activeGnd(wx,wz);
+   }
+   emitRoadParticles(roadParticleState,simDt,{
+     active:true,
+     airborne:Boolean(vs.airborne),
+     speed:vs.v,
+     throttle:vs.throttle,
+     braking:Boolean(vs.braking),
+     slip:vs.slip,
+     surface:vs.surface||activePhysQuery().surfaceAt(vs.x,vs.z,vs.y),
+     inWater:isInWater,
+     carX:vs.x,
+     carY:vs.y,
+     carZ:vs.z,
+     fx,fz,rx,rz,
+     wheels:_roadWheels,
+     groundAt:activeGnd,
+     qualityMult:_roadQualityMult[qualityPreset]||1.0,
+   },roadParticles.spawn);
+ }
+ roadParticles.update(simDt,activeGnd);
+
+ // Fully still world: unrelated dust/mud/smoke particles remain disabled (road tire particles + water live)
  // Fully still vegetation & prayer flags (zero live bending, fluttering, or exhaust smoke)
  activeBent.length=0;
 
@@ -3231,7 +3318,18 @@ function loop(now=performance.now()){
    }
  }
 
- // Static lighting rig (shadows completely disabled for zero-shadow car & low-end speed)
+ // Texel-snapped real-time sun shadow frustum tracking the active vehicle cleanly
+ if(sun.castShadow){
+   const curMapW=sun.shadow.mapSize.width||1024;
+   const curHalf=(sun.shadow.camera.right-sun.shadow.camera.left)*0.5||curShadowRange;
+   const texel=(curHalf*2)/curMapW;
+   const sxSnap=Math.round(vs.x/texel)*texel;
+   const sySnap=Math.round(vs.y/texel)*texel;
+   const szSnap=Math.round(vs.z/texel)*texel;
+   sun.target.position.set(sxSnap,sySnap,szSnap);
+   sun.position.set(sxSnap+sunVec.x,sySnap+sunVec.y,szSnap+sunVec.z);
+   sun.target.updateMatrixWorld();
+ }
  carGlint.position.set(vs.x+sunDir.x*6.2,vs.y+3.3,vs.z+sunDir.z*6.2);
  // Fully still world: ONLY water & waterfalls simulate live strictly inside active render distance
  const isForestNow=activeMapId==='forest';
@@ -3256,9 +3354,10 @@ function loop(now=performance.now()){
  const curSurf=curPhysQ.surfaceAt(vs.x,vs.z,vs.y);
  const curWaterfallDist=isForestNow?Math.hypot(vs.x+10,vs.z+42):Math.hypot(vs.x-fx0,vs.z-40);
  audio.update(realDt,{
-   engineOn:!wrecked,
+   engineOn:!wrecked&&!timeUp&&!levelComplete,
    inLobby:inLobby||!run,
-   timeScale:(!inLobby&&run)?crashDirector.timeScale:1.0,
+   gameOver:Boolean(wrecked||timeUp||levelComplete),
+   timeScale:1.0,
    surf:curSurf,
    speed:vs.v,throttle:vs.throttle,braking:vs.braking,reversing:vs.reversing,
    slip:vs.slip,inWater:isWet,waterDepth:curDepth,
@@ -3287,6 +3386,15 @@ function loop(now=performance.now()){
  const gTxt=vs.reversing||vs.gear<0?'R':String(vs.gear||1);
  if(gearEl){
    if(gTxt!==_lastGearTxt){_lastGearTxt=gTxt;gearEl.textContent=gTxt}
+ }
+ if(hudRpmFillEl){
+   const maxK=activeVehicleSpecs.maxSpeedKmh||230;
+   const gNum=Math.max(1,Math.abs(vs.gear||1));
+   const gSpan=maxK/5;
+   const inGearFrac=vs.reversing?Math.min(1,kmhNum/38):clamp((kmhNum-(gNum-1)*gSpan)/Math.max(14,gSpan),0,1.05);
+   const hudRpmNorm=clamp(0.10+inGearFrac*0.80+(vs.throttle||0)*0.12,0.08,1.0);
+   hudRpmFillEl.style.width=Math.round(hudRpmNorm*100)+'%';
+   hudRpmFillEl.classList.toggle('redline',hudRpmNorm>0.84);
  }
  // Live Interior Cockpit Instrument Cluster updates (zero DOM thrash when in chase cam)
  if(cameraMode==='interior'&&!inLobby&&run&&!wrecked){
@@ -3327,7 +3435,6 @@ function loop(now=performance.now()){
    }
  }
  impactFlash*=Math.exp(-realDt*4.5);
- prevYaw=vs.a;
  // Predictive road-ahead chunk streaming with extended far render distance
  if(!isForestNow&&((frameTick&1)===0||frameTick<4)){
    cam.updateMatrixWorld();
@@ -3364,20 +3471,36 @@ function loop(now=performance.now()){
    }
    valleyDenseField.update(cam,_lodFrustum,predFocus,curVegDistScale);
  }
- // Adaptive GPU resolution governor (no redundant 2nd-pass planar water reflection or offscreen FBO blur)
- if(!isSoftwareGl){
+ // Adaptive GPU resolution governor capped cleanly to user quality preset
+ const turnRate=((vs.a-prevYaw)/Math.max(realDt,0.008));
+ prevYaw=vs.a;
+ if(!isSoftwareGl&&qualityPreset!=='low'){
    const gRes=stepGpuScaler(gpuScaler,rawMs);
    if(gRes.changed){
-     curVegDistScale=gRes.settings.vegDistScale||1.0;
-     if(gRes.settings.targetHeight!==curTargetHeight&&absSpd<=6){
-       curTargetHeight=gRes.settings.targetHeight||720;
+     const presetCfg=QUALITY_PRESETS[qualityPreset];
+     curVegDistScale=Math.min(presetCfg.vegScale,gRes.settings.vegDistScale||1.0);
+     const nextH=Math.min(presetCfg.maxHeight,gRes.settings.targetHeight||720);
+     if(nextH!==curTargetHeight&&absSpd<=6){
+       curTargetHeight=nextH;
        fit();
      }
    }
  }
  drawMap(false,now);
- ren.setRenderTarget(null);
- ren.render(scene,cam);
+ skyDome.position.copy(cam.position);
+ const rawMb=computeMotionBlurParams({
+   speed:run&&!inLobby?vs.v:0,
+   turnRate:run&&!inLobby?turnRate:0,
+   slip:run&&!inLobby?vs.slip:0,
+   impact:impactFlash,
+ });
+ const mbParams={
+   strength:rawMb.strength*0.56,
+   panX:rawMb.panX*0.56,
+   chroma:qualityPreset==='high'?rawMb.chroma*0.42:0,
+   focalRadius:Math.max(0.20,rawMb.focalRadius),
+ };
+ post.render(scene,cam,mbParams,impactFlash*0.38);
  if(isSoftwareGl)afterDraw(()=>loop(performance.now()));
  else frameId=requestAnimationFrame(loop)}
 if(isSoftwareGl)frameId=setTimeout(()=>loop(performance.now()),0);
@@ -3385,5 +3508,5 @@ else frameId=requestAnimationFrame(loop);
 })().catch(err=>{
   const msg=err&&err.message?err.message:(err&&err.type?`Event(${err.type})`:String(err));
   console.error('Failed to boot Kashmir Rally:',msg,err);
-  setLoadProgress(100,'Failed to load 3D models: '+msg);
+  hideSplash(false);
 });

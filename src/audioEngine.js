@@ -1,14 +1,13 @@
 /**
- * Real-world acoustic-modeled Web Audio API sound engine for Kashmir Rally.
- * Zero external audio files — 100% offline, calm, realistic, and tuned for peaceful driving.
+ * Modern Motorsport Web Audio API Sound Engine for Kashmir Rally.
+ * Zero external audio files — 100% procedural Web Audio synthesis.
  *
- * Uses pre-baked physical AudioBuffers (instead of harsh synth sawtooth/triangle waves):
- * - 4-stroke inline-4 combustion cycle loop (warm throaty diesel/petrol FJ40 rumble, pitched smoothly by RPM)
- * - Authentic key-turn ignition starter motor + compression chugs + smooth shutdown cough
- * - Granular gravel pebble-crunch loop, wet mud suction churn, soft grass/humus brush
- * - Calm rainforest canopy breeze, soothing distant river/waterfall whitewater, sparse leaf-rain droplets
- * - Musical distant forest birdsong with gentle natural warble contours (zero harsh high-pitch buzz!)
- * - Warm dual-tone Bosch-style SUV horn, deep damped chassis thud crashes & suspension landings
+ * Redesigned from scratch:
+ * - Punchy turbocharged 4-cylinder rally exhaust + intake spool + wastegate flutter on lift/shift
+ * - Crisp sequential gearbox clack & exhaust burble
+ * - Layered sub-bass + chassis crunch crash SFX, coilover damper landing thump-hiss, steel skidplate clanks
+ * - Modern motorsport UI clicks, checkpoint split-gate chimes, countdown telemetry ticks, victory & game-over cues
+ * - Clean timer/gain lifecycle: zero stuttering, pitch-warped, or lingering audio glitches after Game Over
  */
 
 function clamp(v, min, max) {
@@ -19,7 +18,7 @@ const GEAR_SPEEDS = [0, 7.2, 13.4, 19.4, 25.0, 33.1];
 
 /**
  * Pure parameter calculator (exported for unit tests).
- * Maps vehicle & environment telemetry to calm, realistic normalized audio levels.
+ * Maps vehicle & environment telemetry to balanced normalized audio levels.
  */
 export function computeAudioParams({
   speed = 0,
@@ -39,6 +38,7 @@ export function computeAudioParams({
   rainLevel = 0,
   engineOn = true,
   inLobby = false,
+  gameOver = false,
 } = {}) {
   const absSpeed = Math.abs(speed);
   const speedNorm = clamp(absSpeed / 30.0, 0, 1);
@@ -55,7 +55,7 @@ export function computeAudioParams({
   const gearHi = gear === 0 ? 11.0 : GEAR_SPEEDS[gear];
   const gearFrac = clamp((absSpeed - gearLo) / Math.max(1, gearHi - gearLo), 0, 1);
 
-  const isRunning = engineOn !== false;
+  const isRunning = engineOn !== false && !gameOver;
   const rpm = !isRunning
     ? 0
     : inLobby
@@ -64,49 +64,47 @@ export function computeAudioParams({
         ? clamp(0.24 + gearFrac * 0.58 + (throttle ? 0.14 : 0), 0.16, 1.0)
         : clamp(0.16 + gearFrac * 0.66 + (throttle ? 0.18 : -0.05), 0.14, 1.0);
 
-  // Calm, warm real-cabin levels so you hear the peaceful forest around the 4x4
   const engineGain = !isRunning
     ? 0
     : inLobby
-      ? 0.085
-      : clamp(0.14 + rpm * 0.24 + (throttle ? 0.10 : 0), 0.10, 0.48);
+      ? 0.075
+      : clamp(0.15 + rpm * 0.25 + (throttle ? 0.11 : 0), 0.11, 0.50);
   const engineFreq = !isRunning
     ? 0
-    : 42 + rpm * 108 + (gear === 0 ? 10 : 0);
+    : 46 + rpm * 116 + (gear === 0 ? 10 : 0);
   const turboGain = isRunning && !inLobby && throttle && !reversing
-    ? clamp((rpm - 0.48) * 0.055, 0, 0.04)
+    ? clamp((rpm - 0.42) * 0.075, 0, 0.052)
     : 0;
 
-  const rollBase = inWater ? 0 : clamp((absSpeed - 0.6) / 15.0, 0, 1);
-  const gravelGain = rollBase * (onRoad && !inSnow && !inMud ? 0.20 : inSnow ? 0.03 : inMud ? 0.07 : 0.10);
+  const rollBase = inWater || gameOver ? 0 : clamp((absSpeed - 0.6) / 15.0, 0, 1);
+  const gravelGain = rollBase * (onRoad && !inSnow && !inMud ? 0.21 : inSnow ? 0.03 : inMud ? 0.07 : 0.10);
   const grassGain = rollBase * (!onRoad && !inSnow && !inMud ? 0.16 : 0.0);
-  const snowGain = rollBase * (inSnow ? 0.20 : 0.0);
-  const mudGain = inWater ? 0 : rollBase * (inMud ? 0.30 : 0.0);
+  const snowGain = rollBase * (inSnow ? 0.21 : 0.0);
+  const mudGain = inWater || gameOver ? 0 : rollBase * (inMud ? 0.30 : 0.0);
 
-  const skidRaw = clamp(slip * 0.78 + (braking && absSpeed > 4.5 ? 0.42 : 0), 0, 1);
-  const skidGain = inWater
+  const skidRaw = clamp(slip * 0.80 + (braking && absSpeed > 4.5 ? 0.44 : 0), 0, 1);
+  const skidGain = inWater || gameOver
     ? 0
-    : skidRaw * clamp((absSpeed - 2.0) / 8.5, 0, 1) * (inMud ? 0.07 : onRoad ? 0.15 : 0.10);
+    : skidRaw * clamp((absSpeed - 2.0) / 8.5, 0, 1) * (inMud ? 0.07 : onRoad ? 0.16 : 0.10);
 
   const deepBoost = waterDepth >= 0.36 ? 1.28 : 1.0;
-  const waterGain = inWater
-    ? clamp(Math.pow(clamp(absSpeed / 13.0, 0, 1.35), 1.25) * clamp(0.40 + waterDepth * 0.50, 0.40, 1.05) * 0.40 * deepBoost, 0, 0.50)
+  const waterGain = inWater && !gameOver
+    ? clamp(Math.pow(clamp(absSpeed / 13.0, 0, 1.35), 1.25) * clamp(0.40 + waterDepth * 0.50, 0.40, 1.05) * 0.42 * deepBoost, 0, 0.52)
     : 0;
 
   const altWind = clamp((altitude - 12) / 34, 0, 0.12);
-  const windGain = inLobby
-    ? clamp(0.055 + altWind * 0.6 + (inForest ? 0.025 : 0), 0.045, 0.14)
+  const windGain = inLobby || gameOver
+    ? clamp(0.055 + altWind * 0.6 + (inForest ? 0.025 : 0), 0.045, 0.13)
     : clamp(speedNorm * speedNorm * 0.20 + altWind + (inForest ? 0.055 : 0.03), 0.03, 0.28);
 
-  const riverGain = clamp(1 - riverDist / 68.0, 0, 1) * (inForest ? 0.17 : 0.12);
-  const brookGain = clamp(1 - riverDist / 32.0, 0, 1) * (inForest ? 0.14 : 0.09);
-  const waterfallGain = clamp(1 - waterfallDist / 85.0, 0, 1) * 0.24;
+  const riverGain = clamp(1 - riverDist / 68.0, 0, 1) * (inForest ? 0.16 : 0.11);
+  const brookGain = clamp(1 - riverDist / 32.0, 0, 1) * (inForest ? 0.13 : 0.08);
+  const waterfallGain = clamp(1 - waterfallDist / 85.0, 0, 1) * 0.22;
 
   const effRain = clamp(rainLevel > 0 ? rainLevel : inForest ? 0.38 : 0, 0, 1);
-  const rainGain = effRain * 0.16;
+  const rainGain = effRain * 0.15;
 
-  // Soft peaceful woodland bed (uses gentle filtered rustle, never high-pitched whine!)
-  const insectGain = inForest ? clamp((1 - speedNorm * 0.65) * 0.055, 0.015, 0.055) : 0;
+  const insectGain = inForest ? clamp((1 - speedNorm * 0.65) * 0.05, 0.014, 0.05) : 0;
 
   const birdBase = inForest ? 1.0 : clamp(1 - altitude / 26, 0, 1);
   const birdLevel = inLobby ? Math.max(0.75, birdBase) : clamp(birdBase * (1 - speedNorm * 0.68), 0, 1);
@@ -134,8 +132,7 @@ export function computeAudioParams({
   };
 }
 
-/** Seamless brown/pink noise buffer — warm, velvety, soothing natural sound (never harsh static). */
-function makeNaturalNoiseBuffer(ctx, durationSec = 4.0, brown = false) {
+function makeNaturalNoiseBuffer(ctx, durationSec = 3.0, brown = false) {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * durationSec);
   const buf = ctx.createBuffer(1, len, sr);
@@ -162,7 +159,6 @@ function makeNaturalNoiseBuffer(ctx, durationSec = 4.0, brown = false) {
       b6 = w * 0.115926;
     }
   }
-  // Crossfade seam so looping is 100% click-free
   const fade = Math.min(Math.floor(sr * 0.12), Math.floor(len * 0.1));
   for (let i = 0; i < fade; i++) {
     const t = i / fade;
@@ -173,96 +169,133 @@ function makeNaturalNoiseBuffer(ctx, durationSec = 4.0, brown = false) {
 }
 
 /**
- * Physically modeled 4-cylinder 4-stroke combustion AudioBuffer (FJ40-style warm off-road engine).
- * Smoothly loops with zero harsh sawtooth buzzing — sounds deep, throaty, and real!
+ * Modern rally turbocharged boxer/inline-4 combustion buffer:
+ * crisp asymmetric firing bark + rich mid-order growl + subtle induction air pulse.
  */
-function makeFourCylinderEngineBuffer(ctx) {
+function makeRallyEngineBuffer(ctx) {
   const sr = ctx.sampleRate;
-  // Base cycle = 2 crank revolutions (4 firings) at ~850 RPM (~14.17 rev/s => 28.33 Hz firing rate)
-  const baseHz = 14.17;
+  const baseHz = 15.0; // ~900 RPM base firing cycle
   const cycles = 4;
   const len = Math.floor((sr * cycles) / baseHz);
   const buf = ctx.createBuffer(1, len, sr);
   const d = buf.getChannelData(0);
 
-  // Subtle realistic cylinder-to-cylinder variation so it breathes naturally
-  const cylAmp = [1.0, 0.92, 0.98, 0.90];
-  let prevNoise = 0;
+  // Subtle uneven rally firing cadence for unmistakable character
+  const cylAmp = [1.04, 0.91, 1.0, 0.88];
+  const cylOffset = [0.0, 0.03, -0.02, 0.02];
+  let lpNoise = 0;
 
   for (let i = 0; i < len; i++) {
-    const phase = (i / len) * cycles; // 0 .. cycles (each integer = 2 revs = 4 firings)
-    const crank = (phase * 4) % 4; // 0..4
-    const cylIdx = Math.floor(crank);
-    const u = crank - cylIdx; // 0..1 within one combustion stroke
+    const phase = (i / len) * cycles;
+    const crank = (phase * 4) % 4;
+    const idx = Math.floor(crank);
+    const u = clamp(crank - idx + cylOffset[idx], 0, 1);
 
-    // Smooth asymmetric pressure pulse (sharp initial ignition thump, warm exponential tail)
-    const pulse = Math.pow(Math.sin(Math.PI * Math.min(1, u * 1.15)), 1.6) * Math.exp(-u * 2.75);
-    const subThump = Math.sin(u * Math.PI * 2) * Math.exp(-u * 1.9);
-    const harmonic2 = Math.sin(u * Math.PI * 4 + 0.4) * Math.exp(-u * 3.8) * 0.24;
-    const harmonic3 = Math.sin(u * Math.PI * 6 + 0.9) * Math.exp(-u * 5.2) * 0.11;
+    const punch = Math.pow(Math.sin(Math.PI * Math.min(1, u * 1.25)), 1.45) * Math.exp(-u * 2.9);
+    const fund = Math.sin(u * Math.PI * 2) * Math.exp(-u * 1.65);
+    const bark2 = Math.sin(u * Math.PI * 4 + 0.35) * Math.exp(-u * 3.1) * 0.34;
+    const bark3 = Math.sin(u * Math.PI * 6 + 0.85) * Math.exp(-u * 4.0) * 0.18;
+    const bark4 = Math.sin(u * Math.PI * 8 + 1.2) * Math.exp(-u * 5.2) * 0.09;
 
-    // Gentle lowpass exhaust air breath inside combustion stroke
-    const breathRaw = (Math.random() * 2 - 1) * (0.2 + 0.8 * pulse);
-    prevNoise = prevNoise * 0.86 + breathRaw * 0.14;
+    const air = (Math.random() * 2 - 1) * (0.18 + 0.82 * punch);
+    lpNoise = lpNoise * 0.78 + air * 0.22;
 
-    const raw = (pulse * 0.62 + subThump * 0.34 + harmonic2 + harmonic3 + prevNoise * 0.32) * cylAmp[cylIdx];
-    // Soft analog saturation (like muffler tube damping)
-    d[i] = Math.tanh(raw * 1.35) * 0.72;
+    const raw = (punch * 0.54 + fund * 0.32 + bark2 + bark3 + bark4 + lpNoise * 0.26) * cylAmp[idx];
+    d[i] = Math.tanh(raw * 1.45) * 0.74;
   }
   return buf;
 }
 
-/** Pre-baked granular pebble/gravel tire roll buffer (natural discrete tiny rock ticks). */
+/** Crisp granular pebble & loose gravel tire buffer. */
 function makeGravelTextureBuffer(ctx) {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * 1.8);
   const buf = ctx.createBuffer(1, len, sr);
   const d = buf.getChannelData(0);
 
-  // Soft bed of dirt hiss
   let lp = 0;
   for (let i = 0; i < len; i++) {
-    lp = lp * 0.82 + (Math.random() * 2 - 1) * 0.18;
-    d[i] = lp * 0.16;
+    lp = lp * 0.80 + (Math.random() * 2 - 1) * 0.20;
+    d[i] = lp * 0.15;
   }
-  // Scatter discrete pebble crunch taps
-  const pebbles = 220;
+  const pebbles = 240;
   for (let p = 0; p < pebbles; p++) {
     const start = Math.floor(Math.random() * (len - 200));
-    const amp = 0.2 + Math.random() * 0.65;
-    const decay = 0.03 + Math.random() * 0.09;
-    const freq = 0.28 + Math.random() * 0.48;
-    for (let k = 0; k < 160; k++) {
-      const env = Math.exp(-k * decay);
-      d[start + k] += Math.sin(k * freq) * env * amp * (0.45 + 0.55 * Math.random());
+    const amp = 0.22 + Math.random() * 0.65;
+    const decay = 0.032 + Math.random() * 0.09;
+    const freq = 0.30 + Math.random() * 0.52;
+    for (let k = 0; k < 150; k++) {
+      d[start + k] += Math.sin(k * freq) * Math.exp(-k * decay) * amp * (0.5 + 0.5 * Math.random());
     }
   }
   return buf;
 }
 
-/** Pre-baked calm rainfall droplet-on-leaves buffer (sparse organic taps, soothing not static). */
 function makeRainDropletBuffer(ctx) {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * 2.5);
   const buf = ctx.createBuffer(1, len, sr);
   const d = buf.getChannelData(0);
 
-  // Soft velvety background mist
   let b0 = 0;
   for (let i = 0; i < len; i++) {
     b0 = b0 * 0.90 + (Math.random() * 2 - 1) * 0.10;
-    d[i] = b0 * 0.14;
+    d[i] = b0 * 0.13;
   }
-  // Sparse distinct leaf raindrops
-  const drops = 260;
-  for (let i = 0; i < drops; i++) {
+  for (let i = 0; i < 240; i++) {
     const s = Math.floor(Math.random() * (len - 260));
-    const amp = 0.08 + Math.random() * 0.26;
+    const amp = 0.08 + Math.random() * 0.24;
     const tau = 35 + Math.random() * 85;
     const w = (850 + Math.random() * 2200) * Math.PI * 2 / sr;
-    for (let k = 0; k < 240; k++) {
+    for (let k = 0; k < 220; k++) {
       d[s + k] += Math.sin(k * w) * Math.exp(-k / tau) * amp;
     }
+  }
+  return buf;
+}
+
+/** Wet viscous mud squelch, suction bubble pops, and sloppy tread-shear texture buffer. */
+function makeMudSquelchBuffer(ctx) {
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * 2.2);
+  const buf = ctx.createBuffer(1, len, sr);
+  const d = buf.getChannelData(0);
+
+  let lp = 0;
+  let hp = 0;
+  let prev = 0;
+  for (let i = 0; i < len; i++) {
+    const w = Math.random() * 2 - 1;
+    lp = lp * 0.90 + w * 0.10;
+    hp = lp - prev * 0.65;
+    prev = lp;
+    d[i] = hp * 0.28;
+  }
+
+  // Thick mud suction pops & sloppy tread churn impulses
+  const squelches = 115;
+  for (let s = 0; s < squelches; s++) {
+    const start = Math.floor(Math.random() * (len - 900));
+    const amp = 0.26 + Math.random() * 0.52;
+    const pitchStart = 125 + Math.random() * 260;
+    const pitchEnd = 65 + Math.random() * 140;
+    const durSamples = Math.floor((0.025 + Math.random() * 0.045) * sr);
+    let phase = 0;
+    for (let k = 0; k < durSamples && start + k < len; k++) {
+      const u = k / durSamples;
+      const freq = pitchStart + (pitchEnd - pitchStart) * Math.pow(u, 0.72);
+      phase += (Math.PI * 2 * freq) / sr;
+      const env = Math.sin(Math.PI * u) * Math.exp(-u * 1.6);
+      const grit = (Math.random() * 2 - 1) * 0.24 * (1 - u);
+      d[start + k] += (Math.sin(phase) * 0.72 + grit) * env * amp;
+    }
+  }
+
+  const fade = Math.min(Math.floor(sr * 0.12), Math.floor(len * 0.1));
+  for (let i = 0; i < fade; i++) {
+    const t = i / fade;
+    const j = len - fade + i;
+    d[j] = d[j] * (1 - t) + d[i] * t;
   }
   return buf;
 }
@@ -274,6 +307,7 @@ export function createAudioEngine() {
   let noiseBrown = null;
   let engBuf = null;
   let gravelBuf = null;
+  let mudBuf = null;
   let rainBuf = null;
 
   let initialized = false;
@@ -283,19 +317,25 @@ export function createAudioEngine() {
   let paused = false;
   let engineOn = true;
   let lastGear = 1;
-  let birdTimer = 2.2;
-  let thunderTimer = 24.0;
-  let brookPlopTimer = 1.1;
+  let lastRpm = 0;
+  let birdTimer = 2.4;
+  let thunderTimer = 26.0;
+  let brookPlopTimer = 1.2;
   let revBeepTimer = 0;
   let crashCooldown = 0;
   let landCooldown = 0;
   let gravelPingCooldown = 0;
+  let mudSplatCooldown = 0;
   let creakCooldown = 0;
+  let flutterCooldown = 0;
   let lastThrottle = false;
   let lastSpeed = 0;
   let startGrace = 0;
+  let wasGameOver = false;
 
-  // Continuous nodes
+  const pendingTimers = new Set();
+
+  // Continuous loop nodes
   let engSrc = null, engSubSrc = null, engFilter = null, engResFilter = null, engGain = null;
   let intakeGain = null, intakeFilter = null;
   let gravelGain = null, gravelFilter = null;
@@ -306,6 +346,23 @@ export function createAudioEngine() {
   let windGain = null, windFilter = null;
   let riverGain = null, waterfallGain = null;
   let rainGain = null, forestBedGain = null;
+
+  function scheduleSfx(fn, delayMs) {
+    if (typeof setTimeout !== 'function') return null;
+    const id = setTimeout(() => {
+      pendingTimers.delete(id);
+      if (ready()) fn();
+    }, delayMs);
+    pendingTimers.add(id);
+    return id;
+  }
+
+  function cancelPendingSfx() {
+    for (const id of pendingTimers) {
+      clearTimeout(id);
+    }
+    pendingTimers.clear();
+  }
 
   function makeBufLoop(buf, filterType, freq, q = 0.8) {
     const src = ctx.createBufferSource();
@@ -330,11 +387,12 @@ export function createAudioEngine() {
 
     noisePink = makeNaturalNoiseBuffer(ctx, 2.5, false);
     noiseBrown = makeNaturalNoiseBuffer(ctx, 2.5, true);
-    engBuf = makeFourCylinderEngineBuffer(ctx);
+    engBuf = makeRallyEngineBuffer(ctx);
     gravelBuf = makeGravelTextureBuffer(ctx);
+    mudBuf = makeMudSquelchBuffer(ctx);
     rainBuf = makeRainDropletBuffer(ctx);
 
-    // 1) Real 4-cylinder 4-stroke engine combustion loop + warm exhaust muffler cavity
+    // 1) Twin-layer rally engine combustion + punchy exhaust cavity
     engSrc = ctx.createBufferSource();
     engSrc.buffer = engBuf;
     engSrc.loop = true;
@@ -346,20 +404,20 @@ export function createAudioEngine() {
 
     engFilter = ctx.createBiquadFilter();
     engFilter.type = 'lowpass';
-    engFilter.frequency.value = 260;
-    engFilter.Q.value = 1.4;
+    engFilter.frequency.value = 340;
+    engFilter.Q.value = 1.2;
 
     engResFilter = ctx.createBiquadFilter();
     engResFilter.type = 'peaking';
-    engResFilter.frequency.value = 115;
-    engResFilter.Q.value = 1.8;
-    engResFilter.gain.value = 5.5;
+    engResFilter.frequency.value = 135;
+    engResFilter.Q.value = 1.6;
+    engResFilter.gain.value = 5.0;
 
     engGain = ctx.createGain();
     engGain.gain.value = 0;
 
     const subGain = ctx.createGain();
-    subGain.gain.value = 0.42;
+    subGain.gain.value = 0.40;
 
     engSrc.connect(engFilter);
     engSubSrc.connect(subGain);
@@ -370,50 +428,48 @@ export function createAudioEngine() {
     engSrc.start();
     engSubSrc.start();
 
-    // Subtle intake / turbo air rush (gentle bandpass breath, zero pure sine whistle)
-    const intk = makeBufLoop(noisePink, 'bandpass', 620, 1.3);
+    // Turbo induction spool air whistle
+    const intk = makeBufLoop(noisePink, 'bandpass', 1100, 2.6);
     intakeFilter = intk.filter;
     intakeGain = intk.gain;
 
-    // 2) Continuous surface foley loops
-    const grav = makeBufLoop(gravelBuf, 'bandpass', 720, 0.7);
+    // 2) Surface tire & chassis loops
+    const grav = makeBufLoop(gravelBuf, 'bandpass', 780, 0.75);
     gravelFilter = grav.filter;
     gravelGain = grav.gain;
 
-    const gras = makeBufLoop(noiseBrown, 'bandpass', 380, 0.65);
+    const gras = makeBufLoop(noiseBrown, 'bandpass', 390, 0.65);
     grassGain = gras.gain;
 
-    const snw = makeBufLoop(noisePink, 'bandpass', 1200, 0.9);
+    const snw = makeBufLoop(noisePink, 'bandpass', 1350, 0.95);
     snowGain = snw.gain;
 
-    // Wet thick mud suction/churn loop
-    const mud = makeBufLoop(noiseBrown, 'bandpass', 240, 1.6);
+    const mud = makeBufLoop(mudBuf, 'bandpass', 320, 1.95);
     mudFilter = mud.filter;
     mudGain = mud.gain;
 
-    const skd = makeBufLoop(gravelBuf, 'bandpass', 980, 1.15);
+    const skd = makeBufLoop(gravelBuf, 'bandpass', 1120, 1.35);
     skidFilter = skd.filter;
     skidGain = skd.gain;
 
-    const wtr = makeBufLoop(noisePink, 'bandpass', 480, 0.55);
+    const wtr = makeBufLoop(noisePink, 'bandpass', 520, 0.55);
     waterFilter = wtr.filter;
     waterGain = wtr.gain;
 
-    // 3) Calm, peaceful natural atmosphere loops
-    const wnd = makeBufLoop(noiseBrown, 'lowpass', 260, 0.65);
+    // 3) Environmental atmosphere loops
+    const wnd = makeBufLoop(noiseBrown, 'lowpass', 280, 0.65);
     windFilter = wnd.filter;
     windGain = wnd.gain;
 
-    const rvr = makeBufLoop(noiseBrown, 'lowpass', 390, 0.55);
+    const rvr = makeBufLoop(noiseBrown, 'lowpass', 410, 0.55);
     riverGain = rvr.gain;
 
-    const wfall = makeBufLoop(noisePink, 'lowpass', 520, 0.5);
+    const wfall = makeBufLoop(noisePink, 'lowpass', 540, 0.5);
     waterfallGain = wfall.gain;
 
-    const rain = makeBufLoop(rainBuf, 'lowpass', 2800, 0.6);
+    const rain = makeBufLoop(rainBuf, 'lowpass', 2900, 0.6);
     rainGain = rain.gain;
 
-    // Gentle peaceful woodland rustle (replaces piercing 4150Hz oscillator beep!)
     const fbed = makeBufLoop(noisePink, 'bandpass', 950, 0.75);
     forestBedGain = fbed.gain;
   }
@@ -431,24 +487,23 @@ export function createAudioEngine() {
     initialized = true;
 
     master = ctx.createGain();
-    master.gain.value = muted || paused ? 0 : 0.78;
+    master.gain.value = muted || paused ? 0 : 0.80;
 
-    // Gentle mastering low-shelf + soft compressor for warm, full, speaker-safe real-world sound
     const warmShelf = ctx.createBiquadFilter();
     warmShelf.type = 'lowshelf';
-    warmShelf.frequency.value = 140;
-    warmShelf.gain.value = 3.0;
+    warmShelf.frequency.value = 135;
+    warmShelf.gain.value = 2.6;
 
     const airCut = ctx.createBiquadFilter();
     airCut.type = 'lowpass';
-    airCut.frequency.value = 6800; // removes brittle digital fizz
+    airCut.frequency.value = 7800;
 
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -12;
-    comp.knee.value = 16;
-    comp.ratio.value = 4;
-    comp.attack.value = 0.008;
-    comp.release.value = 0.22;
+    comp.threshold.value = -11;
+    comp.knee.value = 14;
+    comp.ratio.value = 4.2;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.18;
 
     master.connect(warmShelf);
     warmShelf.connect(airCut);
@@ -468,276 +523,327 @@ export function createAudioEngine() {
     }
   }
 
+  function ready() {
+    return !!(graphsBuilt && ctx && master && !muted && !paused && ctx.state === 'running');
+  }
+
+  function zeroVehicleLoops(timeConst = 0.03) {
+    if (!graphsBuilt || !ctx) return;
+    const now = ctx.currentTime;
+    const nodes = [engGain, intakeGain, gravelGain, grassGain, snowGain, mudGain, skidGain, waterGain];
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i]) nodes[i].gain.setTargetAtTime(0, now, timeConst);
+    }
+  }
+
+  /** Cleanly silence all continuous vehicle & timed SFX loops (used on Game Over / Reset / Lobby). */
+  function silenceRaceAudio({ keepAmbience = false } = {}) {
+    cancelPendingSfx();
+    startGrace = 0;
+    revBeepTimer = 0.25;
+    mudSplatCooldown = 0.25;
+    zeroVehicleLoops(0.025);
+    if (!keepAmbience && graphsBuilt && ctx) {
+      const now = ctx.currentTime;
+      const amb = [windGain, riverGain, waterfallGain, rainGain, forestBedGain];
+      for (let i = 0; i < amb.length; i++) {
+        if (amb[i]) amb[i].gain.setTargetAtTime(0, now, 0.04);
+      }
+    }
+  }
+
   function setMuted(flag) {
     muted = !!flag;
+    if (muted) cancelPendingSfx();
     if (master && ctx) {
-      master.gain.setTargetAtTime(muted || paused ? 0 : 0.78, ctx.currentTime, 0.05);
+      master.gain.setTargetAtTime(muted || paused ? 0 : 0.80, ctx.currentTime, 0.04);
     }
     return muted;
   }
 
   function setPaused(flag) {
     paused = !!flag;
+    if (paused) cancelPendingSfx();
     if (!ctx || !master) return;
     if (paused) {
-      master.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+      master.gain.setTargetAtTime(0, ctx.currentTime, 0.04);
       ctx.suspend().catch(() => {});
     } else if (!muted) {
       ctx.resume().catch(() => {});
-      master.gain.setTargetAtTime(0.78, ctx.currentTime, 0.08);
+      master.gain.setTargetAtTime(0.80, ctx.currentTime, 0.07);
     }
   }
 
-  function ready() {
-    return !!(graphsBuilt && ctx && master && !muted && !paused && ctx.state === 'running');
-  }
-
-  function playNoiseBurst(buf, duration, freqStart, freqEnd, gainPeak, q = 0.8, type = 'lowpass') {
+  function playNoiseBurst(buf, duration, freqStart, freqEnd, gainPeak, q = 0.8, type = 'lowpass', delaySec = 0) {
     if (!ready()) return;
-    const now = ctx.currentTime;
+    const t0 = ctx.currentTime + delaySec;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const filter = ctx.createBiquadFilter();
     filter.type = type;
     filter.Q.value = q;
-    filter.frequency.setValueAtTime(Math.max(40, freqStart), now);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + duration);
+    filter.frequency.setValueAtTime(Math.max(40, freqStart), t0);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t0 + duration);
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.025, duration * 0.15));
-    g.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    g.gain.setValueAtTime(0.0008, t0);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + Math.min(0.018, duration * 0.16));
+    g.gain.exponentialRampToValueAtTime(0.0006, t0 + duration);
     src.connect(filter);
     filter.connect(g);
     g.connect(master);
-    src.start(now, Math.random() * 1.5, duration + 0.06);
+    src.start(t0, Math.random() * 1.4, duration + 0.05);
   }
 
-  /** Crisp tactile brass/plastic key or dashboard switch click. */
+  function playTonePunch(fStart, fEnd, duration, gainPeak, type = 'sine', delaySec = 0) {
+    if (!ready()) return;
+    const t0 = ctx.currentTime + delaySec;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, fStart), t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, fEnd), t0 + duration);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0008, t0);
+    g.gain.linearRampToValueAtTime(gainPeak, t0 + Math.min(0.012, duration * 0.15));
+    g.gain.exponentialRampToValueAtTime(0.0005, t0 + duration);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.03);
+  }
+
+  /** Crisp modern tactical motorsport UI click. */
   function playSwitchClick() {
     if (!ready()) return;
-    playNoiseBurst(noisePink, 0.032, 2200, 780, 0.22, 1.4, 'bandpass');
-    playNoiseBurst(noiseBrown, 0.026, 420, 140, 0.18, 1.0, 'lowpass');
+    playNoiseBurst(noisePink, 0.022, 3400, 1100, 0.18, 2.2, 'bandpass');
+    playTonePunch(420, 190, 0.028, 0.06, 'triangle');
   }
 
-  /** Authentic 4x4 key-turn starter motor + heavy piston compression crank + warm catch & idle settle. */
+  /** Snappy modern rally push-button ignition -> aggressive throttle bark -> idle settle. */
   function playEngineStart() {
     if (!ready()) return;
-    startGrace = 1.05;
+    startGrace = 0.72;
     const now = ctx.currentTime;
     playSwitchClick();
 
-    // Soft electric 12V starter solenoid whir + 3 real compression chugs using our engine sample
     const chug = ctx.createBufferSource();
     chug.buffer = engBuf;
-    chug.playbackRate.setValueAtTime(0.42, now + 0.05);
-    chug.playbackRate.linearRampToValueAtTime(0.68, now + 0.50);
-    chug.playbackRate.exponentialRampToValueAtTime(1.42, now + 0.72);
-    chug.playbackRate.exponentialRampToValueAtTime(0.92, now + 1.15);
+    chug.playbackRate.setValueAtTime(0.55, now + 0.04);
+    chug.playbackRate.exponentialRampToValueAtTime(1.62, now + 0.28);
+    chug.playbackRate.exponentialRampToValueAtTime(0.92, now + 0.72);
 
     const flt = ctx.createBiquadFilter();
     flt.type = 'lowpass';
-    flt.frequency.setValueAtTime(210, now + 0.05);
-    flt.frequency.linearRampToValueAtTime(520, now + 0.72);
-    flt.frequency.exponentialRampToValueAtTime(280, now + 1.15);
+    flt.frequency.setValueAtTime(320, now + 0.04);
+    flt.frequency.linearRampToValueAtTime(980, now + 0.28);
+    flt.frequency.exponentialRampToValueAtTime(360, now + 0.72);
 
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now + 0.05);
-    g.gain.linearRampToValueAtTime(0.28, now + 0.18);
-    g.gain.linearRampToValueAtTime(0.48, now + 0.70);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
+    g.gain.setValueAtTime(0.001, now + 0.04);
+    g.gain.linearRampToValueAtTime(0.42, now + 0.26);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
 
     chug.connect(flt);
     flt.connect(g);
     g.connect(master);
-    chug.start(now + 0.05, 0, 1.28);
+    chug.start(now + 0.04, 0, 0.80);
 
-    // Subtle starter whir noise
-    playNoiseBurst(noisePink, 0.48, 480, 620, 0.06, 2.2, 'bandpass');
-    // Warm exhaust puff on catch
-    setTimeout(() => playNoiseBurst(noiseBrown, 0.28, 220, 88, 0.22, 0.9, 'lowpass'), 490);
+    playNoiseBurst(noisePink, 0.18, 900, 1450, 0.06, 2.0, 'bandpass', 0.04);
+    playNoiseBurst(noiseBrown, 0.22, 290, 95, 0.24, 0.9, 'lowpass', 0.24);
   }
 
-  /** Realistic engine ignition-off shudder coast-down fading cleanly into peaceful silence. */
+  /** Clean fuel-cut engine shutdown without lingering rattle. */
   function playEngineStop() {
     if (!ready()) return;
     startGrace = 0;
+    cancelPendingSfx();
     const now = ctx.currentTime;
     playSwitchClick();
 
     const offSrc = ctx.createBufferSource();
     offSrc.buffer = engBuf;
-    offSrc.playbackRate.setValueAtTime(0.92, now + 0.02);
-    offSrc.playbackRate.exponentialRampToValueAtTime(0.32, now + 0.62);
+    offSrc.playbackRate.setValueAtTime(0.90, now + 0.02);
+    offSrc.playbackRate.exponentialRampToValueAtTime(0.38, now + 0.42);
 
     const flt = ctx.createBiquadFilter();
     flt.type = 'lowpass';
-    flt.frequency.setValueAtTime(260, now + 0.02);
-    flt.frequency.exponentialRampToValueAtTime(85, now + 0.62);
+    flt.frequency.setValueAtTime(300, now + 0.02);
+    flt.frequency.exponentialRampToValueAtTime(90, now + 0.42);
 
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.32, now + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.66);
+    g.gain.setValueAtTime(0.24, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
 
     offSrc.connect(flt);
     flt.connect(g);
     g.connect(master);
-    offSrc.start(now + 0.02, 0, 0.70);
-
-    playNoiseBurst(noiseBrown, 0.22, 180, 62, 0.14, 1.0, 'lowpass');
+    offSrc.start(now + 0.02, 0, 0.48);
   }
 
   function setEngineOn(flag, { playSound = true } = {}) {
     const next = !!flag;
     const changed = next !== engineOn;
     engineOn = next;
+    if (!next) cancelPendingSfx();
     if (playSound) {
       if (next && (changed || startGrace <= 0)) playEngineStart();
       else if (!next && changed) playEngineStop();
     }
-    if (!next && engGain && intakeGain && ctx) {
-      engGain.gain.setTargetAtTime(0, ctx.currentTime, 0.09);
-      intakeGain.gain.setTargetAtTime(0, ctx.currentTime, 0.07);
-    }
+    if (!next) zeroVehicleLoops(0.03);
     return engineOn;
+  }
+
+  /** Turbo wastegate "stu-tu-tu" flutter on throttle lift / upshift. */
+  function playTurboFlutter(intensity = 0.75) {
+    if (!ready() || flutterCooldown > 0) return;
+    flutterCooldown = 0.42;
+    const k = clamp(intensity, 0.3, 1.2);
+    for (let i = 0; i < 3; i++) {
+      const d = i * 0.052;
+      const amp = (0.065 - i * 0.016) * k;
+      playNoiseBurst(noisePink, 0.042, 2600 - i * 320, 1450 - i * 210, amp, 3.6, 'bandpass', d);
+    }
   }
 
   function playRevBlip() {
     if (!ready() || !engineOn) return;
-    playNoiseBurst(noiseBrown, 0.22, 260, 120, 0.12, 0.9, 'lowpass');
+    playNoiseBurst(noiseBrown, 0.16, 360, 150, 0.14, 0.9, 'lowpass');
+    playTonePunch(78, 128, 0.12, 0.06, 'triangle');
   }
 
-  function playGearShift() {
+  /** Sequential rally dog-box mechanical shift clack + exhaust pop. */
+  function playGearShift(upshift = true) {
     if (!ready()) return;
-    // Soft clutch dip + gentle exhaust settle
-    playNoiseBurst(noiseBrown, 0.11, 210, 88, 0.10, 1.0, 'lowpass');
+    playTonePunch(upshift ? 280 : 210, 110, 0.042, 0.075, 'triangle');
+    playNoiseBurst(noisePink, 0.035, 1900, 680, 0.09, 2.2, 'bandpass');
+    if (upshift && lastRpm > 0.48) {
+      playNoiseBurst(noiseBrown, 0.08, 320, 90, 0.16, 1.1, 'lowpass', 0.02);
+      playTurboFlutter(0.62);
+    }
   }
 
   function playSplash(intensity = 0.8) {
     if (!ready()) return;
     const k = clamp(intensity, 0.2, 1.4);
-    playNoiseBurst(noisePink, 0.72, 760, 175, 0.36 * k, 0.55, 'lowpass');
-    playNoiseBurst(noisePink, 0.48, 1950, 520, 0.20 * k, 0.75, 'bandpass');
+    playNoiseBurst(noisePink, 0.65, 920, 210, 0.36 * k, 0.6, 'lowpass');
+    playNoiseBurst(noisePink, 0.42, 2400, 640, 0.22 * k, 0.85, 'bandpass');
   }
 
-  /** Heavy deep-water plunge impact: low water-wall thud + wide churning splash sheet + spray hiss. */
   function playDeepWaterEntry(intensity = 1.0) {
     if (!ready()) return;
     const k = clamp(intensity, 0.28, 1.55);
-    playNoiseBurst(noiseBrown, 0.38, 185, 52, 0.56 * k, 0.9, 'lowpass');
-    playNoiseBurst(noisePink, 0.95, 920, 180, 0.46 * k, 0.5, 'lowpass');
-    playNoiseBurst(noisePink, 0.72, 2400, 620, 0.28 * k, 0.72, 'bandpass');
-    setTimeout(() => playNoiseBurst(noisePink, 0.58, 1650, 420, 0.22 * k, 0.8, 'bandpass'), 110);
+    playTonePunch(92, 36, 0.26, 0.26 * k, 'sine');
+    playNoiseBurst(noiseBrown, 0.34, 210, 56, 0.52 * k, 0.9, 'lowpass');
+    playNoiseBurst(noisePink, 0.86, 1100, 200, 0.44 * k, 0.55, 'lowpass');
+    playNoiseBurst(noisePink, 0.64, 2600, 720, 0.28 * k, 0.8, 'bandpass');
+    scheduleSfx(() => playNoiseBurst(noisePink, 0.48, 1850, 480, 0.20 * k, 0.85, 'bandpass'), 110);
   }
 
+  /** Coilover damper hydraulic compression thump + suspension air hiss. */
   function playLanding(intensity = 0.6) {
     if (!ready() || landCooldown > 0) return;
-    landCooldown = 0.24;
+    landCooldown = 0.22;
     const k = clamp(intensity, 0.18, 1.25);
-    // Damped spring-and-tire chassis thump (no arcade sine whistle)
-    playNoiseBurst(noiseBrown, 0.26, 130, 42, 0.52 * k, 0.9, 'lowpass');
-    playNoiseBurst(gravelBuf, 0.22, 680, 220, 0.18 * k, 0.8, 'bandpass');
+    playTonePunch(98, 36, 0.18, 0.24 * k, 'sine');
+    playNoiseBurst(noiseBrown, 0.20, 160, 48, 0.44 * k, 0.95, 'lowpass');
+    playNoiseBurst(noisePink, 0.12, 2200, 950, 0.11 * k, 1.5, 'bandpass');
+    playNoiseBurst(gravelBuf, 0.18, 760, 260, 0.16 * k, 0.85, 'bandpass');
   }
 
-  /** Heavy steel-bumper & rock thump + damped gravel rattle. */
+  /** Punchy modern rally impact: sub-bass frame punch + tight chassis crunch + grit spray. */
   function playCrash(intensity = 0.7) {
     if (!ready() || crashCooldown > 0) return;
-    crashCooldown = 0.22;
+    crashCooldown = 0.20;
     const k = clamp(intensity, 0.22, 1.35);
-    playNoiseBurst(noiseBrown, 0.42, 155, 38, 0.64 * k, 0.85, 'lowpass');
-    setTimeout(() => playNoiseBurst(noiseBrown, 0.24, 120, 44, 0.30 * k, 0.95, 'lowpass'), 95);
-    playNoiseBurst(gravelBuf, 0.32, 1350, 280, 0.32 * k, 0.75, 'bandpass');
+    playTonePunch(108, 32, 0.26, 0.34 * k, 'triangle');
+    playNoiseBurst(noiseBrown, 0.34, 220, 44, 0.56 * k, 0.9, 'lowpass');
+    playNoiseBurst(gravelBuf, 0.24, 1650, 340, 0.28 * k, 0.85, 'bandpass');
+    scheduleSfx(() => playNoiseBurst(noiseBrown, 0.18, 140, 52, 0.22 * k, 1.0, 'lowpass'), 85);
   }
 
-  /** Crisp timber snap + hollow wooden body knock for fences, crates, posts & huts. */
+  /** Crisp snapping timber crack + hollow plank break. */
   function playWoodBreak(intensity = 0.75) {
     if (!ready() || crashCooldown > 0) return;
-    crashCooldown = 0.14;
+    crashCooldown = 0.13;
     const k = clamp(intensity, 0.25, 1.3);
-    playNoiseBurst(noisePink, 0.085, 1850, 460, 0.42 * k, 1.3, 'bandpass');
-    playNoiseBurst(noiseBrown, 0.22, 260, 72, 0.48 * k, 1.15, 'lowpass');
-    setTimeout(() => playNoiseBurst(noisePink, 0.06, 1400, 380, 0.26 * k, 1.5, 'bandpass'), 68);
+    playTonePunch(320, 115, 0.08, 0.18 * k, 'triangle');
+    playNoiseBurst(noisePink, 0.075, 2200, 580, 0.40 * k, 1.4, 'bandpass');
+    playNoiseBurst(noiseBrown, 0.19, 300, 82, 0.44 * k, 1.15, 'lowpass');
+    scheduleSfx(() => playNoiseBurst(noisePink, 0.055, 1550, 420, 0.22 * k, 1.5, 'bandpass'), 62);
   }
 
-  /** Resonant hollow steel drum clang + rattle when smashing metal barrels. */
+  /** Metallic rally skid-plate / roll-bar clank with clean harmonic ring. */
   function playMetalClank(intensity = 0.75) {
     if (!ready() || crashCooldown > 0) return;
     crashCooldown = 0.13;
     const k = clamp(intensity, 0.25, 1.3);
     const now = ctx.currentTime;
-    const freqs = [245, 392, 618];
+    const freqs = [295, 468, 742, 1180];
     for (let i = 0; i < freqs.length; i++) {
       const osc = ctx.createOscillator();
       osc.type = i === 0 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(freqs[i] * (0.94 + Math.random() * 0.12), now);
-      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.86, now + 0.34);
+      osc.frequency.setValueAtTime(freqs[i] * (0.96 + Math.random() * 0.08), now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.89, now + 0.28);
       const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime((i === 0 ? 0.20 : 0.11) * k, now + 0.006);
-      g.gain.exponentialRampToValueAtTime(0.0006, now + 0.36);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime((i === 0 ? 0.18 : 0.09) * k, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0005, now + 0.30);
       osc.connect(g);
       g.connect(master);
       osc.start(now);
-      osc.stop(now + 0.38);
+      osc.stop(now + 0.32);
     }
-    playNoiseBurst(noisePink, 0.14, 1700, 520, 0.28 * k, 1.4, 'bandpass');
-    playNoiseBurst(noiseBrown, 0.18, 220, 68, 0.36 * k, 1.0, 'lowpass');
+    playNoiseBurst(noisePink, 0.12, 2100, 620, 0.24 * k, 1.5, 'bandpass');
+    playTonePunch(118, 42, 0.14, 0.20 * k, 'sine');
   }
 
-  /** Dry tumbling stone knock & gravel scatter when knocking down cairns or rocks. */
+  /** Crisp slate-stone clatter & gravel scatter. */
   function playStoneClatter(intensity = 0.75) {
     if (!ready() || crashCooldown > 0) return;
     crashCooldown = 0.14;
     const k = clamp(intensity, 0.25, 1.3);
-    playNoiseBurst(noiseBrown, 0.18, 320, 82, 0.44 * k, 1.1, 'lowpass');
-    playNoiseBurst(gravelBuf, 0.34, 1600, 420, 0.42 * k, 0.85, 'bandpass');
-    setTimeout(() => playNoiseBurst(gravelBuf, 0.22, 1250, 340, 0.28 * k, 1.0, 'bandpass'), 85);
+    playTonePunch(220, 95, 0.065, 0.14 * k, 'triangle');
+    playNoiseBurst(noiseBrown, 0.15, 360, 90, 0.38 * k, 1.1, 'lowpass');
+    playNoiseBurst(gravelBuf, 0.28, 1800, 480, 0.36 * k, 0.9, 'bandpass');
+    scheduleSfx(() => playNoiseBurst(gravelBuf, 0.18, 1350, 380, 0.22 * k, 1.0, 'bandpass'), 78);
   }
 
-  /** Soft leafy branch whip & rustle when brushing through shrubs or low foliage. */
   function playBrushRustle(intensity = 0.5) {
     if (!ready() || crashCooldown > 0) return;
-    crashCooldown = 0.16;
+    crashCooldown = 0.15;
     const k = clamp(intensity, 0.2, 1.0);
-    playNoiseBurst(noisePink, 0.22, 2200, 680, 0.18 * k, 0.9, 'bandpass');
+    playNoiseBurst(noisePink, 0.19, 2500, 740, 0.17 * k, 0.95, 'bandpass');
   }
 
-  /** Deep solid permanent tree trunk impact + high canopy leaf shudder. */
   function playTreeCrash(intensity = 0.85) {
     if (!ready() || crashCooldown > 0) return;
     crashCooldown = 0.18;
     const k = clamp(intensity, 0.3, 1.35);
-    playNoiseBurst(noiseBrown, 0.34, 165, 42, 0.68 * k, 0.95, 'lowpass');
-    playNoiseBurst(noisePink, 0.11, 1050, 320, 0.34 * k, 1.2, 'bandpass');
-    setTimeout(() => playNoiseBurst(noisePink, 0.42, 1950, 640, 0.22 * k, 0.85, 'bandpass'), 70);
+    playTonePunch(96, 30, 0.28, 0.36 * k, 'triangle');
+    playNoiseBurst(noiseBrown, 0.30, 200, 46, 0.60 * k, 0.95, 'lowpass');
+    playNoiseBurst(noisePink, 0.10, 1250, 360, 0.32 * k, 1.3, 'bandpass');
+    scheduleSfx(() => playNoiseBurst(noisePink, 0.32, 2100, 720, 0.18 * k, 0.9, 'bandpass'), 65);
   }
 
-  /** Subtle mechanical/wooden rally-clock tick for final 10 seconds countdown. */
+  /** Modern pit-lane digital telemetry countdown tick. */
   function playCountdownTick(urgent = false) {
     if (!ready()) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(urgent ? 784 : 587.33, now);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0006, now);
-    g.gain.linearRampToValueAtTime(urgent ? 0.055 : 0.036, now + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0005, now + (urgent ? 0.14 : 0.095));
-    osc.connect(g);
-    g.connect(master);
-    osc.start(now);
-    osc.stop(now + 0.16);
-    playNoiseBurst(noisePink, 0.02, 2400, 1200, urgent ? 0.07 : 0.045, 2.0, 'bandpass');
+    const f = urgent ? 1046.5 : 659.25;
+    playTonePunch(f, f * 0.98, urgent ? 0.11 : 0.08, urgent ? 0.075 : 0.048, 'triangle');
+    if (urgent) {
+      playTonePunch(f * 1.5, f * 1.48, 0.09, 0.032, 'sine', 0.045);
+    }
+    playNoiseBurst(noisePink, 0.016, 3200, 1600, urgent ? 0.055 : 0.035, 2.4, 'bandpass');
   }
 
-  /** Warm uplifting acoustic bell/brass arpeggio when completing a stage or unlocking Dense Forest. */
+  /** Modern lush motorsport victory synth-chord swell. */
   function playLevelCompleteFanfare(unlockSpecial = false) {
     if (!ready()) return;
     const now = ctx.currentTime;
     const notes = unlockSpecial
-      ? [392.0, 493.88, 587.33, 783.99, 987.77]
+      ? [392.0, 493.88, 587.33, 739.99, 987.77]
       : [392.0, 493.88, 587.33, 783.99];
     notes.forEach((f, idx) => {
-      const t = now + idx * (unlockSpecial ? 0.11 : 0.095);
+      const t = now + idx * (unlockSpecial ? 0.085 : 0.075);
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(f, t);
@@ -746,14 +852,14 @@ export function createAudioEngine() {
       ov.frequency.setValueAtTime(f * 2, t);
       const flt = ctx.createBiquadFilter();
       flt.type = 'lowpass';
-      flt.frequency.setValueAtTime(1600, t);
-      flt.frequency.exponentialRampToValueAtTime(520, t + 1.4);
+      flt.frequency.setValueAtTime(2200, t);
+      flt.frequency.exponentialRampToValueAtTime(680, t + 1.35);
       const g = ctx.createGain();
       const og = ctx.createGain();
-      og.gain.value = 0.22;
+      og.gain.value = 0.24;
       g.gain.setValueAtTime(0.0006, t);
-      g.gain.linearRampToValueAtTime(unlockSpecial ? 0.09 : 0.072, t + 0.035);
-      g.gain.exponentialRampToValueAtTime(0.0005, t + (idx === notes.length - 1 ? 2.1 : 1.2));
+      g.gain.linearRampToValueAtTime(unlockSpecial ? 0.095 : 0.08, t + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + (idx === notes.length - 1 ? 1.85 : 1.05));
       osc.connect(flt);
       ov.connect(og);
       og.connect(flt);
@@ -761,148 +867,99 @@ export function createAudioEngine() {
       g.connect(master);
       osc.start(t);
       ov.start(t);
-      osc.stop(t + 2.2);
-      ov.stop(t + 2.2);
+      osc.stop(t + 1.95);
+      ov.stop(t + 1.95);
     });
   }
 
-  /** Delicate metallic underbody ping when fast tires kick small stones up on gravel/rock. */
-  function playGravelPing() {
-    if (!ready() || gravelPingCooldown > 0) return;
-    gravelPingCooldown = 0.16 + Math.random() * 0.28;
-    const now = ctx.currentTime;
-    const f = 1480 + Math.random() * 1450;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(f, now);
-    osc.frequency.exponentialRampToValueAtTime(f * 0.82, now + 0.055);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0004, now);
-    g.gain.linearRampToValueAtTime(0.014 + Math.random() * 0.012, now + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0004, now + 0.062);
-    osc.connect(g);
-    g.connect(master);
-    osc.start(now);
-    osc.stop(now + 0.075);
-  }
-
-  /** Subtle damped leaf-spring & rubber bushing creak on heavy bump rebound or landing. */
-  function playSuspensionCreak(intensity = 0.5) {
-    if (!ready() || creakCooldown > 0) return;
-    creakCooldown = 0.65;
-    const k = clamp(intensity, 0.2, 1.0);
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    const f0 = 135 + Math.random() * 35;
-    osc.frequency.setValueAtTime(f0, now);
-    osc.frequency.linearRampToValueAtTime(f0 * 1.28, now + 0.11);
-    osc.frequency.linearRampToValueAtTime(f0 * 0.92, now + 0.24);
-    const flt = ctx.createBiquadFilter();
-    flt.type = 'bandpass';
-    flt.frequency.value = 340;
-    flt.Q.value = 2.6;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0005, now);
-    g.gain.linearRampToValueAtTime(0.045 * k, now + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.0004, now + 0.26);
-    osc.connect(flt);
-    flt.connect(g);
-    g.connect(master);
-    osc.start(now);
-    osc.stop(now + 0.28);
-  }
-
-  /** Warm distant alpine bell chime for checkpoints (peaceful, never shrill). */
-  function playCheckpointHorn() {
+  /** Clean Game Over telemetry cue (no looping glitches). */
+  function playGameOverCue(reason = 'wrecked') {
     if (!ready()) return;
-    const now = ctx.currentTime;
-    for (const f of [329.63, 440.0]) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, now);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.048, now + 0.04);
-      g.gain.exponentialRampToValueAtTime(0.0006, now + 0.95);
-      osc.connect(g);
-      g.connect(master);
-      osc.start(now);
-      osc.stop(now + 1.0);
+    cancelPendingSfx();
+    const notes = reason === 'timeUp' ? [523.25, 440.0, 329.63] : [293.66, 220.0, 146.83];
+    notes.forEach((f, i) => {
+      playTonePunch(f, f * 0.94, 0.24, 0.075 / (1 + i * 0.2), 'triangle', i * 0.11);
+    });
+    if (reason === 'wrecked') {
+      playTonePunch(88, 28, 0.36, 0.22, 'sine', 0);
     }
   }
 
+  function playGravelPing() {
+    if (!ready() || gravelPingCooldown > 0) return;
+    gravelPingCooldown = 0.15 + Math.random() * 0.24;
+    const f = 1580 + Math.random() * 1400;
+    playTonePunch(f, f * 0.80, 0.052, 0.016 + Math.random() * 0.01, 'sine');
+  }
+
+  /** Sloppy tire suction squelch & muddy wheel arch splatter impulse. */
+  function playMudSplat(intensity = 0.65) {
+    if (!ready() || mudSplatCooldown > 0) return;
+    mudSplatCooldown = 0.16 + Math.random() * 0.18;
+    const k = clamp(intensity, 0.22, 1.25);
+    playNoiseBurst(mudBuf || noiseBrown, 0.12 + Math.random() * 0.06, 680 + Math.random() * 240, 185, 0.22 * k, 2.35, 'bandpass');
+    playTonePunch(165 + Math.random() * 85, 78, 0.075, 0.065 * k, 'sine');
+  }
+
+  /** Coilover spring & damper valve hiss/creak. */
+  function playSuspensionCreak(intensity = 0.5) {
+    if (!ready() || creakCooldown > 0) return;
+    creakCooldown = 0.58;
+    const k = clamp(intensity, 0.2, 1.0);
+    playNoiseBurst(noisePink, 0.13, 1850, 720, 0.075 * k, 1.8, 'bandpass');
+    playTonePunch(145, 118, 0.18, 0.042 * k, 'triangle');
+  }
+
+  function playCheckpointHorn() {
+    if (!ready()) return;
+    playTonePunch(440.0, 440.0, 0.42, 0.055, 'sine', 0);
+    playTonePunch(659.25, 659.25, 0.46, 0.045, 'triangle', 0.035);
+  }
+
+  /** Crisp modern motorsport gate-clear harmonic chime. */
   function playFlagChime() {
     if (!ready()) return;
-    const now = ctx.currentTime;
-    const freqs = [392.0, 523.25, 659.25];
+    const freqs = [523.25, 659.25, 783.99];
     freqs.forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, now + idx * 0.09);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, now + idx * 0.09);
-      g.gain.linearRampToValueAtTime(0.075 / (1 + idx * 0.25), now + idx * 0.09 + 0.03);
-      g.gain.exponentialRampToValueAtTime(0.0006, now + idx * 0.09 + 1.55);
-      osc.connect(g);
-      g.connect(master);
-      osc.start(now + idx * 0.09);
-      osc.stop(now + idx * 0.09 + 1.6);
+      playTonePunch(f, f * 1.003, 0.52, 0.072 / (1 + idx * 0.22), 'triangle', idx * 0.055);
     });
   }
 
-  /** Warm dual-tone Bosch electromagnetic SUV horn through a filtered speaker cabinet. */
+  /** Punchy twin-trumpet rally air horn. */
   function playHorn() {
     if (!ready()) return;
     const now = ctx.currentTime;
     const cabinet = ctx.createBiquadFilter();
     cabinet.type = 'bandpass';
-    cabinet.frequency.value = 680;
-    cabinet.Q.value = 0.85;
+    cabinet.frequency.value = 820;
+    cabinet.Q.value = 0.9;
     const outG = ctx.createGain();
     outG.gain.setValueAtTime(0.001, now);
-    outG.gain.linearRampToValueAtTime(0.22, now + 0.025);
-    outG.gain.setValueAtTime(0.22, now + 0.30);
-    outG.gain.exponentialRampToValueAtTime(0.0008, now + 0.42);
+    outG.gain.linearRampToValueAtTime(0.24, now + 0.018);
+    outG.gain.setValueAtTime(0.24, now + 0.26);
+    outG.gain.exponentialRampToValueAtTime(0.0008, now + 0.38);
     cabinet.connect(outG);
     outG.connect(master);
 
-    for (const f of [349.23, 440.0]) { // F4 + A4 warm road horn
+    for (const f of [370.0, 466.16]) {
       const osc = ctx.createOscillator();
-      osc.type = 'triangle';
+      osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(f, now);
       const overtone = ctx.createOscillator();
-      overtone.type = 'sine';
+      overtone.type = 'triangle';
       overtone.frequency.setValueAtTime(f * 2, now);
       const og = ctx.createGain();
-      og.gain.value = 0.28;
+      og.gain.value = 0.24;
       osc.connect(cabinet);
       overtone.connect(og);
       og.connect(cabinet);
       osc.start(now);
       overtone.start(now);
-      osc.stop(now + 0.44);
-      overtone.stop(now + 0.44);
+      osc.stop(now + 0.40);
+      overtone.stop(now + 0.40);
     }
   }
 
-  function playReverseBeep() {
-    if (!ready()) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, now);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.028, now + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0006, now + 0.14);
-    osc.connect(g);
-    g.connect(master);
-    osc.start(now);
-    osc.stop(now + 0.16);
-  }
-
-  /** Soft, peaceful multi-note real-world forest songbird call with natural breath envelope. */
   function playBirdChirp(tropical = false) {
     if (!ready()) return;
     const now = ctx.currentTime;
@@ -918,7 +975,7 @@ export function createAudioEngine() {
       osc.frequency.exponentialRampToValueAtTime(f0 * 0.96, t + 0.14);
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0004, t);
-      g.gain.linearRampToValueAtTime(0.018, t + 0.024);
+      g.gain.linearRampToValueAtTime(0.016, t + 0.024);
       g.gain.exponentialRampToValueAtTime(0.0004, t + 0.16);
       osc.connect(g);
       g.connect(master);
@@ -927,90 +984,102 @@ export function createAudioEngine() {
     }
   }
 
-  /** Subtle gentle stream bubble drop. */
   function playBrookPlop() {
     if (!ready()) return;
-    const now = ctx.currentTime;
     const base = 290 + Math.random() * 220;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 1.55, now + 0.065);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0004, now);
-    g.gain.linearRampToValueAtTime(0.016, now + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0004, now + 0.078);
-    osc.connect(g);
-    g.connect(master);
-    osc.start(now);
-    osc.stop(now + 0.088);
+    playTonePunch(base, base * 1.55, 0.075, 0.015, 'sine');
   }
 
-  /** Distant soft rolling thunder rumble in the rainforest valley. */
   function playThunder() {
     if (!ready()) return;
-    playNoiseBurst(noiseBrown, 3.8, 125, 36, 0.22, 0.7, 'lowpass');
+    playNoiseBurst(noiseBrown, 3.6, 130, 36, 0.22, 0.7, 'lowpass');
   }
 
   function update(dt, state = {}) {
     if (crashCooldown > 0) crashCooldown -= dt;
     if (landCooldown > 0) landCooldown -= dt;
     if (gravelPingCooldown > 0) gravelPingCooldown -= dt;
+    if (mudSplatCooldown > 0) mudSplatCooldown -= dt;
     if (creakCooldown > 0) creakCooldown -= dt;
+    if (flutterCooldown > 0) flutterCooldown -= dt;
     if (startGrace > 0) startGrace -= dt;
     if (!ready()) return;
 
-    const effState = { ...state, engineOn: state.engineOn !== undefined ? state.engineOn : engineOn };
+    const isGameOver = !!state.gameOver;
+    if (isGameOver && !wasGameOver) {
+      silenceRaceAudio({ keepAmbience: true });
+    }
+    wasGameOver = isGameOver;
+
+    const effState = {
+      ...state,
+      engineOn: isGameOver ? false : (state.engineOn !== undefined ? state.engineOn : engineOn),
+      gameOver: isGameOver,
+    };
     const p = computeAudioParams(effState);
     const now = ctx.currentTime;
 
-    if (!effState.inLobby && p.engineOn && effState.throttle && !lastThrottle && Math.abs(effState.speed || 0) < 5.5 && !effState.reversing) {
-      playRevBlip();
+    if (!isGameOver && !effState.inLobby && p.engineOn) {
+      if (effState.throttle && !lastThrottle && Math.abs(effState.speed || 0) < 6.5 && !effState.reversing) {
+        playRevBlip();
+      } else if (!effState.throttle && lastThrottle && lastRpm > 0.56 && !effState.reversing) {
+        playTurboFlutter(clamp((lastRpm - 0.5) * 1.6, 0.45, 1.0));
+      }
+      if (p.gear !== lastGear && !effState.reversing && p.gear > 0 && lastGear > 0) {
+        playGearShift(p.gear > lastGear);
+      }
     }
-    lastThrottle = !!effState.throttle;
-    lastSpeed = Math.abs(effState.speed || 0);
-
-    if (!effState.inLobby && p.engineOn && p.gear !== lastGear && !effState.reversing && p.gear > 0 && lastGear > 0) {
-      playGearShift();
-    }
+    lastThrottle = !isGameOver && !!effState.throttle;
+    lastSpeed = isGameOver ? 0 : Math.abs(effState.speed || 0);
     lastGear = p.gear;
+    lastRpm = p.rpm;
 
-    const ts = clamp(state.timeScale !== undefined ? state.timeScale : 1.0, 0.2, 1.0);
-    const pitchMul = 0.56 + 0.44 * ts;
+    if (isGameOver) {
+      zeroVehicleLoops(0.025);
+    } else {
+      // Never stretch engine/tire sample playback rates into glitchy sub-0.6x slow-mo during wrecks
+      const rate = p.engineOn ? (effState.inLobby ? 0.78 : 0.80 + p.rpm * 1.60) : 0.80;
+      engSrc.playbackRate.setTargetAtTime(rate, now, 0.05);
+      engSubSrc.playbackRate.setTargetAtTime(rate * 0.5, now, 0.05);
+      engFilter.frequency.setTargetAtTime(
+        effState.inLobby ? 190 : 230 + p.rpm * 820 + (effState.throttle ? 180 : 0),
+        now,
+        0.05
+      );
+      engGain.gain.setTargetAtTime(startGrace > 0.3 ? 0.08 : p.engineGain, now, 0.09);
 
-    // Smoothly pitch our real 4-cylinder combustion sample (0.78 idle -> 2.35 redline)
-    const rate = (p.engineOn ? (effState.inLobby ? 0.74 : 0.78 + p.rpm * 1.55) : 0.78) * pitchMul;
-    engSrc.playbackRate.setTargetAtTime(rate, now, 0.055);
-    engSubSrc.playbackRate.setTargetAtTime(rate * 0.5, now, 0.055);
-    engFilter.frequency.setTargetAtTime((effState.inLobby ? 175 : 195 + p.rpm * 560 + (effState.throttle ? 95 : 0)) * (0.65 + 0.35 * ts), now, 0.06);
-    engGain.gain.setTargetAtTime((startGrace > 0.35 ? 0.06 : p.engineGain) * (0.6 + 0.4 * ts), now, 0.12);
+      intakeFilter.frequency.setTargetAtTime(920 + p.rpm * 1250, now, 0.07);
+      intakeGain.gain.setTargetAtTime(p.turboGain, now, 0.07);
 
-    intakeFilter.frequency.setTargetAtTime(520 + p.rpm * 640, now, 0.08);
-    intakeGain.gain.setTargetAtTime(p.turboGain * ts, now, 0.08);
+      gravelFilter.frequency.setTargetAtTime(620 + Math.min(680, lastSpeed * 26), now, 0.06);
+      gravelGain.gain.setTargetAtTime(p.gravelGain, now, 0.06);
+      grassGain.gain.setTargetAtTime(p.grassGain, now, 0.07);
+      snowGain.gain.setTargetAtTime(p.snowGain, now, 0.07);
 
-    gravelFilter.frequency.setTargetAtTime((580 + Math.min(620, lastSpeed * 24)) * pitchMul, now, 0.07);
-    gravelGain.gain.setTargetAtTime(p.gravelGain * ts, now, 0.07);
-    grassGain.gain.setTargetAtTime(p.grassGain * ts, now, 0.08);
-    snowGain.gain.setTargetAtTime(p.snowGain * ts, now, 0.08);
+      mudFilter.frequency.setTargetAtTime(240 + Math.min(380, lastSpeed * 22) + Math.sin(now * 8.3) * 58 + Math.cos(now * 13.7) * 34, now, 0.05);
+      mudGain.gain.setTargetAtTime(p.mudGain, now, 0.06);
 
-    mudFilter.frequency.setTargetAtTime((185 + Math.min(340, lastSpeed * 20) + Math.sin(now * 6.5) * 35) * pitchMul, now, 0.08);
-    mudGain.gain.setTargetAtTime(p.mudGain * ts, now, 0.08);
+      skidFilter.frequency.setTargetAtTime(980 + p.rpm * 440, now, 0.05);
+      skidGain.gain.setTargetAtTime(p.skidGain, now, 0.05);
 
-    skidFilter.frequency.setTargetAtTime((860 + p.rpm * 380) * pitchMul, now, 0.05);
-    skidGain.gain.setTargetAtTime(p.skidGain * ts, now, 0.05);
+      waterFilter.frequency.setTargetAtTime(420 + Math.min(680, lastSpeed * 38), now, 0.06);
+      waterGain.gain.setTargetAtTime(p.waterGain, now, 0.06);
 
-    waterFilter.frequency.setTargetAtTime((380 + Math.min(650, lastSpeed * 38)) * pitchMul, now, 0.07);
-    waterGain.gain.setTargetAtTime(p.waterGain * ts, now, 0.07);
+      if (!effState.inLobby && !effState.inWater && (effState.inMud || effState.surf === 'mud') && lastSpeed > 1.8) {
+        const splatChance = (1.6 + Math.min(3.4, lastSpeed * 0.24)) * dt;
+        if (Math.random() < splatChance) {
+          playMudSplat(clamp(0.35 + lastSpeed / 14 + (effState.slip || 0) * 0.45, 0.35, 1.15));
+        }
+      }
 
-    // Gentle occasional gravel stone ping against wheel-well on fast gravel/rock trails
-    if (!effState.inLobby && !effState.inWater && !effState.inMud && !effState.inSnow && lastSpeed > 7.5 && (effState.onRoad || effState.surf === 'rock')) {
-      const pingChance = (effState.surf === 'rock' ? 1.8 : 0.85) * dt * clamp((lastSpeed - 7.5) / 14, 0.15, 1.0);
-      if (Math.random() < pingChance) playGravelPing();
+      if (!effState.inLobby && !effState.inWater && !effState.inMud && !effState.inSnow && lastSpeed > 7.5 && (effState.onRoad || effState.surf === 'rock')) {
+        const pingChance = (effState.surf === 'rock' ? 1.8 : 0.85) * dt * clamp((lastSpeed - 7.5) / 14, 0.15, 1.0);
+        if (Math.random() < pingChance) playGravelPing();
+      }
     }
 
-    // Gentle breathing wind swell through tall trees
     const breeze = 0.78 + 0.22 * Math.sin(now * 0.24);
-    windFilter.frequency.setTargetAtTime(200 + p.rpm * 360 + lastSpeed * 12 + breeze * 85, now, 0.14);
+    windFilter.frequency.setTargetAtTime(210 + p.rpm * 340 + lastSpeed * 12 + breeze * 80, now, 0.14);
     windGain.gain.setTargetAtTime(p.windGain * breeze, now, 0.14);
 
     riverGain.gain.setTargetAtTime(p.riverGain, now, 0.18);
@@ -1018,7 +1087,6 @@ export function createAudioEngine() {
     rainGain.gain.setTargetAtTime(p.rainGain, now, 0.30);
     forestBedGain.gain.setTargetAtTime(p.insectGain * (0.85 + 0.15 * Math.sin(now * 0.45)), now, 0.40);
 
-    // Peaceful spaced-out birdsong
     birdTimer -= dt;
     if (birdTimer <= 0 && p.birdLevel > 0.2) {
       playBirdChirp(!!effState.inForest);
@@ -1041,10 +1109,10 @@ export function createAudioEngine() {
       }
     }
 
-    if (!effState.inLobby && p.engineOn && effState.reversing && lastSpeed > 0.6) {
+    if (!isGameOver && !effState.inLobby && p.engineOn && effState.reversing && lastSpeed > 0.6) {
       revBeepTimer -= dt;
       if (revBeepTimer <= 0) {
-        playReverseBeep();
+        playTonePunch(940, 920, 0.10, 0.026, 'sine');
         revBeepTimer = 0.85;
       }
     } else {
@@ -1059,11 +1127,13 @@ export function createAudioEngine() {
     setPaused,
     setEngineOn,
     isEngineOn: () => engineOn,
+    silenceRaceAudio,
     update,
     playEngineStart,
     playEngineStop,
     playSwitchClick,
     playRevBlip,
+    playTurboFlutter,
     playSplash,
     playDeepWaterEntry,
     playLanding,
@@ -1075,7 +1145,9 @@ export function createAudioEngine() {
     playTreeCrash,
     playCountdownTick,
     playLevelCompleteFanfare,
+    playGameOverCue,
     playGravelPing,
+    playMudSplat,
     playSuspensionCreak,
     playFlagChime,
     playCheckpointHorn,

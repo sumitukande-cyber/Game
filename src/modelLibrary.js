@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildMotoTreeGeometries } from './motoVegBuilder.js';
 import { buildDenseForestFallbackTextures } from './denseForestTerrain.js';
+import { applyFoliageTranslucencyShader } from './envShaders.js';
 
 const TREE_SPECS = [
   { id: 'pine', file: './models/tree_pine.glb', swayAmt: 0.42, speed: 1.05, heightBias: 0.35, flutter: 0.06, trunkR: 0.56, emb: 0x0f2013, embI: 0.14 },
@@ -26,66 +27,40 @@ const TREE_SPECS = [
 ];
 
 const MUDDY_ROAD_FILE = './models/muddy_road_tile.glb';
-const DENSE_TERRAIN_FILE = './models/dense-forest-terrain.glb';
 const STONE_COLLECTION_FILE = './models/stone-collection.glb';
 
 /**
- * Convert a GLB ImageBitmap/HTMLImageElement (flipY=false) into an upright Three.js CanvasTexture
- * (flipY=true) so procedural Three.js planes/cylinders map v=1 to top and v=0 to bottom cleanly.
+ * Bleed opaque foliage RGB colors into transparent pixels while preserving GLB flipY orientation,
+ * preventing dark mipmap fringes and sparkling cutout edges when moving.
  */
-function toUprightCanvasTexture(srcTex, { repeat = false, alphaBleed = false, maxAniso = 4 } = {}) {
+function bleedTextureKeepFlip(srcTex, maxAniso = 4) {
   const img = srcTex && srcTex.image;
-  if (!img || !(img.width || img.naturalWidth)) return null;
-  const w = img.width || img.naturalWidth;
-  const h = img.height || img.naturalHeight;
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d');
-  ctx.drawImage(img, 0, 0, w, h);
-  if (alphaBleed) {
+  if (!img || !(img.width || img.naturalWidth)) return srcTex;
+  try {
+    const w = img.width || img.naturalWidth;
+    const h = img.height || img.naturalHeight;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
     const imgData = ctx.getImageData(0, 0, w, h);
-    const data = imgData.data;
-    let sumR = 0, sumG = 0, sumB = 0, cnt = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] > 32) {
-        sumR += data[i];
-        sumG += data[i + 1];
-        sumB += data[i + 2];
-        cnt++;
-      }
-    }
-    const avgR = cnt ? Math.round(sumR / cnt) : 72;
-    const avgG = cnt ? Math.round(sumG / cnt) : 102;
-    const avgB = cnt ? Math.round(sumB / cnt) : 44;
-    bleedAlphaRGB(data, w, h, 4);
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] <= 24) {
-        // Seed far-transparent background pixels with foliage color so mipmaps never bleed black
-        if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0) {
-          data[i] = avgR;
-          data[i + 1] = avgG;
-          data[i + 2] = avgB;
-        }
-      }
-    }
+    bleedAlphaRGB(imgData.data, w, h, 4);
     ctx.putImageData(imgData, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.flipY = srcTex.flipY;
+    t.encoding = THREE.sRGBEncoding;
+    t.anisotropy = Math.min(maxAniso, 8);
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = true;
+    t.wrapS = srcTex.wrapS;
+    t.wrapT = srcTex.wrapT;
+    t.needsUpdate = true;
+    return t;
+  } catch (_) {
+    return srcTex;
   }
-  const t = new THREE.CanvasTexture(c);
-  t.encoding = THREE.sRGBEncoding;
-  t.anisotropy = Math.min(maxAniso, 4);
-  t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.magFilter = THREE.LinearFilter;
-  t.generateMipmaps = true;
-  if (repeat) {
-    t.wrapS = THREE.RepeatWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-  } else {
-    t.wrapS = THREE.ClampToEdgeWrapping;
-    t.wrapT = THREE.ClampToEdgeWrapping;
-  }
-  t.needsUpdate = true;
-  return t;
 }
 
 function buildSoftRoadEdgeAlphaMap(width = 128) {
@@ -169,7 +144,7 @@ async function loadGlb(loader, url, retries = 3) {
 
 function configureTex(tex, maxAniso) {
   if (!tex) return;
-  tex.anisotropy = Math.min(maxAniso, 4);
+  tex.anisotropy = Math.min(maxAniso, 8);
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = true;
@@ -179,10 +154,11 @@ function configureTex(tex, maxAniso) {
 
 /** Fast multi-pass RGB bleed into transparent pixels to prevent dark halo fringes on cutout LOD cards. */
 function bleedAlphaRGB(rgba, w, h, passes = 4) {
-  const copy = new Uint8ClampedArray(rgba);
+  const bufA = new Uint8ClampedArray(rgba);
+  const bufB = new Uint8ClampedArray(rgba);
   for (let pass = 0; pass < passes; pass++) {
-    const src = pass === 0 ? rgba : copy;
-    const dst = pass === 0 ? copy : rgba;
+    const src = pass % 2 === 0 ? bufA : bufB;
+    const dst = pass % 2 === 0 ? bufB : bufA;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const i = (y * w + x) * 4;
@@ -223,6 +199,7 @@ function bleedAlphaRGB(rgba, w, h, passes = 4) {
       }
     }
   }
+  rgba.set(passes % 2 === 0 ? bufA : bufB);
 }
 
 /** Merge two simple PlaneGeometries into a crossed 4-triangle impostor card anchored at y = minY. */
@@ -294,10 +271,13 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
 
   for (const [geo, mat] of meshes) {
     // Use unswayed base material clone during baking so silhouettes stay crisp & centered
-    const bakeMat = new THREE.MeshLambertMaterial({
+    const bakeMat = new THREE.MeshStandardMaterial({
       color: mat.color ? mat.color.clone() : new THREE.Color(0xffffff),
       map: mat.map || null,
       alphaTest: mat.alphaTest || 0,
+      roughness: 0.68,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
       side: THREE.DoubleSide,
     });
     const m = new THREE.Mesh(geo, bakeMat);
@@ -385,7 +365,7 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
  */
 export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso = 2, isLowEnd = false, onProgress } = {}) {
   const loader = new GLTFLoader();
-  const total = TREE_SPECS.length + 3;
+  const total = TREE_SPECS.length + 2;
   let loaded = 0;
   const tick = (label) => {
     loaded++;
@@ -434,19 +414,21 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       let depthMat = null;
       if (leafMesh) {
         const srcLeaf = leafMesh.material;
-        configureTex(srcLeaf.map, maxAniso);
-        leafMat = new THREE.MeshLambertMaterial({
-          color: 0x8d9f80,
-          map: srcLeaf.map,
-          alphaTest: 0.44,
+        const cleanLeafMap = bleedTextureKeepFlip(srcLeaf.map, maxAniso);
+        leafMat = new THREE.MeshStandardMaterial({
+          color: 0xa4b894,
+          map: cleanLeafMap,
+          alphaTest: 0.32,
           side: THREE.DoubleSide,
-          emissive: new THREE.Color(spec.emb),
-          emissiveIntensity: spec.embI,
+          roughness: 0.64,
+          metalness: 0.0,
+          envMapIntensity: 0.56,
         });
+        applyFoliageTranslucencyShader(leafMat, { wrap: 0.46, translucency: 0.34, underFill: 0.32 });
         depthMat = new THREE.MeshDepthMaterial({
           depthPacking: THREE.RGBADepthPacking,
-          map: srcLeaf.map,
-          alphaTest: 0.44,
+          map: cleanLeafMap,
+          alphaTest: 0.32,
         });
       }
 
@@ -473,18 +455,20 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
         renderer,
         bakeParts,
         { width, minY, maxY },
-        isLowEnd ? 160 : 224,
+        isLowEnd ? 192 : 384,
         maxAniso
       );
       const lodGeo = buildCrossedLodGeo(imp.width, imp.minY, imp.maxY, 2);
-      const lodMat = new THREE.MeshLambertMaterial({
+      const lodMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: imp.tex,
-        alphaTest: 0.36,
+        alphaTest: 0.30,
         side: THREE.DoubleSide,
-        emissive: new THREE.Color(spec.emb),
-        emissiveIntensity: spec.embI * 0.95,
+        roughness: 0.68,
+        metalness: 0.0,
+        envMapIntensity: 0.52,
       });
+      applyFoliageTranslucencyShader(lodMat, { wrap: 0.42, translucency: 0.28, underFill: 0.28 });
 
       trees[spec.id] = {
         id: spec.id,
@@ -505,83 +489,8 @@ export async function loadEnvironmentModels(renderer, sharedWindTime, { maxAniso
       tick(`Crafting Moto G57 ${spec.id} tree…`);
     }),
     (async () => {
-      try {
-        const gltf = await loadGlb(loader, DENSE_TERRAIN_FILE, 0);
-        const byMat = {};
-        gltf.scene.traverse((c) => {
-          if (!c.isMesh || !c.material) return;
-          const name = (c.material.name || c.name || '').toLowerCase();
-          if (c.material.map && name) {
-            byMat[name] = c.material.map;
-          }
-        });
-        const fb = buildDenseForestFallbackTextures(maxAniso);
-        const soilTex = toUprightCanvasTexture(byMat.terrain, { repeat: true, maxAniso }) || fb.soilTex;
-        const barkTex = toUprightCanvasTexture(byMat.trunks, { repeat: true, maxAniso }) || fb.barkTex;
-        const canopyTex = toUprightCanvasTexture(byMat.canopy, { repeat: false, alphaBleed: true, maxAniso }) || fb.canopyTex;
-        const fernTex = toUprightCanvasTexture(byMat.ferns, { repeat: false, alphaBleed: true, maxAniso }) || fb.fernTex;
-        const rockTex = toUprightCanvasTexture(byMat.rocks, { repeat: true, maxAniso }) || fb.rockTex;
-        const logTex = toUprightCanvasTexture(byMat.logs, { repeat: true, maxAniso }) || fb.logTex;
-
-        // Free heavy 12MB pre-baked static GLB geometries & raw source textures immediately
-        gltf.scene.traverse((c) => {
-          if (c.isMesh) {
-            if (c.geometry) c.geometry.dispose();
-            if (c.material) {
-              if (c.material.map) c.material.map.dispose();
-              c.material.dispose();
-            }
-          }
-        });
-        denseTerrain = { soilTex, barkTex, canopyTex, fernTex, rockTex, logTex };
-      } catch (err) {
-        console.warn('Using procedural dense-forest textures fallback:', err);
-        denseTerrain = buildDenseForestFallbackTextures(maxAniso);
-      }
-      tick('Loading dense forest terrain surface…');
-    })(),
-    (async () => {
-      const gltf = await loadGlb(loader, MUDDY_ROAD_FILE);
-      let roadMesh = null;
-      gltf.scene.traverse((c) => {
-        if (c.isMesh && !roadMesh) roadMesh = c;
-      });
-      if (!roadMesh) throw new Error(`Missing mesh in ${MUDDY_ROAD_FILE}`);
-
-      const srcMat = roadMesh.material || {};
-      const setupRoadTex = (tex, isColor) => {
-        if (!tex) return null;
-        tex.wrapS = THREE.RepeatWrapping;
-        tex.wrapT = THREE.RepeatWrapping;
-        tex.anisotropy = Math.min(maxAniso, 8);
-        tex.minFilter = THREE.LinearMipmapLinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        tex.generateMipmaps = true;
-        if (isColor) tex.encoding = THREE.sRGBEncoding;
-        tex.needsUpdate = true;
-        return tex;
-      };
-
-      const map = setupRoadTex(srcMat.map || null, true);
-      const normalMap = setupRoadTex(srcMat.normalMap || null, false);
-      const roughnessMap = setupRoadTex(srcMat.roughnessMap || null, false);
-      const alphaMap = buildSoftRoadEdgeAlphaMap(128);
-      const crossProfile = sampleRoadCrossProfile(roadMesh.geometry, 9);
-
-      // Free the raw 16,641-vert flat tile geometry after extracting PBR maps & rut cross-section
-      gltf.scene.traverse((c) => {
-        if (c.isMesh && c.geometry) c.geometry.dispose();
-      });
-
-      muddyRoad = {
-        map,
-        normalMap,
-        roughnessMap,
-        alphaMap,
-        crossProfile,
-        tileSizeM: 8.0,
-      };
-      tick('Loading muddy road model…');
+      denseTerrain = buildDenseForestFallbackTextures(maxAniso);
+      tick('Crafting high-clarity forest textures…');
     })(),
     (async () => {
       let gltf = null;

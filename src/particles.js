@@ -15,6 +15,8 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   const col = new Float32Array(maxParticles * 3);
   const size = new Float32Array(maxParticles);
   const alpha = new Float32Array(maxParticles);
+  const sharp = new Float32Array(maxParticles);
+  const seed = new Float32Array(maxParticles);
 
   const vel = new Float32Array(maxParticles * 3);
   const life = new Float32Array(maxParticles);
@@ -24,11 +26,15 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   const gravScale = new Float32Array(maxParticles);
   const dragRate = new Float32Array(maxParticles);
   const baseAlpha = new Float32Array(maxParticles);
+  const spinRate = new Float32Array(maxParticles);
+  const bounced = new Uint8Array(maxParticles);
 
   for (let i = 0; i < maxParticles; i++) {
     pos[i * 3 + 1] = -999;
     alpha[i] = 0;
     size[i] = 1;
+    sharp[i] = 0;
+    seed[i] = 0;
   }
 
   const geo = new THREE.BufferGeometry();
@@ -36,27 +42,35 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
   geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1));
+  geo.setAttribute('aSharp', new THREE.BufferAttribute(sharp, 1));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: particleTex },
-      uPixelScale: { value: Math.min(window.devicePixelRatio || 1, 2) * 235.0 },
+      uPixelScale: { value: 691.5 },
       uMaxPointSize: { value: maxPointSize },
     },
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
       attribute float aSize;
       attribute float aAlpha;
+      attribute float aSharp;
+      attribute float aSeed;
       uniform float uPixelScale;
       uniform float uMaxPointSize;
       varying vec3 vColor;
       varying float vAlpha;
+      varying float vSharp;
+      varying float vSeed;
       void main() {
         vColor = aColor;
         vAlpha = aAlpha;
+        vSharp = aSharp;
+        vSeed = aSeed;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         float dist = max(-mv.z, 0.5);
-        gl_PointSize = clamp(aSize * uPixelScale / dist, 1.0, uMaxPointSize);
+        gl_PointSize = clamp(aSize * uPixelScale / dist, 1.5, uMaxPointSize);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -64,12 +78,29 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
       uniform sampler2D uMap;
       varying vec3 vColor;
       varying float vAlpha;
+      varying float vSharp;
+      varying float vSeed;
       void main() {
         if (vAlpha <= 0.005) discard;
         vec4 tex = texture2D(uMap, gl_PointCoord);
-        float a = tex.a * vAlpha;
+        float softA = tex.a;
+
+        // Crisp faceted pebble/dirt-clod chip rotated by per-particle seed
+        vec2 p = gl_PointCoord - vec2(0.5);
+        float cs = cos(vSeed);
+        float sn = sin(vSeed);
+        vec2 rp = vec2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
+        float ang = (abs(rp.x) + abs(rp.y) > 0.0001) ? atan(rp.y, rp.x) : 0.0;
+        float facet = 0.84 + 0.14 * cos(ang * 3.0 + vSeed) + 0.08 * sin(ang * 5.0 - vSeed * 0.7);
+        float d = length(vec2(rp.x * 1.18, rp.y * 0.90)) / (0.42 * facet);
+        float clodA = 1.0 - smoothstep(0.62, 1.0, d);
+        float clodShade = 0.72 + 0.38 * clamp(-rp.y * 1.8 + 0.42, 0.0, 1.0);
+
+        float shapeA = mix(softA, clodA, vSharp);
+        float a = shapeA * vAlpha;
         if (a <= 0.01) discard;
-        gl_FragColor = vec4(vColor, a);
+        vec3 outCol = mix(vColor, vColor * clodShade, vSharp);
+        gl_FragColor = vec4(outCol, a);
       }
     `,
     transparent: true,
@@ -83,6 +114,13 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
 
   let head = 0;
 
+  function setDrawingHeight(heightPx = 720) {
+    const h = Math.max(240, heightPx || 720);
+    // True perspective world-space meters for ~55 deg vertical FOV across all resolutions
+    mat.uniforms.uPixelScale.value = 691.5 * (h / 720.0);
+    mat.uniforms.uMaxPointSize.value = Math.max(96.0, maxPointSize * (h / 720.0));
+  }
+
   function spawn(
     px, py, pz,
     vx, vy, vz,
@@ -92,7 +130,10 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
     endGrow = 2.2,
     gravity = 3.0,
     drag = 1.8,
-    opacity = 0.65
+    opacity = 0.65,
+    sharpness = 0.0,
+    initSeed = 0.0,
+    spin = 0.0
   ) {
     const i = head;
     head = (head + 1) % maxParticles;
@@ -113,21 +154,28 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
     gravScale[i] = gravity;
     dragRate[i] = drag;
     baseAlpha[i] = opacity;
+    sharp[i] = sharpness;
+    seed[i] = initSeed;
+    spinRate[i] = spin;
+    bounced[i] = 0;
     size[i] = startSize;
-    alpha[i] = opacity * 0.25;
+    alpha[i] = sharpness > 0.5 ? opacity * 0.85 : opacity * 0.25;
   }
 
   function clear() {
     for (let i = 0; i < maxParticles; i++) {
       life[i] = 0;
       alpha[i] = 0;
+      sharp[i] = 0;
+      bounced[i] = 0;
       pos[i * 3 + 1] = -999;
     }
     geo.attributes.position.needsUpdate = true;
     geo.attributes.aAlpha.needsUpdate = true;
+    geo.attributes.aSharp.needsUpdate = true;
   }
 
-  function update(dt) {
+  function update(dt, groundYAt = null) {
     let any = false;
     for (let i = 0; i < maxParticles; i++) {
       if (life[i] <= 0) continue;
@@ -143,24 +191,57 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
       const dFactor = Math.exp(-dt * dragRate[i]);
       vel[o] *= dFactor;
       vel[o + 2] *= dFactor;
-      vel[o + 1] = vel[o + 1] * Math.exp(-dt * 0.45) - gravScale[i] * dt;
+      vel[o + 1] = vel[o + 1] * Math.exp(-dt * 0.35) - gravScale[i] * dt;
       pos[o] += vel[o] * dt;
       pos[o + 1] += vel[o + 1] * dt;
       pos[o + 2] += vel[o + 2] * dt;
 
-      // Soft ramp-in then crisp natural dissipation fade (never lingers in mid-air!)
-      const fadeIn = Math.min(1.0, p / 0.12);
-      const fadeOut = Math.pow(1.0 - p, 1.75);
-      alpha[i] = baseAlpha[i] * fadeIn * fadeOut;
-      size[i] = baseSize[i] + growRate[i] * p;
+      // Single crisp ground bounce for flying dirt clods / gravel chips
+      if (groundYAt && sharp[i] > 0.5) {
+        const gy = groundYAt(pos[o], pos[o + 2]) + 0.04;
+        if (pos[o + 1] < gy) {
+          pos[o + 1] = gy;
+          if (!bounced[i] && Math.abs(vel[o + 1]) > 0.6) {
+            vel[o + 1] = Math.abs(vel[o + 1]) * 0.28;
+            vel[o] *= 0.56;
+            vel[o + 2] *= 0.56;
+            spinRate[i] *= 0.45;
+            bounced[i] = 1;
+          } else {
+            vel[o + 1] = 0;
+            vel[o] *= 0.42;
+            vel[o + 2] *= 0.42;
+            spinRate[i] = 0;
+          }
+        }
+      }
+
+      if (spinRate[i] !== 0) {
+        seed[i] += spinRate[i] * dt;
+      }
+
+      if (sharp[i] > 0.5) {
+        // Ballistic pebbles stay crisp until the end of their arc, then fade smoothly
+        const fadeOut = p < 0.68 ? 1.0 : Math.pow(1.0 - (p - 0.68) / 0.32, 1.35);
+        alpha[i] = baseAlpha[i] * fadeOut;
+        size[i] = baseSize[i] + growRate[i] * p;
+      } else {
+        // Soft dust/snow/mist puffs bloom quickly then dissipate cleanly in the wake
+        const fadeIn = Math.min(1.0, p / 0.14);
+        const fadeOut = Math.pow(1.0 - p, 1.65);
+        alpha[i] = baseAlpha[i] * fadeIn * fadeOut;
+        size[i] = baseSize[i] + growRate[i] * p;
+      }
     }
     if (any) {
       geo.attributes.position.needsUpdate = true;
       geo.attributes.aColor.needsUpdate = true;
       geo.attributes.aSize.needsUpdate = true;
       geo.attributes.aAlpha.needsUpdate = true;
+      geo.attributes.aSharp.needsUpdate = true;
+      geo.attributes.aSeed.needsUpdate = true;
     }
   }
 
-  return { points, spawn, update, clear };
+  return { points, spawn, update, clear, setDrawingHeight };
 }

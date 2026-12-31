@@ -87,25 +87,41 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
       const nm = (obj.name || '').toLowerCase();
       const pnm = obj.parent && obj.parent.name ? obj.parent.name.toLowerCase() : '';
       const isWheelMesh = nm.includes('wheel') || pnm.includes('wheel');
-      obj.castShadow = false;
-      obj.receiveShadow = false;
+      const mats0 = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const isGlassObj = mats0.some((m) => m && ((m.name || '').toLowerCase().includes('glass') || m.transparent));
+      obj.castShadow = !isGlassObj;
+      obj.receiveShadow = true;
 
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      mats.forEach((m) => {
-        if (!m) return;
+      const srcMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const mappedMats = srcMats.map((m) => {
+        if (!m) return m;
         const mn = (m.name || '').toLowerCase();
         if (m.map) {
           m.map.anisotropy = Math.min(maxAniso, 2);
           m.map.needsUpdate = true;
         }
         if (mn === spec.paintMatName) {
-          if (!paintMats.includes(m)) {
-            m.metalness = Math.min(0.42, Math.max(0.24, m.metalness ?? 0.3));
-            m.roughness = Math.min(0.42, Math.max(0.24, m.roughness ?? 0.3));
-            m.envMapIntensity = 1.25;
-            paintMats.push(m);
-            bodyRoughEntries.push({ mat: m, baseRough: m.roughness, baseEnv: m.envMapIntensity });
+          if (!m.userData.__krPhysicalPaint) {
+            const pMat = new THREE.MeshPhysicalMaterial({
+              name: m.name,
+              color: m.color ? m.color.clone() : new THREE.Color(spec.defaultColor),
+              map: m.map || null,
+              normalMap: m.normalMap || null,
+              roughnessMap: m.roughnessMap || null,
+              metalnessMap: m.metalnessMap || null,
+              aoMap: m.aoMap || null,
+              metalness: Math.min(0.45, Math.max(0.28, m.metalness ?? 0.34)),
+              roughness: Math.min(0.36, Math.max(0.22, m.roughness ?? 0.28)),
+              clearcoat: 0.88,
+              clearcoatRoughness: 0.12,
+              reflectivity: 0.92,
+              envMapIntensity: 1.75,
+            });
+            m.userData.__krPhysicalPaint = pMat;
+            paintMats.push(pMat);
+            bodyRoughEntries.push({ mat: pMat, baseRough: pMat.roughness, baseEnv: pMat.envMapIntensity, isPaint: true });
           }
+          return m.userData.__krPhysicalPaint;
         } else if (mn.includes('headlamp')) {
           m.emissive = new THREE.Color(0xffdfa8);
           m.emissiveIntensity = 1.45;
@@ -116,24 +132,27 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
           brakeLightMat = m;
         } else if (mn.includes('glass')) {
           m.transparent = true;
-          m.opacity = 0.42;
-          m.roughness = 0.08;
-          m.metalness = 0.15;
-          m.envMapIntensity = 1.5;
+          m.opacity = 0.44;
+          m.roughness = 0.04;
+          m.metalness = 0.18;
+          m.envMapIntensity = 1.90;
           glassMats.push({
             mat: m,
             baseColor: m.color ? m.color.clone() : new THREE.Color(0xffffff),
-            baseOpacity: 0.42,
-            baseRough: 0.08,
+            baseOpacity: 0.44,
+            baseRough: 0.04,
           });
         } else if (mn.includes('chrome') || mn.includes('alloy')) {
-          m.envMapIntensity = 1.25;
+          m.roughness = Math.min(0.22, m.roughness ?? 0.18);
+          m.envMapIntensity = 1.65;
         } else if (mn.includes('tyre') || mn.includes('rubber')) {
-          m.roughness = 0.9;
+          m.roughness = 0.88;
           m.metalness = 0.0;
-          bodyRoughEntries.push({ mat: m, baseRough: m.roughness, baseEnv: 0.35 });
+          bodyRoughEntries.push({ mat: m, baseRough: m.roughness, baseEnv: 0.42 });
         }
+        return m;
       });
+      obj.material = Array.isArray(obj.material) ? mappedMats : mappedMats[0];
     }
   });
 
@@ -236,8 +255,8 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, rz);
-    m.castShadow = false;
-    m.receiveShadow = false;
+    m.castShadow = true;
+    m.receiveShadow = true;
     parent.add(m);
     return m;
   };
@@ -245,8 +264,8 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
     const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, len, 10), mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, rz);
-    m.castShadow = false;
-    m.receiveShadow = false;
+    m.castShadow = true;
+    m.receiveShadow = true;
     parent.add(m);
     return m;
   };
@@ -452,6 +471,9 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
       const md = Math.max(0, Math.min(1, mud));
       for (const entry of bodyRoughEntries) {
         entry.mat.roughness = Math.max(0.08, Math.min(0.96, entry.baseRough - w * 0.24 + md * 0.28));
+        if (entry.isPaint && entry.mat.clearcoatRoughness !== undefined) {
+          entry.mat.clearcoatRoughness = Math.max(0.03, 0.12 - w * 0.09 + md * 0.20);
+        }
         if (entry.baseEnv !== undefined) {
           entry.mat.envMapIntensity = entry.baseEnv + w * 0.48 - md * 0.25;
         }

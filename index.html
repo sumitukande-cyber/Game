@@ -7,62 +7,77 @@
 <meta name="description" content="Off-road pahadi exploring game">
 <meta property="og:title" content="Kashmir Rally">
 <meta property="og:description" content="Off-road pahadi exploring game">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap">
 <link rel="icon" type="image/png" href="/assets/kashmir-rally-logo.png">
 <link rel="apple-touch-icon" href="/assets/kashmir-rally-logo.png">
 </head>
 <body>
 <div id="stage">
-  <div id="loadScreen" role="status" aria-live="polite" aria-label="Loading Kashmir Rally">
-    <div id="loadBackdrop">
-      <svg id="loadMountains" viewBox="0 0 1200 320" preserveAspectRatio="none" aria-hidden="true">
-        <path d="M0 320 L0 190 L130 120 L250 175 L390 88 L540 165 L690 72 L830 148 L960 95 L1090 155 L1200 112 L1200 320 Z" fill="#2a1b17" opacity="0.65"/>
-        <path d="M0 320 L0 225 L170 155 L320 212 L480 128 L640 205 L780 132 L940 198 L1080 146 L1200 205 L1200 320 Z" fill="#1a110e" opacity="0.92"/>
-      </svg>
+  <!-- Modern Studio Reveal Splash Screen (dissolves straight into live 3D Lobby) -->
+  <div id="splashScreen" role="presentation" aria-label="Kashmir Rally studio reveal">
+    <div id="splashGrid" aria-hidden="true"></div>
+    <svg id="splashCrest" viewBox="0 0 1200 280" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 280 L0 212 L150 132 L290 184 L445 78 L610 156 L770 62 L940 144 L1085 96 L1200 154 L1200 280 Z" fill="rgba(255,255,255,0.035)"/>
+      <path d="M0 280 L0 236 L195 178 L360 220 L535 128 L695 192 L865 112 L1020 176 L1200 132 L1200 280 Z" fill="rgba(242,185,46,0.045)"/>
+    </svg>
+    <div id="splashCenter">
+      <div id="splashEmblemRing">
+        <img id="splashLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally emblem" width="84" height="84" referrerpolicy="no-referrer">
+      </div>
+      <div id="splashTag">ALPINE MOTORSPORT DIVISION</div>
+      <h1 id="splashTitle">KASHMIR RALLY</h1>
+      <div id="splashRule" aria-hidden="true"><span id="splashSweep"></span></div>
+      <div id="splashSub">HIMALAYAN VALLEY &amp; DENSE FOREST · 4×4 EXPEDITION</div>
     </div>
-    <div id="loadCard">
-      <img id="loadLogo" src="/assets/kashmir-rally-logo.png" alt="Kashmir Rally logo" width="96" height="96" referrerpolicy="no-referrer">
-      <div id="loadBody">
-        <h1 id="loadTitle">KASHMIR RALLY</h1>
-        <p id="loadSub">Himalayan 4x4 Off-Road Expedition</p>
-        <div id="loadBarTrack">
-          <div id="loadBarFill"></div>
-        </div>
-        <div id="loadMeta">
-          <span id="loadStatus">Preparing terrain &amp; PBR textures…</span>
-          <span id="loadPct">0%</span>
-        </div>
+  </div>
+
+  <!-- Redesigned Modern Gaming Telemetry HUD -->
+  <div id="hud">
+    <div id="hudL">
+      <span id="pos">Lv 1 · 0/4</span>
+      <span class="hudDivider" aria-hidden="true"></span>
+      <div id="dmgModule" aria-label="Vehicle integrity">
+        <span class="hudMicroLbl">HULL</span>
+        <span id="dmgWrap"><span id="dmgBar"></span></span>
+      </div>
+      <span class="hudDivider" aria-hidden="true"></span>
+      <div id="hudBtns">
+        <button id="snd" class="hBtn" type="button" aria-label="Toggle sound" title="Sound"><svg id="sndIcon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg></button>
+        <button id="hornBtn" class="hBtn" type="button" aria-label="Rally horn" title="Horn (H)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l12-5v12L3 13v-2z"/><path d="M15 9a3 3 0 0 1 0 6"/><path d="M7 14l1 5"/></svg></button>
+        <button id="recBtn" class="hBtn" type="button" aria-label="Recover to road" title="Recover (R)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+        <button id="camBtn" class="hBtn" type="button" aria-label="Toggle cockpit camera" title="Camera (C)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+        <button id="lvBtn" class="hBtn" type="button" aria-label="Select level" title="Levels"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/></svg></button>
+        <button id="lobbyHudBtn" class="hBtn" type="button" aria-label="Return to 3D lobby" title="Lobby"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg></button>
       </div>
     </div>
-  </div>
-  <div id="hud">
-    <span id="hudL">
-      <span id="pos">Lv 1 · 0/4</span>
-      <button id="snd" class="hBtn" type="button" aria-label="Toggle sound" title="Sound"><svg id="sndIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg></button>
-      <button id="hornBtn" class="hBtn" type="button" aria-label="Rally horn" title="Horn (H)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l12-5v12L3 13v-2z"/><path d="M15 9a3 3 0 0 1 0 6"/><path d="M7 14l1 5"/></svg></button>
-      <button id="recBtn" class="hBtn" type="button" aria-label="Recover to road" title="Recover (R)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-      <button id="camBtn" class="hBtn" type="button" aria-label="Toggle cockpit camera" title="Camera (C)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
-      <button id="lvBtn" class="hBtn" type="button" aria-label="Select level" title="Levels"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
-      <button id="lobbyHudBtn" class="hBtn" type="button" aria-label="Return to 3D lobby" title="Lobby"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg></button>
-      <span id="dmgWrap" aria-label="Vehicle integrity"><span id="dmgBar"></span></span>
-    </span>
-    <span id="hudC">
+
+    <div id="hudC">
       <span id="dist">Village Exit</span>
       <span id="timer">1:35</span>
-    </span>
-    <span id="hudR">
-      <span id="gear">1</span>
-      <span id="spd">0 km/h</span>
-    </span>
+    </div>
+
+    <div id="hudR">
+      <div id="hudRTop">
+        <span id="gear">1</span>
+        <span id="spd">0 km/h</span>
+      </div>
+      <div id="hudRpmTrack" aria-hidden="true"><span id="hudRpmFill"></span></div>
+    </div>
   </div>
+
   <div id="navCompass" class="hidden" aria-label="Next target direction">
     <span id="navArrowDial">
-      <svg id="navArrowSvg" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-        <path d="M12 2.2L20 19.8L12 15.6L4 19.8Z" fill="currentColor" stroke="#1a1210" stroke-width="1.6" stroke-linejoin="round"/>
+      <svg id="navArrowSvg" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
+        <path d="M12 2.2L20 19.8L12 15.6L4 19.8Z" fill="currentColor" stroke="#0d0f14" stroke-width="1.5" stroke-linejoin="round"/>
       </svg>
     </span>
     <span id="navDist">0 m</span>
   </div>
+
   <div id="missionHud" class="hidden" aria-live="polite" aria-label="Stage challenge status">
+    <span class="missionAccent" aria-hidden="true"></span>
     <span id="missionHudName">Clean Start</span>
     <span class="sep" aria-hidden="true">·</span>
     <span id="missionHudProg">Dmg 0/10%</span>
@@ -78,7 +93,7 @@
   <div id="cockpitDash" class="hidden" aria-label="Vehicle instrument cluster">
     <div class="dialCard">
       <svg viewBox="0 0 120 120" class="dialSvg" aria-hidden="true">
-        <circle cx="60" cy="60" r="54" fill="#120d0b" stroke="rgba(255,213,128,0.34)" stroke-width="2.5"/>
+        <circle cx="60" cy="60" r="54" fill="#0d0f14" stroke="rgba(255,213,128,0.34)" stroke-width="2.5"/>
         <path d="M22.2 88.2 A47 47 0 1 1 97.8 88.2" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="5" stroke-linecap="round"/>
         <path d="M84.6 20.0 A47 47 0 0 1 97.8 88.2" fill="none" stroke="rgba(242,185,46,0.45)" stroke-width="4" stroke-linecap="round"/>
         <g id="spdTicks" stroke="rgba(255,245,220,0.72)" stroke-width="2"></g>
@@ -109,7 +124,7 @@
 
     <div class="dialCard">
       <svg viewBox="0 0 120 120" class="dialSvg" aria-hidden="true">
-        <circle cx="60" cy="60" r="54" fill="#120d0b" stroke="rgba(255,213,128,0.34)" stroke-width="2.5"/>
+        <circle cx="60" cy="60" r="54" fill="#0d0f14" stroke="rgba(255,213,128,0.34)" stroke-width="2.5"/>
         <path d="M22.2 88.2 A47 47 0 1 1 97.8 88.2" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="5" stroke-linecap="round"/>
         <path d="M98.0 32.0 A47 47 0 0 1 97.8 88.2" fill="none" stroke="rgba(224,62,45,0.88)" stroke-width="5" stroke-linecap="round"/>
         <g id="rpmTicks" stroke="rgba(255,245,220,0.72)" stroke-width="2"></g>
@@ -125,9 +140,43 @@
 
   <div id="hitVig"></div>
   <div id="zone"></div>
-  <svg id="wheel" viewBox="0 0 100 100" role="img" aria-label="Steering wheel" fill="none" stroke="#241a17" stroke-width="10"><circle cx="50" cy="50" r="43"/><path d="M8 50H92M50 50V93" stroke-width="8"/><circle cx="50" cy="50" r="12" fill="#b8321f" stroke-width="4"/><path d="M50 3v10" stroke="#f2b92e" stroke-width="7"/></svg>
-  <button class="p" id="brk" type="button" aria-label="Brake and reverse">BRAKE</button>
-  <button class="p" id="gas" type="button" aria-label="Race throttle">RACE</button>
+
+  <!-- Sculpted Modern 3-Spoke Motorsport Steering Wheel -->
+  <svg id="wheel" viewBox="0 0 120 120" role="img" aria-label="Steering wheel">
+    <defs>
+      <linearGradient id="rimGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#323846"/>
+        <stop offset="50%" stop-color="#151820"/>
+        <stop offset="100%" stop-color="#272c38"/>
+      </linearGradient>
+      <linearGradient id="spokeGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#7c8798"/>
+        <stop offset="100%" stop-color="#3d4452"/>
+      </linearGradient>
+    </defs>
+    <!-- Outer Alcantara rim with subtle bezel ring -->
+    <circle cx="60" cy="60" r="49" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="15.5"/>
+    <circle cx="60" cy="60" r="49" fill="none" stroke="url(#rimGrad)" stroke-width="13.5"/>
+    <!-- 12 o'clock TDC gold motorsport stripe -->
+    <path d="M56 7.5h8v9h-8z" rx="2" fill="#f5b82e"/>
+    <!-- 3 sculpted anodized titanium spokes -->
+    <path d="M16 56 L46 53 L46 67 L16 64 Z" fill="url(#spokeGrad)" stroke="#101319" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M104 56 L74 53 L74 67 L104 64 Z" fill="url(#spokeGrad)" stroke="#101319" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M53 74 L67 74 L64 106 L56 106 Z" fill="url(#spokeGrad)" stroke="#101319" stroke-width="1.4" stroke-linejoin="round"/>
+    <!-- Center hub & horn plate -->
+    <circle cx="60" cy="60" r="17" fill="#181c24" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+    <circle cx="60" cy="60" r="10.5" fill="#d43d26" stroke="#f5b82e" stroke-width="1.8"/>
+    <circle cx="60" cy="60" r="3" fill="#181c24"/>
+  </svg>
+
+  <button class="p" id="brk" type="button" aria-label="Brake and reverse">
+    <span class="pedalGrip" aria-hidden="true"></span>
+    <span class="pedalLbl">BRAKE</span>
+  </button>
+  <button class="p" id="gas" type="button" aria-label="Race throttle">
+    <span class="pedalGrip" aria-hidden="true"></span>
+    <span class="pedalLbl">RACE</span>
+  </button>
   <canvas id="map" width="130" height="130"></canvas>
 
   <!-- Cinematic Widescreen Letterbox & Post-Wreck Reveal Bar -->
@@ -157,13 +206,14 @@
         </div>
       </div>
       <div id="lobbyTopRight">
+        <button id="qualityBtn" type="button" aria-label="Cycle graphics quality (Low, Medium, High)" title="Graphics Quality">GFX: HIGH</button>
         <div id="lobbyWallet" aria-label="Wallet balance">0 CR</div>
         <div id="lobbyStageBadge">
           <span id="lobbyTierTag">SIMPLE</span>
           <span id="lobbyStageName">Stage 1 · Village Warmup</span>
         </div>
         <button id="lobbySndBtn" class="hBtn" type="button" aria-label="Toggle sound" title="Sound">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>
         </button>
       </div>
     </div>

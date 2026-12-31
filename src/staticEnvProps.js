@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
+import { applyFoliageTranslucencyShader } from './envShaders.js';
 
 function makeRng(seed = 7717) {
   let s = seed >>> 0;
@@ -41,6 +42,7 @@ function makeBollardTexture() {
   ctx.fillStyle = '#996816';
   ctx.fillRect(0, 32, 64, 5);
   const t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
   t.needsUpdate = true;
   return t;
 }
@@ -61,6 +63,7 @@ export function createStaticEnvProps(parent, {
   waterCenters = null,
   worldHalf = 285,
   seed = 9013,
+  contactAOMat = null,
 } = {}) {
   const group = new THREE.Group();
   group.name = 'static_env_props';
@@ -82,6 +85,7 @@ export function createStaticEnvProps(parent, {
   const flowerItems = [];
   const riverCobbleItems = [];
   const slateSlabItems = [];
+  const grassTuftItems = [];
 
   const maxPebbles = isLowEnd ? 520 : 1100;
   const maxBoulders = isLowEnd ? 75 : 150;
@@ -94,6 +98,7 @@ export function createStaticEnvProps(parent, {
   const maxFlowers = isLowEnd ? 220 : 460;
   const maxRiverCobbles = isLowEnd ? 260 : 520;
   const maxSlateSlabs = isLowEnd ? 95 : 190;
+  const maxGrassTufts = isLowEnd ? 480 : 1100;
 
   for (let ci = 0; ci < curves.length; ci++) {
     const c = curves[ci];
@@ -220,6 +225,26 @@ export function createStaticEnvProps(parent, {
             ry: rng() * Math.PI * 2,
             tone: 0.78 + rng() * 0.34,
           });
+        }
+      }
+      // Natural alpine & mountain grass tufts hugging gravel shoulders and clearings
+      if (grassTuftItems.length < maxGrassTufts && i % 3 === 0) {
+        const countTuft = isLowEnd ? 1 : 2;
+        for (let gt = 0; gt < countTuft && grassTuftItems.length < maxGrassTufts; gt++) {
+          const side = rng() < 0.5 ? -1 : 1;
+          const lat = roadHalfW + 0.55 + rng() * 13.5;
+          const gx = p.x + nx * side * lat + (rng() - 0.5) * 2.2;
+          const gz = p.z + nz * side * lat + (rng() - 0.5) * 2.2;
+          const gy = hAt(gx, gz);
+          if (gy > waterLevel + 0.14 && gy < 18.5 && (!roadDistAt || roadDistAt(gx, gz) >= roadHalfW + 0.45)) {
+            grassTuftItems.push({
+              x: gx, y: gy - 0.03, z: gz,
+              sx: 0.75 + rng() * 0.80,
+              sy: 0.65 + rng() * 0.85,
+              ry: rng() * Math.PI * 2,
+              tone: 0.74 + rng() * 0.36,
+            });
+          }
         }
       }
     }
@@ -570,7 +595,15 @@ export function createStaticEnvProps(parent, {
   // 5) Riparian Cattails & River Reeds (2 draw calls: emerald stems + velvety brown spikes)
   if (cattailItems.length) {
     const { stemGeo, headGeo } = makeCattailGeos();
-    const stemMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+    const stemMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.62,
+      metalness: 0.0,
+      envMapIntensity: 0.54,
+      side: THREE.DoubleSide,
+    });
+    applyFoliageTranslucencyShader(stemMat, { wrap: 0.46, translucency: 0.34, underFill: 0.28 });
     const headMat = new THREE.MeshStandardMaterial({ color: 0x483427, roughness: 0.96, metalness: 0.0 });
     const stemMesh = new THREE.InstancedMesh(stemGeo, stemMat, cattailItems.length);
     const headMesh = new THREE.InstancedMesh(headGeo, headMat, cattailItems.length);
@@ -598,7 +631,15 @@ export function createStaticEnvProps(parent, {
   // 6) Himalayan Layered Ferns (1 draw call)
   if (fernItems.length) {
     const fGeo = makeFernGeo();
-    const fMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+    const fMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.62,
+      metalness: 0.0,
+      envMapIntensity: 0.56,
+      side: THREE.DoubleSide,
+    });
+    applyFoliageTranslucencyShader(fMat, { wrap: 0.48, translucency: 0.38, underFill: 0.32 });
     const fMesh = new THREE.InstancedMesh(fGeo, fMat, fernItems.length);
     fMesh.castShadow = fMesh.receiveShadow = false;
     fMesh.matrixAutoUpdate = false;
@@ -624,10 +665,12 @@ export function createStaticEnvProps(parent, {
     const blMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.42,
+      roughness: 0.44,
       metalness: 0.04,
+      envMapIntensity: 0.64,
       side: THREE.DoubleSide,
     });
+    applyFoliageTranslucencyShader(blMat, { wrap: 0.44, translucency: 0.32, underFill: 0.28 });
     const blMesh = new THREE.InstancedMesh(blGeo, blMat, broadleafItems.length);
     blMesh.castShadow = blMesh.receiveShadow = false;
     blMesh.matrixAutoUpdate = false;
@@ -650,8 +693,22 @@ export function createStaticEnvProps(parent, {
   // 8) Alpine Wildflower Clumps (2 draw calls: stems + 4-palette Himalayan blooms)
   if (flowerItems.length) {
     const { stemGeo, bloomGeo } = makeWildflowerGeos();
-    const stMat = new THREE.MeshLambertMaterial({ color: 0x3b6327, side: THREE.DoubleSide });
-    const blMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const stMat = new THREE.MeshStandardMaterial({
+      color: 0x456f2e,
+      roughness: 0.68,
+      metalness: 0.0,
+      envMapIntensity: 0.48,
+      side: THREE.DoubleSide,
+    });
+    applyFoliageTranslucencyShader(stMat, { wrap: 0.46, translucency: 0.34, underFill: 0.28 });
+    const blMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.54,
+      metalness: 0.0,
+      envMapIntensity: 0.52,
+      side: THREE.DoubleSide,
+    });
+    applyFoliageTranslucencyShader(blMat, { wrap: 0.50, translucency: 0.40, underFill: 0.30 });
     const stMesh = new THREE.InstancedMesh(stemGeo, stMat, flowerItems.length);
     const blMesh = new THREE.InstancedMesh(bloomGeo, blMat, flowerItems.length);
     stMesh.castShadow = stMesh.receiveShadow = false;
@@ -674,6 +731,63 @@ export function createStaticEnvProps(parent, {
     blMesh.instanceMatrix.needsUpdate = true;
     if (blMesh.instanceColor) blMesh.instanceColor.needsUpdate = true;
     group.add(stMesh, blMesh);
+  }
+
+  // 9) Grounded Roadside & Meadow Grass Tufts (1 draw call)
+  if (grassTuftItems.length) {
+    const gPos = [], gNrm = [], gCol = [], gIdx = [];
+    const blades = 7;
+    let gv = 0;
+    for (let b = 0; b < blades; b++) {
+      const a = (b / blades) * Math.PI * 2 + (b % 2) * 0.24;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const sx = -dz, sz = dx;
+      const ox = dx * 0.08, oz = dz * 0.08;
+      const h = 0.42 + (b % 3) * 0.14;
+      const spread = 0.22 + (b % 2) * 0.10;
+      const wBase = 0.042;
+      const wMid = 0.024;
+      gPos.push(ox + sx * wBase, 0, oz + sz * wBase);
+      gPos.push(ox - sx * wBase, 0, oz - sz * wBase);
+      gPos.push(ox + dx * spread * 0.48 + sx * wMid, h * 0.56, oz + dz * spread * 0.48 + sz * wMid);
+      gPos.push(ox + dx * spread * 0.48 - sx * wMid, h * 0.56, oz + dz * spread * 0.48 - sz * wMid);
+      gPos.push(ox + dx * spread, h, oz + dz * spread);
+      gNrm.push(0, 1, 0, 0, 1, 0, dx * 0.2, 0.96, dz * 0.2, dx * 0.2, 0.96, dz * 0.2, dx * 0.3, 0.92, dz * 0.3);
+      gCol.push(0.14, 0.24, 0.09, 0.14, 0.24, 0.09, 0.26, 0.42, 0.15, 0.26, 0.42, 0.15, 0.40, 0.56, 0.22);
+      gIdx.push(gv, gv + 1, gv + 3, gv, gv + 3, gv + 2, gv + 2, gv + 3, gv + 4);
+      gv += 5;
+    }
+    const gtGeo = new THREE.BufferGeometry();
+    gtGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+    gtGeo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
+    gtGeo.setAttribute('color', new THREE.Float32BufferAttribute(gCol, 3));
+    gtGeo.setIndex(gIdx);
+    const gtMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.64,
+      metalness: 0.0,
+      envMapIntensity: 0.52,
+      side: THREE.DoubleSide,
+    });
+    applyFoliageTranslucencyShader(gtMat, { wrap: 0.48, translucency: 0.38, underFill: 0.32 });
+    const gtMesh = new THREE.InstancedMesh(gtGeo, gtMat, grassTuftItems.length);
+    gtMesh.castShadow = gtMesh.receiveShadow = false;
+    gtMesh.matrixAutoUpdate = false;
+    gtMesh.frustumCulled = false;
+    for (let i = 0; i < grassTuftItems.length; i++) {
+      const it = grassTuftItems[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(0, it.ry, 0);
+      dummy.scale.set(it.sx, it.sy, it.sx);
+      dummy.updateMatrix();
+      gtMesh.setMatrixAt(i, dummy.matrix);
+      tint.setRGB(it.tone * 0.96, it.tone * 1.04, it.tone * 0.86);
+      gtMesh.setColorAt(i, tint);
+    }
+    gtMesh.instanceMatrix.needsUpdate = true;
+    if (gtMesh.instanceColor) gtMesh.instanceColor.needsUpdate = true;
+    group.add(gtMesh);
   }
 
   // Fixed equal-count stone collection (roadside + riverbank, ~92% low ground clearance, ~8% above, zero collision)
@@ -707,10 +821,11 @@ export function createStaticEnvProps(parent, {
     tallMaxH: 1.05,
     embedRatio: 0.24,
     maxFootprint: 2.2,
-    castShadow: false,
+    castShadow: !isLowEnd,
     receiveShadow: true,
     tintSpread: 0.12,
     solid,
+    contactAOMat,
   });
   group.updateMatrixWorld(true);
   parent.add(group);

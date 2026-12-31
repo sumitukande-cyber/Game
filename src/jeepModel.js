@@ -24,6 +24,7 @@ function makeWoodCrateTex() {
   g.lineWidth = 10;
   g.strokeRect(5, 5, 118, 118);
   const t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
   t.needsUpdate = true;
   return t;
 }
@@ -46,6 +47,7 @@ function makeSign(text, bg, fg, w, h, border = null) {
   g.font = `900 ${Math.min(c.height * 0.62, (860 / text.length) * 1.05)}px system-ui`;
   g.fillText(text, 256, c.height / 2);
   const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
   tex.needsUpdate = true;
   return new THREE.Mesh(
     new THREE.PlaneGeometry(w, h),
@@ -58,8 +60,8 @@ function makePart(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, ensureUV2) 
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
-  m.castShadow = false;
-  m.receiveShadow = false;
+  m.castShadow = !mat || !mat.transparent;
+  m.receiveShadow = true;
   parent.add(m);
   return m;
 }
@@ -82,25 +84,25 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     roughnessMap: metalTex.roughnessMap,
     aoMap: metalTex.aoMap,
     aoMapIntensity: 0.44,
-    roughness: 0.30,
-    metalness: 0.40,
-    clearcoat: 0.84,
-    clearcoatRoughness: 0.14,
-    reflectivity: 0.90,
-    envMapIntensity: 1.72,
+    roughness: 0.28,
+    metalness: 0.42,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.12,
+    reflectivity: 0.92,
+    envMapIntensity: 1.82,
   });
   // Dynamic PBR mud splatter overlay material (visible from front, rear, side & close-up angles!)
   const mudOverlayMat = wearTex && wearTex.mudOverlayMap ? new THREE.MeshStandardMaterial({
     map: wearTex.mudOverlayMap,
     transparent: true,
     opacity: 0.24,
-    roughness: 0.92,
-    metalness: 0.02,
+    roughness: 0.88,
+    metalness: 0.04,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
-    envMapIntensity: 0.22,
+    envMapIntensity: 0.58,
   }) : null;
   const rearGlassMudMat = rearMudMap ? new THREE.MeshStandardMaterial({
     map: rearMudMap,
@@ -168,15 +170,15 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     envMapIntensity: 1.0,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x15232e,
-    roughness: 0.05,
-    metalness: 0.18,
+    color: 0x13222d,
+    roughness: 0.04,
+    metalness: 0.20,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    reflectivity: 0.95,
+    clearcoatRoughness: 0.03,
+    reflectivity: 0.96,
     transparent: true,
-    opacity: 0.56,
-    envMapIntensity: 1.85,
+    opacity: 0.54,
+    envMapIntensity: 1.95,
     side: THREE.DoubleSide,
   });
   const interiorMat = new THREE.MeshStandardMaterial({
@@ -235,6 +237,7 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     tg.fillRect((x0 + 6) % 512, 110, 4, 16);
   }
   const treadMap = new THREE.CanvasTexture(treadC);
+  treadMap.encoding = THREE.sRGBEncoding;
   treadMap.wrapS = treadMap.wrapT = THREE.RepeatWrapping;
   treadMap.repeat.set(1, 1);
 
@@ -483,7 +486,7 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   const spareGroup = new THREE.Group();
   spareGroup.position.set(0.08, 1.34, 1.78);
   const spareTire = makePart(spareGroup, new THREE.CylinderGeometry(0.51, 0.51, 0.34, 24), tireMat, 0, 0, 0, Math.PI / 2, 0, 0, ensureUV2);
-  spareTire.castShadow = false;
+  spareTire.castShadow = true;
   if (sidewallMat) {
     const sw = makePart(spareGroup, new THREE.CircleGeometry(0.505, 24), sidewallMat, 0, 0, 0.172);
     sw.castShadow = false;
@@ -524,6 +527,7 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
   crackCanvas.width = 256;
   crackCanvas.height = 128;
   const crackTex = new THREE.CanvasTexture(crackCanvas);
+  crackTex.encoding = THREE.sRGBEncoding;
   const crackMat = new THREE.MeshBasicMaterial({
     map: crackTex,
     transparent: true,
@@ -665,8 +669,8 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     const tireGeo = ensureUV2(new THREE.CylinderGeometry(0.51, 0.51, 0.44, 24));
     const tire = new THREE.Mesh(tireGeo, tireMat);
     tire.rotation.z = Math.PI / 2;
-    tire.castShadow = false;
-    tire.receiveShadow = false;
+    tire.castShadow = true;
+    tire.receiveShadow = true;
     spinGroup.add(tire);
     if (sidewallMat) {
       const swOut = new THREE.Mesh(new THREE.CircleGeometry(0.506, 24), sidewallMat);
@@ -743,11 +747,11 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
     axle.position.set(0, 0.52, az);
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.94, 8), matteBlackMat);
     tube.rotation.z = Math.PI / 2;
-    tube.castShadow = false;
+    tube.castShadow = true;
     axle.add(tube);
     const diff = new THREE.Mesh(new THREE.SphereGeometry(0.145, 10, 8), gunmetalMat);
     diff.position.set(name === 'front' ? 0.18 : 0, 0, 0);
-    diff.castShadow = false;
+    diff.castShadow = true;
     axle.add(diff);
     root.add(axle);
     axles[name] = axle;
@@ -817,21 +821,22 @@ export function createRealisticJeep(scene, bodyColor, numStr, { metalTex, tireTe
       const w = Math.max(0, Math.min(1, wetness));
       const m = Math.max(0, Math.min(1, mudAmount));
       // Glossy wet sheen across paint & dark wet rubber during/after water crossings
-      paintMat.clearcoatRoughness = Math.max(0.04, 0.14 - w * 0.10 + m * 0.22);
-      paintMat.roughness = Math.max(0.16, Math.min(0.72, 0.30 - w * 0.14 + m * 0.26));
-      tireMat.roughness = Math.max(0.26, Math.min(0.98, 0.92 - w * 0.56 + m * 0.06));
-      tireMat.envMapIntensity = 0.45 + w * 0.85;
+      paintMat.clearcoatRoughness = Math.max(0.03, 0.12 - w * 0.09 + m * 0.20);
+      paintMat.roughness = Math.max(0.14, Math.min(0.70, 0.28 - w * 0.14 + m * 0.24));
+      tireMat.roughness = Math.max(0.18, Math.min(0.96, 0.90 - w * 0.62 + m * 0.04));
+      tireMat.envMapIntensity = 0.48 + w * 0.95;
       _envTmp.copy(_tireBase).lerp(_tireMud, m * 0.65).lerp(_tireWet, w * 0.55);
       tireMat.color.copy(_envTmp);
       _envTmp.copy(_dustBase).lerp(_dustMud, Math.max(m * 0.85, w * 0.6));
       dustStripMat.color.copy(_envTmp);
       _envTmp.copy(_trimBase).lerp(_trimMud, m * 0.72);
       matteBlackMat.color.copy(_envTmp);
-      matteBlackMat.roughness = Math.max(0.30, Math.min(0.96, 0.84 - w * 0.46 + m * 0.12));
+      matteBlackMat.roughness = Math.max(0.24, Math.min(0.94, 0.84 - w * 0.52 + m * 0.10));
       // Drive real mud-splatter overlays on body panels & rear glass wiper-swept film!
       if (mudOverlayMat) {
         mudOverlayMat.opacity = Math.min(0.94, 0.16 + m * 0.78);
-        mudOverlayMat.roughness = Math.max(0.36, 0.94 - w * 0.50);
+        mudOverlayMat.roughness = Math.max(0.18, 0.90 - w * 0.68);
+        mudOverlayMat.envMapIntensity = 0.35 + w * 0.95;
       }
       if (rearGlassMudMat) {
         rearGlassMudMat.opacity = Math.min(0.90, 0.18 + m * 0.70);

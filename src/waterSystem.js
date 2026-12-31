@@ -339,29 +339,29 @@ export function createReactiveWater(
     // Ensures mobile GPUs get rich mirror-like reflections with zero 2nd scene render pass!
     vec3 evalProceduralSkyReflection(vec3 R, vec3 sunD) {
       float elev = clamp(R.y, 0.0, 1.0);
-      vec3 horCol = vec3(0.624, 0.690, 0.643);
-      vec3 midCol = vec3(0.560, 0.640, 0.595);
-      vec3 zenCol = vec3(0.520, 0.610, 0.585);
-      vec3 sky = mix(mix(horCol, midCol, smoothstep(0.0, 0.36, elev)), zenCol, pow(elev, 0.92));
+      vec3 horCol = uFogColor;
+      vec3 midCol = mix(uFogColor, vec3(0.22, 0.56, 0.86), 0.65);
+      vec3 zenCol = vec3(0.08, 0.39, 0.76);
+      vec3 sky = mix(mix(horCol, midCol, smoothstep(0.0, 0.34, elev)), zenCol, pow(elev, 0.90));
 
-      // Subtle misty cloud veil in water reflections
+      // Fluffy sunlit cumulus cloud reflections in water
       if (elev > 0.02) {
         vec2 cUv = R.xz / max(elev + 0.22, 0.22) * 1.05;
-        float billow = fbm2(cUv * 1.10);
-        float mistBand = smoothstep(0.38, 0.78, billow) * smoothstep(0.02, 0.25, elev);
-        sky = mix(sky, vec3(0.76, 0.82, 0.78), mistBand * 0.42);
+        float billow = fbm2(cUv * 1.15);
+        float mistBand = smoothstep(0.36, 0.76, billow) * smoothstep(0.02, 0.25, elev);
+        sky = mix(sky, vec3(0.95, 0.97, 1.00), mistBand * 0.62);
       }
 
-      // Misty pine-green forest horizon silhouettes reflected in water
+      // Layered cool-blue Himalayan peak reflections fading into horizon fog
       float az = atan(R.z, R.x);
-      float peakH = 0.06 + 0.09 * vnoise(vec2(az * 4.2, 1.2)) + 0.035 * vnoise(vec2(az * 10.0, 4.7));
+      float peakH = 0.06 + 0.10 * vnoise(vec2(az * 4.2, 1.2)) + 0.035 * vnoise(vec2(az * 10.0, 4.7));
       float mtnMask = 1.0 - smoothstep(peakH - 0.014, peakH + 0.018, elev);
-      vec3 mtnCol = mix(vec3(0.18, 0.26, 0.20), horCol, 0.55 * (1.0 - smoothstep(0.0, peakH, elev)));
-      sky = mix(sky, mtnCol, mtnMask * 0.74);
+      vec3 mtnCol = mix(vec3(0.26, 0.36, 0.46), horCol, 0.52 * (1.0 - smoothstep(0.0, peakH, elev)));
+      sky = mix(sky, mtnCol, mtnMask * 0.76);
 
-      // Soft warm solar Mie haze glow in reflection
+      // Warm golden-daylight solar Mie scatter & sun glint
       float sDot = max(dot(R, sunD), 0.0);
-      sky += vec3(0.98, 0.92, 0.78) * (pow(sDot, 10.0) * 0.14 + pow(sDot, 48.0) * 0.28);
+      sky += vec3(1.00, 0.93, 0.78) * (pow(sDot, 10.0) * 0.16 + pow(sDot, 48.0) * 0.32);
       return sky;
     }
 

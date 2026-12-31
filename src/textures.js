@@ -30,6 +30,13 @@ function makeTex(bytes, size, rx, ry, maxAniso) {
   return configureRepeat(new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat), rx, ry, maxAniso);
 }
 
+function makeColorTex(bytes, size, rx, ry, maxAniso) {
+  const tex = makeTex(bytes, size, rx, ry, maxAniso);
+  tex.encoding = THREE.sRGBEncoding;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function makeNormalDataTexture(heightField, size, strength, rx, ry, maxAniso) {
   return makeTex(createNormalMapFromHeight(heightField, size, strength), size, rx, ry, maxAniso);
 }
@@ -83,7 +90,7 @@ export function createTerrainTextures(maxAniso = 4) {
   const baseN = createNormalMapFromHeight(macroH, size, 1.15);
   const detailN = createNormalMapFromHeight(microH, size, 1.25);
   return {
-    map: makeTex(albedo, size, 42, 42, maxAniso),
+    map: makeColorTex(albedo, size, 42, 42, maxAniso),
     normalMap: makeTex(blendNormals(baseN, detailN, 0.65), size, 42, 42, maxAniso),
     roughnessMap: makeTex(rough, size, 42, 42, maxAniso),
     aoMap: makeTex(ao, size, 42, 42, maxAniso),
@@ -133,7 +140,7 @@ export function createRockTextures(maxAniso = 4) {
   const baseN = createNormalMapFromHeight(macroH, size, 3.0);
   const detailN = createNormalMapFromHeight(microH, size, 1.9);
   return {
-    map: makeTex(albedo, size, 1.5, 1.5, maxAniso),
+    map: makeColorTex(albedo, size, 1.5, 1.5, maxAniso),
     normalMap: makeTex(blendNormals(baseN, detailN, 0.68), size, 1.5, 1.5, maxAniso),
     roughnessMap: makeTex(rough, size, 1.5, 1.5, maxAniso),
     aoMap: makeTex(ao, size, 1.5, 1.5, maxAniso),
@@ -170,7 +177,7 @@ export function createFoliageTextures(maxAniso = 4) {
     }
   }
   return {
-    map: makeTex(albedo, size, 2, 2, maxAniso),
+    map: makeColorTex(albedo, size, 2, 2, maxAniso),
     normalMap: makeNormalDataTexture(height, size, 2.2, 2, 2, maxAniso),
     roughnessMap: makeTex(rough, size, 2, 2, maxAniso),
     aoMap: makeTex(ao, size, 2, 2, maxAniso),
@@ -216,7 +223,7 @@ export function createWoodTextures(maxAniso = 4) {
   const baseN = createNormalMapFromHeight(macroH, size, 2.2);
   const detailN = createNormalMapFromHeight(microH, size, 1.25);
   return {
-    map: makeTex(albedo, size, 1.5, 1.5, maxAniso),
+    map: makeColorTex(albedo, size, 1.5, 1.5, maxAniso),
     normalMap: makeTex(blendNormals(baseN, detailN, 0.6), size, 1.5, 1.5, maxAniso),
     roughnessMap: makeTex(rough, size, 1.5, 1.5, maxAniso),
     aoMap: makeTex(ao, size, 1.5, 1.5, maxAniso),
@@ -260,7 +267,7 @@ export function createRoofTextures(maxAniso = 4) {
   const baseN = createNormalMapFromHeight(macroH, size, 2.4);
   const detailN = createNormalMapFromHeight(microH, size, 1.1);
   return {
-    map: makeTex(albedo, size, 2, 2, maxAniso),
+    map: makeColorTex(albedo, size, 2, 2, maxAniso),
     normalMap: makeTex(blendNormals(baseN, detailN, 0.5), size, 2, 2, maxAniso),
     roughnessMap: makeTex(rough, size, 2, 2, maxAniso),
     aoMap: makeTex(ao, size, 2, 2, maxAniso),
@@ -408,7 +415,15 @@ export function createContactAOTexture() {
  * golden Himalayan sun disc, atmospheric Mie scattering halo, cumulus clouds,
  * Rayleigh zenith gradient, and warm green/earth lower-hemisphere ground bounce.
  */
-export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).normalize(), maxAniso = 4) {
+export function createHDRISkyTexture(
+  sunDir = new THREE.Vector3(-26, 11.2, -14).normalize(),
+  maxAniso = 4,
+  {
+    horRGB = [0.686, 0.835, 0.941],
+    midRGB = [0.22, 0.56, 0.86],
+    zenRGB = [0.08, 0.39, 0.76],
+  } = {}
+) {
   const width = 1024;
   const height = 512;
   const canvas = document.createElement('canvas');
@@ -423,10 +438,23 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
   const sy = sunDir.y / sLen;
   const sz = sunDir.z / sLen;
 
-  // Permanent crisp daylight blue sky matching reference photo (exact horizon match to FOG_COLOR = 0xa8d8f5)
-  const horR = 0.659;
-  const horG = 0.847;
-  const horB = 0.961;
+  // Orthonormal basis around the sun vector for seam-free radial crepuscular sun rays
+  const upX = Math.abs(sy) > 0.99 ? 1 : 0;
+  const upY = Math.abs(sy) > 0.99 ? 0 : 1;
+  const upZ = 0;
+  let tx = upY * sz - upZ * sy;
+  let ty = upZ * sx - upX * sz;
+  let tz = upX * sy - upY * sx;
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+  tx /= tLen;
+  ty /= tLen;
+  tz /= tLen;
+  const bx = sy * tz - sz * ty;
+  const by = sz * tx - sx * tz;
+  const bz = sx * ty - sy * tx;
+
+  // Crisp sunlit alpine horizon matched 1:1 to active distance fog
+  const [horR, horG, horB] = horRGB;
 
   for (let y = 0; y < height; y++) {
     const v = y / (height - 1);
@@ -435,19 +463,19 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
     const dy = Math.cos(phi); // +1 zenith, 0 horizon, -1 nadir
 
     const elev = clamp(dy, 0, 1);
-    const midT = Math.pow(smoothstep(elev / 0.30), 0.72);
+    const midT = Math.pow(smoothstep(elev / 0.32), 0.75);
     const zenithT = Math.pow(elev, 0.92);
 
-    // Reference photo palette: pale powder-blue horizon -> vivid azure mid-sky -> deep cerulean zenith
-    const skyR = lerp(lerp(horR, 0.14, midT), 0.015, zenithT);
-    const skyG = lerp(lerp(horG, 0.59, midT), 0.44, zenithT);
-    const skyB = lerp(lerp(horB, 0.88, midT), 0.79, zenithT);
+    // Clear alpine daylight palette: luminous mist horizon -> crisp azure -> deep cerulean zenith
+    const skyR = lerp(lerp(horR, midRGB[0], midT), zenRGB[0], zenithT);
+    const skyG = lerp(lerp(horG, midRGB[1], midT), zenRGB[1], zenithT);
+    const skyB = lerp(lerp(horB, midRGB[2], midT), zenRGB[2], zenithT);
 
-    // Fresh natural meadow green lower-hemisphere bounce for clean car reflections (zero orange shine)
+    // Warm sun-dappled meadow & dry earth lower-hemisphere bounce for authentic IBL ground fill
     const downT = clamp(-dy * 1.8, 0, 1);
-    const gndR = lerp(0.50, 0.24, downT);
-    const gndG = lerp(0.68, 0.38, downT);
-    const gndB = lerp(0.58, 0.26, downT);
+    const gndR = lerp(0.56, 0.32, downT);
+    const gndG = lerp(0.62, 0.35, downT);
+    const gndB = lerp(0.50, 0.24, downT);
 
     const lowCloudBand = Math.exp(-Math.pow((elev - 0.16) / 0.18, 2));
     const upperCloudBand = Math.exp(-Math.pow((elev - 0.46) / 0.26, 2));
@@ -462,10 +490,10 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
       if (dy >= 0) {
         const sunDot = Math.max(0, dx * sx + dy * sy + dz * sz);
 
-        // Clean crisp daylight atmospheric brightening around sun (zero orange tint)
-        const sunGlow = Math.pow(sunDot, 3.0) * (1 - smoothstep(elev / 0.65));
-        r = skyR + sunGlow * 0.14;
-        g = skyG + sunGlow * 0.14;
+        // Subtle natural bright-daylight forward scatter around the solar hemisphere
+        const sunGlow = Math.pow(sunDot, 3.0) * (1 - smoothstep(elev / 0.72));
+        r = skyR + sunGlow * 0.20;
+        g = skyG + sunGlow * 0.17;
         b = skyB + sunGlow * 0.10;
 
         // Layer 1: Big lush fluffy bright-white daytime cumulus clouds matching reference photo
@@ -480,7 +508,8 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
         if (density > 0.005) {
           // Crisp pure sunlit white cumulus tops with soft cool silver-blue lower undersides
           const topLight = clamp(smoothstep((crispEdge * 0.55 + billow * 0.45 + 0.18) / 0.85), 0, 1);
-          const sunKiss = 0.65 + 0.35 * Math.pow(sunDot, 1.5);
+          const sunKiss = 0.68 + 0.32 * Math.pow(sunDot, 1.5);
+          const rimGlow = Math.pow(sunDot, 5.0) * (1.0 - density * 0.42) * 0.20;
           const bellyShade = clamp(0.45 + 0.55 * smoothstep((billow + 0.30) / 0.70), 0, 1);
 
           // Cool powder-slate cloud shadows (matches photo!)
@@ -488,10 +517,10 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
           const darkG = lerp(0.72, 0.88, bellyShade);
           const darkB = lerp(0.81, 0.94, bellyShade);
 
-          // Bright pure sunlit white cloud tops
-          const litR = clamp(lerp(0.95, 1.00, topLight) * sunKiss + 0.08, 0, 1.0);
-          const litG = clamp(lerp(0.97, 1.00, topLight) * sunKiss + 0.08, 0, 1.0);
-          const litB = clamp(lerp(0.99, 1.00, topLight) * sunKiss + 0.08, 0, 1.0);
+          // Bright pure sunlit white cloud tops with subtle sun-facing silver-gold rim
+          const litR = clamp(lerp(0.95, 1.00, topLight) * sunKiss + 0.08 + rimGlow, 0, 1.0);
+          const litG = clamp(lerp(0.97, 1.00, topLight) * sunKiss + 0.08 + rimGlow * 0.95, 0, 1.0);
+          const litB = clamp(lerp(0.99, 1.00, topLight) * sunKiss + 0.08 + rimGlow * 0.82, 0, 1.0);
 
           const cR = lerp(darkR, litR, topLight);
           const cG = lerp(darkG, litG, topLight);
@@ -511,12 +540,29 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
           b = lerp(b, 1.00, cirrusDen * 0.68);
         }
 
-        // Pure crisp white daylight sun disc & clean soft scatter (zero orange glow)
-        const mie = Math.pow(sunDot, 12) * 0.14 + Math.pow(sunDot, 64) * 0.36;
+        // Baked natural bright-daylight solar disc, soft atmospheric halo & subtle radial sun rays (0 ms live GPU cost)
+        const mie = Math.pow(sunDot, 10) * 0.16 + Math.pow(sunDot, 48) * 0.38;
         const disc = smoothstep((sunDot - 0.9968) / 0.0018);
-        r += mie * 0.96 + disc * 1.25;
-        g += mie * 0.98 + disc * 1.25;
-        b += mie * 1.00 + disc * 1.22;
+
+        let rays = 0;
+        if (sunDot > 0.52) {
+          const uRay = dx * tx + dy * ty + dz * tz;
+          const vRay = dx * bx + dy * by + dz * bz;
+          const rayAng = Math.atan2(vRay, uRay);
+          // Irregular multi-harmonic rays mimicking sunlight filtering softly through alpine cloud gaps
+          const r1 = 0.5 + 0.5 * Math.cos(rayAng * 7.0 + 0.4);
+          const r2 = 0.5 + 0.5 * Math.sin(rayAng * 13.0 - 1.1);
+          const r3 = 0.5 + 0.5 * Math.cos(rayAng * 21.0 + 2.3);
+          const beamPattern = Math.pow(r1 * 0.48 + r2 * 0.34 + r3 * 0.18, 2.6);
+          const radialFade = smoothstep((sunDot - 0.52) / 0.40) * (1.0 - smoothstep((sunDot - 0.988) / 0.011));
+          const horizonFade = smoothstep(elev / 0.045);
+          const cloudGap = 1.0 - density * 0.55;
+          rays = beamPattern * radialFade * horizonFade * cloudGap * 0.16;
+        }
+
+        r += mie * 1.02 + rays * 1.00 + disc * 1.24;
+        g += mie * 0.98 + rays * 0.96 + disc * 1.20;
+        b += mie * 0.88 + rays * 0.86 + disc * 1.10;
 
         // Crisp distant alpine Himalayan peaks in cool slate-blue rock & pure white snow fading into blue haze
         if (elev < 0.26) {
@@ -569,6 +615,7 @@ export function createHDRISkyTexture(sunDir = new THREE.Vector3(-26, 11.2, -14).
   ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.encoding = THREE.sRGBEncoding;
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -592,6 +639,7 @@ export function createParticleTexture() {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
+  tex.encoding = THREE.sRGBEncoding;
   tex.needsUpdate = true;
   return tex;
 }
@@ -683,6 +731,7 @@ export function createVehicleWearMaps(maxAniso = 4) {
   }
 
   const mudOverlayMap = new THREE.CanvasTexture(c);
+  mudOverlayMap.encoding = THREE.sRGBEncoding;
   mudOverlayMap.wrapS = THREE.RepeatWrapping;
   mudOverlayMap.wrapT = THREE.ClampToEdgeWrapping;
   mudOverlayMap.anisotropy = Math.min(maxAniso, 4);
@@ -746,6 +795,7 @@ export function createRearGlassMudMap(maxAniso = 4) {
   ctx.globalCompositeOperation = 'source-over';
 
   const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
   tex.anisotropy = Math.min(maxAniso, 4);
   tex.needsUpdate = true;
   return tex;
@@ -816,6 +866,7 @@ export function createTireSidewallMap(maxAniso = 4) {
   drawArcText('ALL TERRAIN', size * 0.365, Math.PI - 0.72, 1);
 
   const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
   tex.anisotropy = Math.min(maxAniso, 4);
   tex.needsUpdate = true;
   return tex;
@@ -867,7 +918,7 @@ export function createMossyRockTextures(maxAniso = 4) {
   const baseN = createNormalMapFromHeight(macroH, size, 2.8);
   const detailN = createNormalMapFromHeight(microH, size, 1.7);
   return {
-    map: makeTex(albedo, size, 1, 1, maxAniso),
+    map: makeColorTex(albedo, size, 1, 1, maxAniso),
     normalMap: makeTex(blendNormals(baseN, detailN, 0.65), size, 1, 1, maxAniso),
     roughnessMap: makeTex(rough, size, 1, 1, maxAniso),
     aoMap: makeTex(ao, size, 1, 1, maxAniso),
@@ -900,6 +951,7 @@ export function createPuddleTexture() {
   }
   ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
+  tex.encoding = THREE.sRGBEncoding;
   tex.needsUpdate = true;
   return tex;
 }

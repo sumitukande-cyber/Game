@@ -40,6 +40,8 @@ import {
 import {
   FOG_HAZE_COLOR,
   FOG_HAZE_DENSITY,
+  FOREST_SKY_FOG_COLOR,
+  FOREST_SKY_FOG_DENSITY,
   FOREST_GRADE,
   computeTerrainTrailColor,
   generateDenseForestScatterSpecs,
@@ -56,8 +58,8 @@ import { mountEqualCountFixedStones } from './stonePlacer.js';
 
 const FOREST_WATER = -1.25;
 const FOREST_ROAD_HALF_W = 5.0;
-const FOREST_FOG_COLOR = FOG_HAZE_COLOR;
-const FOREST_FOG_DENSITY = FOG_HAZE_DENSITY;
+const FOREST_FOG_COLOR = FOREST_SKY_FOG_COLOR;
+const FOREST_FOG_DENSITY = FOREST_SKY_FOG_DENSITY;
 
 /** Winding shallow jungle river flowing directly beneath the Waterfall Arch (-10, -42) & East Rapids (96, 2). */
 const forestRiverZ = (x) => -24 + 26 * Math.sin((x - 18) / 55);
@@ -188,6 +190,7 @@ function createRedwoodBarkTexture(maxAniso = 4) {
   }
   ctx.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
   t.wrapS = THREE.RepeatWrapping;
   t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = maxAniso;
@@ -267,7 +270,6 @@ export function createDenseForestMap(scene, opts) {
   group.visible = false;
   scene.add(group);
 
-  const mudRoadModel = envModels.muddyRoad;
   const denseAssets = envModels.denseTerrain;
   const redwoodBarkTex = denseAssets ? denseAssets.barkTex : createRedwoodBarkTexture(maxAniso);
 
@@ -391,14 +393,19 @@ export function createDenseForestMap(scene, opts) {
     const micro = fbm2D(x * 0.06, z * 0.06, { octaves: 2, seed: 617 });
     const rdDist = nearRoad(x, z)[0];
 
-    // Vertex-blend mossy speckled forest soil toward warm packed dirt trail (matching dense-forest-terrain.html)
+    // Vertex-blend warm earthy mud trail into lush emerald mossy jungle floor right off the shoulder
     const tc = computeTerrainTrailColor(rdDist, FOREST_ROAD_HALF_W);
     const mudAmt = Math.max(mudPitFactor(x, z), nSmooth((FOREST_WATER + 0.95 - h) / 1.35) * 0.78);
+    const mossMask = nSmooth((rdDist - FOREST_ROAD_HALF_W + 0.05) / 2.6) * (1.0 - mudAmt * 0.72) * (1.0 - nSmooth((slope - 0.52) / 0.30) * 0.45) * (0.76 + micro * 0.24);
+    const trR = tc.r * 0.94, trG = tc.g * 0.80, trB = tc.b * 0.64;
+    const gr = nLerp(trR, 0.25, mossMask * 0.88);
+    const gg = nLerp(trG, 0.66, mossMask * 0.88);
+    const gb = nLerp(trB, 0.15, mossMask * 0.88);
     const slopeDark = nClamp(nSmooth((slope - 0.48) / 0.35) * 0.32 + forestRockyAt(x, z) * 0.14, 0, 0.42);
     const shade = (1.0 + micro * 0.08) * (1.0 - mudAmt * 0.24) * (1.0 - slopeDark * 0.85) * (0.16 + terrainAO[i] * 0.84);
-    col[i * 3] = tc.r * shade;
-    col[i * 3 + 1] = tc.g * shade;
-    col[i * 3 + 2] = tc.b * shade;
+    col[i * 3] = gr * shade;
+    col[i * 3 + 1] = gg * shade;
+    col[i * 3 + 2] = gb * shade;
   }
   tg.setAttribute('color', new THREE.BufferAttribute(col, 3));
   ensureUV2(tg);
@@ -411,16 +418,19 @@ export function createDenseForestMap(scene, opts) {
   forestSoilTex.needsUpdate = true;
 
   const landMat = new THREE.MeshStandardMaterial({
-    color: 0xbfb09a,
+    color: 0xd4dfd0,
     vertexColors: true,
     map: forestSoilTex,
+    normalMap: terrainTex ? terrainTex.normalMap : null,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: terrainTex ? terrainTex.roughnessMap : null,
     roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.16,
+    envMapIntensity: 0.24,
   });
-  applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.055 });
+  applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.06, snowHeight: 25.0, snowBand: 4.5 });
   const land = new THREE.Mesh(tg, landMat);
-  land.receiveShadow = false;
+  land.receiveShadow = true;
   group.add(land);
 
   // ── 3. Photorealistic flowing jungle river & rapids water ──
@@ -452,87 +462,53 @@ export function createDenseForestMap(scene, opts) {
     water.uniforms.uHasReflection.value = 0.0;
   }
 
-  // ── 4. Uploaded muddy_road_tile.glb PBR material harmonized with dense-forest trail ──
-  const ROAD_COLS = (mudRoadModel && mudRoadModel.crossProfile) || [[-1.0, 0.04], [-0.52, 0.02], [0.0, 0.14], [0.52, 0.02], [1.0, 0.04]];
-  const roadMat = new THREE.MeshStandardMaterial({
-    color: FOREST_GRADE.light,
-    map: mudRoadModel ? mudRoadModel.map : null,
-    normalMap: mudRoadModel ? mudRoadModel.normalMap : null,
-    normalScale: new THREE.Vector2(0.28, 0.28),
-    roughnessMap: mudRoadModel ? mudRoadModel.roughnessMap : null,
-    alphaMap: mudRoadModel ? mudRoadModel.alphaMap : null,
-    roughness: 0.78,
-    metalness: 0.04,
-    envMapIntensity: 0.36,
+  // ── 4. Standing glossy brown mud bog puddle planes inside every mud pit (flush on unified terrain) ──
+  const bogPuddleMat = new THREE.MeshStandardMaterial({
+    map: puddleMap,
+    color: 0x382a1e,
     transparent: true,
+    opacity: 0.78,
+    roughness: 0.07,
+    metalness: 0.26,
+    envMapIntensity: 1.50,
     depthWrite: false,
-    alphaTest: 0.03,
-    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
-  });
-  curves.forEach((c, n) => {
-    const cols = ROAD_COLS.length;
-    const v = [], uv = [], ix = [];
-    let dist = 0;
-    c.forEach((p, i) => {
-      if (i) dist += Math.hypot(p.x - c[i - 1].x, p.z - c[i - 1].z);
-      const a = c[Math.max(0, i - 1)];
-      const b = c[Math.min(c.length - 1, i + 1)];
-      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-      const nx = -(b.z - a.z) / l;
-      const nz = (b.x - a.x) / l;
-      for (let ci = 0; ci < cols; ci++) {
-        const [lat, lift] = ROAD_COLS[ci];
-        const x = p.x + nx * lat * FOREST_ROAD_HALF_W;
-        const z = p.z + nz * lat * FOREST_ROAD_HALF_W;
-        v.push(x, hAt(x, z) + lift + n * 0.004, z);
-        uv.push(ci / (cols - 1), dist / 8.0);
-      }
-      if (i) {
-        const row = i * cols;
-        const prev = (i - 1) * cols;
-        for (let ci = 0; ci < cols - 1; ci++) {
-          const p0 = prev + ci, p1 = p0 + 1, c0 = row + ci, c1 = c0 + 1;
-          ix.push(p0, p1, c0, p1, c1, c0);
-        }
-      }
-    });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    ensureUV2(g);
-    g.setIndex(ix);
-    g.computeVertexNormals();
-    const m = new THREE.Mesh(g, roadMat);
-    m.receiveShadow = true;
-    m.frustumCulled = false;
-    m.renderOrder = 1;
-    group.add(m);
-  });
-
-  // Standing glossy brown mud bog puddle planes inside every mud pit
-  const bogPuddleMat = new THREE.MeshStandardMaterial({
-    map: puddleMap,
-    color: FOREST_GRADE.dark,
-    transparent: true,
-    opacity: 0.64,
-    roughness: 0.14,
-    metalness: 0.18,
-    envMapIntensity: 0.85,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
   });
   const bogGeo = new THREE.CircleGeometry(1, 20);
   bogGeo.rotateX(-Math.PI / 2);
   FOREST_MUD_PITS.forEach(([cx, cz, r]) => {
     const m = new THREE.Mesh(bogGeo, bogPuddleMat);
-    m.position.set(cx, hAt(cx, cz) + 0.14, cz);
+    m.position.set(cx, hAt(cx, cz) + 0.035, cz);
     m.scale.set(r * 0.72, 1, r * 0.58);
     group.add(m);
+  });
+
+  // Scatter smaller standing mud puddles on damp forest trail bends & stream approaches
+  const forestRoadPuddles = [];
+  const puddleRng = makeRng(5197);
+  curves.forEach((c) => {
+    for (let i = 10; i < c.length - 10; i += 14) {
+      const p = c[i];
+      if (isInMudPit(p.x, p.z)) continue;
+      const rDist = Math.abs(p.z - forestRiverZ(p.x));
+      const h = hAt(p.x, p.z);
+      if (h > FOREST_WATER + 0.14 && (rDist < 42 || h < FOREST_WATER + 2.35)) {
+        const px = p.x + (puddleRng() - 0.5) * 3.0;
+        const pz = p.z + (puddleRng() - 0.5) * 3.0;
+        const ph = hAt(px, pz);
+        if (ph < FOREST_WATER + 0.12) continue;
+        const rx = 2.0 + puddleRng() * 1.9;
+        const rz = 1.6 + puddleRng() * 1.5;
+        forestRoadPuddles.push({ x: px, z: pz, r: Math.max(rx, rz) });
+        const pm = new THREE.Mesh(bogGeo, bogPuddleMat);
+        pm.position.set(px, ph + 0.03, pz);
+        pm.rotation.y = puddleRng() * Math.PI;
+        pm.scale.set(rx, 1, rz);
+        group.add(pm);
+      }
+    }
   });
 
   // ── 5. Hero Mossy Waterfall Rock Arch spanning (-10, -42) (Image 1!) ──
@@ -703,14 +679,15 @@ export function createDenseForestMap(scene, opts) {
         ? new THREE.InstancedMesh(treeAsset.leafGeo, treeAsset.leafMat, cnt)
         : null;
       const midM = new THREE.InstancedMesh(treeAsset.lodGeo, treeAsset.lodMat, cnt);
-      trunkM.castShadow = false;
-      trunkM.receiveShadow = false;
+      trunkM.castShadow = !isLowRam;
+      trunkM.receiveShadow = true;
       trunkM.frustumCulled = false;
       trunkM.visible = false;
       group.add(trunkM, midM);
       if (folM) {
-        folM.castShadow = false;
-        folM.receiveShadow = false;
+        folM.castShadow = !isLowRam;
+        folM.receiveShadow = true;
+        if (treeAsset.depthMat) folM.customDepthMaterial = treeAsset.depthMat;
         folM.frustumCulled = false;
         folM.visible = false;
         group.add(folM);
@@ -776,23 +753,24 @@ export function createDenseForestMap(scene, opts) {
     bounds: [-325, 325, -325, 325],
     waterLevel: FOREST_WATER,
     minAboveWater: 0.14,
-    maxAlt: 58,
+    maxAlt: 27,
     roadHalfW: FOREST_ROAD_HALF_W,
     hAt,
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
     skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 11.5 || Math.hypot(px + 10, pz + 42) < 14.5,
     densityScale: qScale,
     pineStep: 5.1,
-    fernSmallStep: 2.25,
-    fernTallStep: 4.7,
+    fernSmallStep: 1.75,
+    fernTallStep: 3.7,
     rockStep: 11.5,
     logStep: 17.5,
     maxPines: 5400,
-    maxFernsSmall: 15500,
-    maxFernsTall: 3500,
+    maxFernsSmall: 20500,
+    maxFernsTall: 5200,
+    maxGrassTufts: isLowEnd ? 4000 : (isMobile ? 6600 : 10800),
     maxRocks: 500,
     maxLogs: 220,
-    roadsideDensity: 0.80,
+    roadsideDensity: 0.92,
     seed: 7801,
   });
   const forestDenseField = mountDenseForestChunkedWorld(group, {
@@ -803,16 +781,19 @@ export function createDenseForestMap(scene, opts) {
     chunkSize: 72,
     pineLodDist: isLowEnd ? 92 : (isMobile ? 115 : 138),
     pineDist: isLowEnd ? 265 : (isMobile ? 320 : 385),
-    fernSmallDist: isLowEnd ? 78 : (isMobile ? 96 : 118),
-    fernTallDist: isLowEnd ? 122 : (isMobile ? 148 : 176),
+    fernSmallDist: isLowEnd ? 84 : (isMobile ? 106 : 132),
+    fernTallDist: isLowEnd ? 128 : (isMobile ? 156 : 186),
+    grassDist: isLowEnd ? 58 : (isMobile ? 76 : 104),
     propDist: isLowEnd ? 135 : (isMobile ? 165 : 195),
     registerSolidLogs: true,
     stoneModels,
+    contactAOMat,
+    castSh: !isLowRam,
   });
 
   // ── 8. Overhead drooping jungle liana vines spanning narrow muddy trails (Image 2!) ──
   const vineGeo = buildVineCurtainGeo();
-  const vineMat = new THREE.MeshStandardMaterial({ color: 0x56643c, roughness: 0.92, metalness: 0.0 });
+  const vineMat = new THREE.MeshStandardMaterial({ color: 0x3b6e28, roughness: 0.88, metalness: 0.0 });
   const canopyAnchors = [...rwItems, ...brItems, ...forestDenseSpec.pines.slice(0, 800)];
   const vinePts = [];
   curves.forEach((c) => {
@@ -946,10 +927,11 @@ export function createDenseForestMap(scene, opts) {
     tallFraction: 0.08,
     embedRatio: 0.24,
     maxFootprint: 2.5,
-    castShadow: false,
+    castShadow: !isLowRam,
     receiveShadow: true,
     tintSpread: 0.12,
     solid,
+    contactAOMat,
   });
 
   // Old sun shafts & floating spores removed for clean misty dense-forest fog atmosphere
@@ -973,6 +955,7 @@ export function createDenseForestMap(scene, opts) {
     ctx.closePath();
     ctx.fill();
     const t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
     t.anisotropy = maxAniso;
     return t;
   };
@@ -1084,31 +1067,35 @@ export function createDenseForestMap(scene, opts) {
 
   // ── 11. Physics queries (exact surface, mud pits, water depth & non-negative terrain bumps) ──
   const waterDepthAt = (px, pz) => Math.max(0, FOREST_WATER - Math.max(hAt(px, pz), FOREST_WATER - 1.25));
+  function isForestRoadPuddleAt(px, pz) {
+    for (let i = 0; i < forestRoadPuddles.length; i++) {
+      const p = forestRoadPuddles[i];
+      const dx = px - p.x;
+      const dz = pz - p.z;
+      if (dx * dx + dz * dz < p.r * p.r) return true;
+    }
+    return false;
+  }
   function surfaceAt(px, pz) {
-    if (isInMudPit(px, pz)) return 'mud';
+    if (isInMudPit(px, pz) || isForestRoadPuddleAt(px, pz)) return 'mud';
     const th = hAt(px, pz);
-    if (th < FOREST_WATER + 0.65 && th >= FOREST_WATER - 0.35) return 'mud';
+    if (th < FOREST_WATER + 0.72 && th >= FOREST_WATER - 0.35) return 'mud';
     const rd = nearRoad(px, pz)[0];
     if (forestRockyAt(px, pz) > 0.62 && rd > FOREST_ROAD_HALF_W + 1.5) return 'rocky';
     if (rd <= FOREST_ROAD_HALF_W + 1.2) return 'road';
     if (rd <= FOREST_ROAD_HALF_W + 5.5) return 'gravel';
     return 'grass';
   }
-  function roadCrownLift(rd) {
-    const lat = nClamp(rd / FOREST_ROAD_HALF_W, 0, 1);
-    if (lat <= 0.52) return nLerp(0.10, 0.02, lat / 0.52);
-    return nLerp(0.02, 0.04, (lat - 0.52) / 0.48);
-  }
   const groundAt = (px, pz) => {
     const th = Math.max(hAt(px, pz), FOREST_WATER - 1.15);
     const rd = nearRoad(px, pz)[0];
     const rough = forestRockyAt(px, pz);
     const bump = Math.max(0, fbm2D(px * 0.35, pz * 0.35, { octaves: 2, seed: 809 }));
-    // Silky-smooth low-amplitude terrain undulation (eliminates jerky off-road bouncing)
+    // Silky-smooth low-amplitude terrain undulation flush with the unified terrain mesh
     const offBump = bump * (0.005 + 0.018 * rough);
     if (rd <= FOREST_ROAD_HALF_W + 1.2) {
       const sb = rd <= FOREST_ROAD_HALF_W ? 1 : 1 - nSmooth((rd - FOREST_ROAD_HALF_W) / 1.2);
-      return th + Math.max((roadCrownLift(rd) + 0.02) * sb, offBump * (1 - sb));
+      return th + offBump * (1 - sb);
     }
     return th + offBump;
   };
@@ -1137,6 +1124,7 @@ export function createDenseForestMap(scene, opts) {
     woodTex: { map: redwoodBarkTex, normalMap: null },
     isLowEnd,
     seed: 9419,
+    contactAOMat,
   });
 
   // ── 12. Pre-rendered 130x130 offscreen minimap bitmap ──
