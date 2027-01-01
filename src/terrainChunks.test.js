@@ -90,10 +90,10 @@ import {
 
 test('buildOpaquePineFarLodGeometry produces lightweight opaque vertex-colored conifer cones', () => {
   const g = buildOpaquePineFarLodGeometry();
-  // 3 cones * 7 radial segments * 3 verts = 63 verts (21 opaque tris, zero alphaTest)
-  assert.equal(g.attributes.position.count, 63);
-  assert.ok(g.attributes.normal.count === 63);
-  assert.ok(g.attributes.color.count === 63);
+  // 3 scalloped tiers * 4 lobes * 4 tris (upper + underside) * 3 verts = 144 verts (48 opaque FrontSide tris, zero alphaTest)
+  assert.equal(g.attributes.position.count, 144);
+  assert.equal(g.attributes.normal.count, 144);
+  assert.equal(g.attributes.color.count, 144);
   assert.equal(g.attributes.uv, undefined);
   g.computeBoundingBox();
   assert.ok(g.boundingBox.max.y > 24 && g.boundingBox.min.y > 5);

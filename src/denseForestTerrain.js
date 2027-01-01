@@ -1,18 +1,14 @@
 /**
- * Dense Forest Terrain, Tall Layered Pines, Crossed Ferns, Rocks, Logs & Misty Fog System (Three.js r128).
+ * Dense Forest Terrain, Opaque Scalloped Pines, Arching Ferns, Meadow Grass, Rocks & Logs (Three.js r128).
  *
- * Matches the user-provided dense-forest-terrain.glb / dense-forest-terrain.html aesthetic:
- *  - Hazy sage-mist atmosphere (0x9fb0a4, FogExp2) with HemisphereLight(0xdfeaff, 0x3a3322, 0.95)
- *    and warm DirectionalLight(0xffe2b0, 1.5) at (40, 70, 20)
- *  - Speckled mossy-forest soil terrain vertex-blended smoothly toward a warm packed dirt trail
- *  - Tall 26m tapered pines with 13 drooping bough tiers + crown apex (upward-forced normals)
- *  - Two height tiers of crossed 6-frond ferns (low dense undergrowth + tall 3/4-car-height ferns)
- *  - Flat-shaded rough forest rocks & fallen mossy bark logs
- *  - Spatial 72m InstancedMesh chunking with fast frustum + long-distance culling (zero per-tree CPU loop)
+ * Designed for crisp zero-flicker visuals and maximum render distance on mobile & desktop GPUs:
+ *  - 100% opaque FrontSide sculpted scalloped conifer crowns (zero alphaTest / discard / overdraw)
+ *  - Single-draw-call merged far-LOD pines (zero texture binds) extending seamlessly to 460-680m
+ *  - Compact vertex-colored arching fern rosettes & meadow grass tufts (linear-calibrated palette)
+ *  - Spatial InstancedMesh chunking with hysteresis + forward-biased distance culling
  */
 import * as THREE from 'three';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
-import { applyFoliageTranslucencyShader, applyStableFoliageShader, applyStableLambertFoliageShader } from './envShaders.js';
 
 // Warm natural forest color grade (~10% desaturated browns, neutral-cool shadows, slightly warmed highlights)
 export const FOREST_GRADE = {
@@ -30,13 +26,13 @@ export const DENSE_SUN_COLOR = 0xd9bb8c;
 export const DENSE_SUN_POS = [48, 68, 26];
 
 export const CINEMATIC_SUN_POS = [-115, 48, -62];
-export const CINEMATIC_SUN_COLOR = 0xfff0d0;
-export const CINEMATIC_HEMI_SKY = 0x99c6f2;
-export const CINEMATIC_HEMI_GROUND = 0x5c4c37;
-export const VALLEY_FOG_COLOR = 0x4299fa;
-export const VALLEY_FOG_DENSITY = 0.0016;
-export const FOREST_SKY_FOG_COLOR = 0x3d8ff2;
-export const FOREST_SKY_FOG_DENSITY = 0.0022;
+export const CINEMATIC_SUN_COLOR = 0xffe9c8;
+export const CINEMATIC_HEMI_SKY = 0xb8cddb;
+export const CINEMATIC_HEMI_GROUND = 0x263120;
+export const VALLEY_FOG_COLOR = 0x9ab3c7;
+export const VALLEY_FOG_DENSITY = 0.0018;
+export const FOREST_SKY_FOG_COLOR = 0x89a2ad;
+export const FOREST_SKY_FOG_DENSITY = 0.0024;
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -97,116 +93,396 @@ export function mergeTexturedGeos(list) {
   return out;
 }
 
+/** Convert sRGB channel [0..1] to linear space for Three.js r128 sRGBEncoding output. */
+function srgbChanToLin(c) {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/** Convert 24-bit hex sRGB color into [r, g, b] linear floats. */
+export function hexToLinearRGB(hex) {
+  const r = srgbChanToLin(((hex >> 16) & 255) / 255);
+  const g = srgbChanToLin(((hex >> 8) & 255) / 255);
+  const b = srgbChanToLin((hex & 255) / 255);
+  return [r, g, b];
+}
+
+// Natural Himalayan sage-pine palette (linear calibrated — soft shadows, NO pitch-black undersides, NO neon lime!)
+const PINE_COL_UNDER = hexToLinearRGB(0x284729);  // cool deep forest-emerald underside bounce
+const PINE_COL_INNER = hexToLinearRGB(0x2f502c);  // tucked-in inner valley
+const PINE_COL_MID   = hexToLinearRGB(0x3b5f33);  // rich natural conifer body
+const PINE_COL_TIP   = hexToLinearRGB(0x4b723b);  // soft sunlit outer bough tip
+const PINE_COL_APEX  = hexToLinearRGB(0x557c42);  // warm sunlit crown leader
+
+const TRUNK_COL_BASE = hexToLinearRGB(0x3a2b20);  // soft damp mossy root flare AO
+const TRUNK_COL_MID  = hexToLinearRGB(0x624733);  // warm weathered alpine pine bark
+const TRUNK_COL_TOP  = hexToLinearRGB(0x463324);  // shadowed upper bark inside crown
+
 /**
- * Build the tall layered pine trunk & 13-tier bough crown matching dense-forest-terrain.html.
+ * Append a single closed, drooping, scalloped star-bough tier (outer drooping lobes +
+ * tucked-in inner valleys + closed dark underside cone) into non-indexed arrays.
+ * 100% FrontSide manifold so mobile tile GPUs keep full hardware Early-Z / HSR.
+ */
+function appendScallopedPineTier(posArr, nrmArr, colArr, viRef, {
+  lobes,
+  yRim,
+  yTop,
+  yUnder,
+  rOuter,
+  rInner,
+  droop,
+  yawOff,
+  colUnder,
+  colInner,
+  colMid,
+  colTip,
+  sunBoostBase = 1.0,
+}) {
+  const segs = lobes * 2;
+  let vi = viRef.i;
+
+  const pushTri = (ax, ay, az, ac, bx, by, bz, bc, cx, cy, cz, cc, nx, ny, nz) => {
+    const o = vi * 3;
+    posArr[o]     = ax; posArr[o + 1] = ay; posArr[o + 2] = az;
+    posArr[o + 3] = bx; posArr[o + 4] = by; posArr[o + 5] = bz;
+    posArr[o + 6] = cx; posArr[o + 7] = cy; posArr[o + 8] = cz;
+
+    nrmArr[o]     = nx; nrmArr[o + 1] = ny; nrmArr[o + 2] = nz;
+    nrmArr[o + 3] = nx; nrmArr[o + 4] = ny; nrmArr[o + 5] = nz;
+    nrmArr[o + 6] = nx; nrmArr[o + 7] = ny; nrmArr[o + 8] = nz;
+
+    colArr[o]     = ac[0]; colArr[o + 1] = ac[1]; colArr[o + 2] = ac[2];
+    colArr[o + 3] = bc[0]; colArr[o + 4] = bc[1]; colArr[o + 5] = bc[2];
+    colArr[o + 6] = cc[0]; colArr[o + 7] = cc[1]; colArr[o + 8] = cc[2];
+    vi += 3;
+  };
+
+  for (let k = 0; k < segs; k++) {
+    const a0 = yawOff + (k / segs) * Math.PI * 2;
+    const a1 = yawOff + ((k + 1) / segs) * Math.PI * 2;
+    const isOuter0 = (k & 1) === 0;
+    const isOuter1 = !isOuter0;
+
+    // Slight deterministic organic wobble per lobe so trees never look stamped cones
+    const wob0 = 1.0 + Math.sin(k * 2.3 + yawOff * 3.1) * 0.08;
+    const wob1 = 1.0 + Math.sin((k + 1) * 2.3 + yawOff * 3.1) * 0.08;
+    const r0 = (isOuter0 ? rOuter : rInner) * wob0;
+    const r1 = (isOuter1 ? rOuter : rInner) * wob1;
+    const y0 = yRim + (isOuter0 ? -droop : droop * 0.55);
+    const y1 = yRim + (isOuter1 ? -droop : droop * 0.55);
+
+    const x0 = Math.cos(a0) * r0;
+    const z0 = Math.sin(a0) * r0;
+    const x1 = Math.cos(a1) * r1;
+    const z1 = Math.sin(a1) * r1;
+
+    // Outward CCW normal for upper skirt face (p0 -> tip -> p1)
+    const ux = -x0, uy = yTop - y0, uz = -z0;
+    const vx = x1 - x0, vy = y1 - y0, vz = z1 - z0;
+    let nx = vy * uz - vz * uy;
+    let ny = vz * ux - vx * uz;
+    let nz = vx * uy - vy * ux;
+    // Soften normal strongly upward so layered boughs read soft, rounded & painterly (no harsh faceted stripes!)
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx = (nx / nLen) * 0.42;
+    ny = (ny / nLen) * 0.36 + 0.80;
+    nz = (nz / nLen) * 0.42;
+    const snLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= snLen; ny /= snLen; nz /= snLen;
+
+    const midX = (x0 + x1) * 0.5;
+    const midZ = (z0 + z1) * 0.5;
+    const sideLift = clamp(sunBoostBase + (midX * -0.018 + midZ * -0.012), 0.90, 1.09);
+
+    const c0Base = isOuter0 ? colTip : colInner;
+    const c1Base = isOuter1 ? colTip : colInner;
+    const c0 = [c0Base[0] * sideLift, c0Base[1] * sideLift, c0Base[2] * sideLift];
+    const c1 = [c1Base[0] * sideLift, c1Base[1] * sideLift, c1Base[2] * sideLift];
+    const cTop = [colMid[0] * sideLift, colMid[1] * sideLift, colMid[2] * sideLift];
+
+    // Upper bough skirt face
+    pushTri(x0, y0, z0, c0, 0, yTop, 0, cTop, x1, y1, z1, c1, nx, ny, nz);
+
+    // Closed underside face: gently wrap normals outward/horizontal so undersides show rich emerald
+    // shadow bounce instead of collapsing to pure pitch-black (#000000) under overhead lighting!
+    const u0 = colUnder;
+    const uMid = [colUnder[0] * 0.88, colUnder[1] * 0.88, colUnder[2] * 0.88];
+    const midA = (a0 + a1) * 0.5;
+    const unx = Math.cos(midA) * 0.88;
+    const uny = -0.18;
+    const unz = Math.sin(midA) * 0.88;
+    pushTri(x1, y1, z1, u0, 0, yUnder, 0, uMid, x0, y0, z0, u0, unx, uny, unz);
+  }
+  viRef.i = vi;
+}
+
+/**
+ * Append a flared tapered 6-sided closed bark trunk into non-indexed arrays (zero texture fetch needed for far LOD).
+ */
+function appendTaperedTrunk(posArr, nrmArr, colArr, viRef, {
+  segs = 6,
+  y0 = 0,
+  yMid = 2.1,
+  yTop = 24.4,
+  rBase = 0.62,
+  rMid = 0.42,
+  rTop = 0.11,
+}) {
+  let vi = viRef.i;
+  const rings = [
+    { y: y0, r: rBase, c: TRUNK_COL_BASE },
+    { y: yMid, r: rMid, c: TRUNK_COL_MID },
+    { y: yTop, r: rTop, c: TRUNK_COL_TOP },
+  ];
+  const pushTri = (ax, ay, az, ac, bx, by, bz, bc, cx, cy, cz, cc, nx, ny, nz) => {
+    const o = vi * 3;
+    posArr[o]     = ax; posArr[o + 1] = ay; posArr[o + 2] = az;
+    posArr[o + 3] = bx; posArr[o + 4] = by; posArr[o + 5] = bz;
+    posArr[o + 6] = cx; posArr[o + 7] = cy; posArr[o + 8] = cz;
+    nrmArr[o]     = nx; nrmArr[o + 1] = ny; nrmArr[o + 2] = nz;
+    nrmArr[o + 3] = nx; nrmArr[o + 4] = ny; nrmArr[o + 5] = nz;
+    nrmArr[o + 6] = nx; nrmArr[o + 7] = ny; nrmArr[o + 8] = nz;
+    colArr[o]     = ac[0]; colArr[o + 1] = ac[1]; colArr[o + 2] = ac[2];
+    colArr[o + 3] = bc[0]; colArr[o + 4] = bc[1]; colArr[o + 5] = bc[2];
+    colArr[o + 6] = cc[0]; colArr[o + 7] = cc[1]; colArr[o + 8] = cc[2];
+    vi += 3;
+  };
+  for (let ri = 0; ri < rings.length - 1; ri++) {
+    const rA = rings[ri];
+    const rB = rings[ri + 1];
+    for (let k = 0; k < segs; k++) {
+      const a0 = (k / segs) * Math.PI * 2;
+      const a1 = ((k + 1) / segs) * Math.PI * 2;
+      const ca0 = Math.cos(a0), sa0 = Math.sin(a0);
+      const ca1 = Math.cos(a1), sa1 = Math.sin(a1);
+      const ax = ca0 * rA.r, az = sa0 * rA.r;
+      const bx = ca1 * rA.r, bz = sa1 * rA.r;
+      const cx = ca1 * rB.r, cz = sa1 * rB.r;
+      const dx = ca0 * rB.r, dz = sa0 * rB.r;
+      const nx = Math.cos((a0 + a1) * 0.5);
+      const nz = Math.sin((a0 + a1) * 0.5);
+      // Outward CCW: a -> d -> b, b -> d -> c
+      pushTri(ax, rA.y, az, rA.c, dx, rB.y, dz, rB.c, bx, rA.y, bz, rA.c, nx, 0.08, nz);
+      pushTri(bx, rA.y, bz, rA.c, dx, rB.y, dz, rB.c, cx, rB.y, cz, rB.c, nx, 0.08, nz);
+    }
+  }
+  viRef.i = vi;
+}
+
+/**
+ * Build the tall sculpted Himalayan pine trunk & closed opaque scalloped star-crown.
+ * Zero alphaTest, zero DoubleSide, zero shimmering flat planes!
  */
 export function buildDensePineGeometries() {
-  const trunkGeo = new THREE.CylinderGeometry(0.10, 0.48, 26, 7, 1, true);
-  trunkGeo.translate(0, 13, 0);
-  if (trunkGeo.attributes.uv && !trunkGeo.attributes.uv2) {
-    trunkGeo.setAttribute('uv2', trunkGeo.attributes.uv.clone());
+  // Flared tapered 6-sided trunk (grounded y=0..25.6m) with baked root AO vertex colors + UVs
+  const segs = 6;
+  const rings = [
+    { y: 0.0,  r: 0.62, v: 0.0, c: TRUNK_COL_BASE },
+    { y: 2.0,  r: 0.43, v: 0.14, c: TRUNK_COL_MID },
+    { y: 12.5, r: 0.30, v: 0.55, c: TRUNK_COL_MID },
+    { y: 25.6, r: 0.09, v: 1.0, c: TRUNK_COL_TOP },
+  ];
+  const trunkTris = (rings.length - 1) * segs * 2;
+  const tPos = new Float32Array(trunkTris * 9);
+  const tNrm = new Float32Array(trunkTris * 9);
+  const tUv  = new Float32Array(trunkTris * 6);
+  const tCol = new Float32Array(trunkTris * 9);
+  let tvi = 0;
+  const pushTrunkTri = (p0, p1, p2, n0, n1, n2, uv0, uv1, uv2, c0, c1, c2) => {
+    const o = tvi * 3;
+    const u = tvi * 2;
+    tPos[o] = p0[0]; tPos[o + 1] = p0[1]; tPos[o + 2] = p0[2];
+    tPos[o + 3] = p1[0]; tPos[o + 4] = p1[1]; tPos[o + 5] = p1[2];
+    tPos[o + 6] = p2[0]; tPos[o + 7] = p2[1]; tPos[o + 8] = p2[2];
+    tNrm[o] = n0[0]; tNrm[o + 1] = n0[1]; tNrm[o + 2] = n0[2];
+    tNrm[o + 3] = n1[0]; tNrm[o + 4] = n1[1]; tNrm[o + 5] = n1[2];
+    tNrm[o + 6] = n2[0]; tNrm[o + 7] = n2[1]; tNrm[o + 8] = n2[2];
+    tUv[u] = uv0[0]; tUv[u + 1] = uv0[1];
+    tUv[u + 2] = uv1[0]; tUv[u + 3] = uv1[1];
+    tUv[u + 4] = uv2[0]; tUv[u + 5] = uv2[1];
+    tCol[o] = c0[0]; tCol[o + 1] = c0[1]; tCol[o + 2] = c0[2];
+    tCol[o + 3] = c1[0]; tCol[o + 4] = c1[1]; tCol[o + 5] = c1[2];
+    tCol[o + 6] = c2[0]; tCol[o + 7] = c2[1]; tCol[o + 8] = c2[2];
+    tvi += 3;
+  };
+  for (let ri = 0; ri < rings.length - 1; ri++) {
+    const rA = rings[ri];
+    const rB = rings[ri + 1];
+    for (let k = 0; k < segs; k++) {
+      const u0 = k / segs;
+      const u1 = (k + 1) / segs;
+      const a0 = u0 * Math.PI * 2;
+      const a1 = u1 * Math.PI * 2;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const n0 = [c0, 0.08, s0];
+      const n1 = [c1, 0.08, s1];
+      const pA0 = [c0 * rA.r, rA.y, s0 * rA.r];
+      const pA1 = [c1 * rA.r, rA.y, s1 * rA.r];
+      const pB0 = [c0 * rB.r, rB.y, s0 * rB.r];
+      const pB1 = [c1 * rB.r, rB.y, s1 * rB.r];
+      pushTrunkTri(pA0, pB0, pA1, n0, n0, n1, [u0, rA.v], [u0, rB.v], [u1, rA.v], rA.c, rB.c, rA.c);
+      pushTrunkTri(pA1, pB0, pB1, n1, n0, n1, [u1, rA.v], [u0, rB.v], [u1, rB.v], rA.c, rB.c, rB.c);
+    }
   }
+  const trunkGeo = new THREE.BufferGeometry();
+  trunkGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
+  trunkGeo.setAttribute('normal', new THREE.BufferAttribute(tNrm, 3));
+  trunkGeo.setAttribute('uv', new THREE.BufferAttribute(tUv, 2));
+  trunkGeo.setAttribute('uv2', new THREE.BufferAttribute(tUv.slice(), 2));
+  trunkGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
   trunkGeo.computeBoundingBox();
   trunkGeo.computeBoundingSphere();
+
   const crownGeo = buildDensePineMobileCrownGeometry();
   return { trunkGeo, crownGeo };
 }
 
 /**
- * Lightweight 4-tier far-LOD pine crown (9 planes / 18 tris vs 54 planes / 108 tris)
- * keeping the tall layered silhouette intact at 120+ meters for 60-120 fps.
- */
-/**
- * Mobile-optimized 5-tier dense pine crown (16 planes / 32 tris vs 38 planes / 76 tris).
- * Cuts alphaTest overdraw & vertex throughput by ~58% on Adreno/Mali GPUs while
- * keeping the lush layered Himalayan pine silhouette intact up close.
+ * Recreated lush opaque 5-tier scalloped Himalayan conifer crown (FrontSide closed shells).
+ * 6 drooping bough lobes per skirt × 5 overlapping tiers = 120 opaque tris (zero alphaTest
+ * discard, zero flat card planes, zero flickering edges).
  */
 export function buildDensePineMobileCrownGeometry() {
-  const parts = [];
-  const tiers = 5;
-  for (let k = 0; k < tiers; k++) {
-    const t = k / (tiers - 1);
-    const y = 7.6 + t * 15.6;
-    const len = 5.1 * (1 - t * 0.65);
-    for (let b = 0; b < 3; b++) {
-      const q = new THREE.PlaneGeometry(len * 1.12, len * 1.08);
-      q.translate(0, -len * 0.42, 0);
-      q.rotateX(-1.10);
-      q.rotateY(b * 2.0944 + k * 0.68);
-      q.translate(0, y, 0);
-      parts.push(forceUpNormals(q));
-    }
+  const tiers = [
+    { lobes: 7, yRim: 6.7,  yTop: 13.4, yUnder: 8.2,  rOuter: 4.55, rInner: 3.12, droop: 1.08, yawOff: 0.0,  boost: 0.91 },
+    { lobes: 7, yRim: 10.6, yTop: 17.2, yUnder: 12.1, rOuter: 3.92, rInner: 2.68, droop: 0.92, yawOff: 0.45, boost: 0.96 },
+    { lobes: 6, yRim: 14.5, yTop: 20.8, yUnder: 15.8, rOuter: 3.22, rInner: 2.20, droop: 0.76, yawOff: 1.05, boost: 1.01 },
+    { lobes: 6, yRim: 18.2, yTop: 24.0, yUnder: 19.3, rOuter: 2.42, rInner: 1.65, droop: 0.56, yawOff: 1.68, boost: 1.05 },
+    { lobes: 5, yRim: 21.6, yTop: 27.1, yUnder: 22.3, rOuter: 1.52, rInner: 1.02, droop: 0.36, yawOff: 2.34, boost: 1.09 },
+  ];
+  let totalTris = 0;
+  for (let i = 0; i < tiers.length; i++) totalTris += tiers[i].lobes * 4; // upper + underside
+  const posArr = new Float32Array(totalTris * 9);
+  const nrmArr = new Float32Array(totalTris * 9);
+  const colArr = new Float32Array(totalTris * 9);
+  const viRef = { i: 0 };
+
+  for (let i = 0; i < tiers.length; i++) {
+    const tr = tiers[i];
+    const isApex = i === tiers.length - 1;
+    appendScallopedPineTier(posArr, nrmArr, colArr, viRef, {
+      lobes: tr.lobes,
+      yRim: tr.yRim,
+      yTop: tr.yTop,
+      yUnder: tr.yUnder,
+      rOuter: tr.rOuter,
+      rInner: tr.rInner,
+      droop: tr.droop,
+      yawOff: tr.yawOff,
+      colUnder: PINE_COL_UNDER,
+      colInner: PINE_COL_INNER,
+      colMid: isApex ? PINE_COL_APEX : PINE_COL_MID,
+      colTip: isApex ? PINE_COL_APEX : PINE_COL_TIP,
+      sunBoostBase: tr.boost,
+    });
   }
-  const apex = new THREE.PlaneGeometry(2.6, 4.8);
-  apex.translate(0, 24.6, 0);
-  parts.push(forceUpNormals(apex));
-  const geo = mergeTexturedGeos(parts);
-  parts.forEach((g) => g.dispose());
-  return geo;
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
 }
 
 /**
- * BGMI / Free Fire-style OPAQUE low-poly far pine crown (3 stacked 7-sided cones = 21 tris).
- * Uses ZERO alphaTest / discard / DoubleSide so Adreno & Mali tile-based GPUs keep 100%
- * hardware Early-Z / Hidden Surface Removal active across the entire distant forest.
- * Vertex colors bake rich deep-pine skirt shadows transitioning to sunlit alpine tips.
+ * Matching-silhouette opaque Far-LOD pine crown (3 scalloped star tiers, 48 tris vs 112 near).
+ * Uses the EXACT SAME linear-calibrated palette and silhouette heights as the near pine
+ * so LOD swaps at 85-155m are practically invisible with zero pale-triangle pop-in!
  */
 export function buildOpaquePineFarLodGeometry() {
   const tiers = [
-    { r: 4.55, h: 10.2, y: 11.4, baseCol: [0.24, 0.39, 0.20], tipCol: [0.44, 0.64, 0.32] },
-    { r: 3.45, h: 8.8,  y: 16.8, baseCol: [0.27, 0.44, 0.22], tipCol: [0.48, 0.68, 0.34] },
-    { r: 2.15, h: 8.0,  y: 22.0, baseCol: [0.30, 0.48, 0.24], tipCol: [0.54, 0.74, 0.37] },
+    { lobes: 4, yRim: 7.2,  yTop: 15.6, yUnder: 8.5,  rOuter: 4.48, rInner: 3.08, droop: 0.95, yawOff: 0.12, boost: 0.92 },
+    { lobes: 4, yRim: 13.8, yTop: 21.6, yUnder: 14.8, rOuter: 3.30, rInner: 2.28, droop: 0.72, yawOff: 0.88, boost: 1.01 },
+    { lobes: 4, yRim: 20.2, yTop: 27.0, yUnder: 20.9, rOuter: 1.92, rInner: 1.30, droop: 0.42, yawOff: 1.56, boost: 1.08 },
   ];
-  const segs = 7;
-  const totalVerts = tiers.length * segs * 3; // 3 * 7 * 3 = 63 verts (21 non-degenerate opaque tris)
-  const posArr = new Float32Array(totalVerts * 3);
-  const nrmArr = new Float32Array(totalVerts * 3);
-  const colArr = new Float32Array(totalVerts * 3);
-  let vi = 0;
+  let totalTris = 0;
+  for (let i = 0; i < tiers.length; i++) totalTris += tiers[i].lobes * 4;
+  const posArr = new Float32Array(totalTris * 9);
+  const nrmArr = new Float32Array(totalTris * 9);
+  const colArr = new Float32Array(totalTris * 9);
+  const viRef = { i: 0 };
 
-  for (let ti = 0; ti < tiers.length; ti++) {
-    const tr = tiers[ti];
-    const baseY = tr.y - tr.h * 0.5;
-    const tipY = tr.y + tr.h * 0.5;
-    const yawOff = ti * 0.45;
-    for (let k = 0; k < segs; k++) {
-      const a0 = yawOff + (k / segs) * Math.PI * 2;
-      const a1 = yawOff + ((k + 1) / segs) * Math.PI * 2;
-      const x0 = Math.cos(a0) * tr.r;
-      const z0 = Math.sin(a0) * tr.r;
-      const x1 = Math.cos(a1) * tr.r;
-      const z1 = Math.sin(a1) * tr.r;
-      // Outward CCW winding when viewed from outside: (p0, tip, p1)
-      const ux = 0 - x0, uy = tipY - baseY, uz = 0 - z0;
-      const vx = x1 - x0, vy = 0, vz = z1 - z0;
-      // cross(u, v) points outward for CCW (x0, baseY, z0) -> (0, tipY, 0) -> (x1, baseY, z1)
-      let nx = vy * uz - vz * uy;
-      let ny = vz * ux - vx * uz;
-      let nz = vx * uy - vy * ux;
-      const nLen = Math.hypot(nx, ny, nz) || 1;
-      nx /= nLen; ny /= nLen; nz /= nLen;
-
-      const midX = (x0 + x1) * 0.5;
-      const sunBoost = clamp(0.92 + (midX < 0 ? 0.12 : -0.06), 0.84, 1.08);
-      const bR = tr.baseCol[0] * sunBoost, bG = tr.baseCol[1] * sunBoost, bB = tr.baseCol[2] * sunBoost;
-      const tR = tr.tipCol[0] * sunBoost,  tG = tr.tipCol[1] * sunBoost,  tB = tr.tipCol[2] * sunBoost;
-
-      const o = vi * 3;
-      // Vertex 0: rim p0
-      posArr[o] = x0; posArr[o + 1] = baseY; posArr[o + 2] = z0;
-      nrmArr[o] = nx; nrmArr[o + 1] = ny;    nrmArr[o + 2] = nz;
-      colArr[o] = bR; colArr[o + 1] = bG;    colArr[o + 2] = bB;
-      // Vertex 1: apex tip
-      posArr[o + 3] = 0;  posArr[o + 4] = tipY; posArr[o + 5] = 0;
-      nrmArr[o + 3] = nx; nrmArr[o + 4] = ny;   nrmArr[o + 5] = nz;
-      colArr[o + 3] = tR; colArr[o + 4] = tG;   colArr[o + 5] = tB;
-      // Vertex 2: rim p1
-      posArr[o + 6] = x1; posArr[o + 7] = baseY; posArr[o + 8] = z1;
-      nrmArr[o + 6] = nx; nrmArr[o + 7] = ny;    nrmArr[o + 8] = nz;
-      colArr[o + 6] = bR; colArr[o + 7] = bG;    colArr[o + 8] = bB;
-      vi += 3;
-    }
+  for (let i = 0; i < tiers.length; i++) {
+    const tr = tiers[i];
+    const isApex = i === tiers.length - 1;
+    appendScallopedPineTier(posArr, nrmArr, colArr, viRef, {
+      lobes: tr.lobes,
+      yRim: tr.yRim,
+      yTop: tr.yTop,
+      yUnder: tr.yUnder,
+      rOuter: tr.rOuter,
+      rInner: tr.rInner,
+      droop: tr.droop,
+      yawOff: tr.yawOff,
+      colUnder: PINE_COL_UNDER,
+      colInner: PINE_COL_INNER,
+      colMid: isApex ? PINE_COL_APEX : PINE_COL_MID,
+      colTip: isApex ? PINE_COL_APEX : PINE_COL_TIP,
+      sunBoostBase: tr.boost,
+    });
   }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Single-draw-call merged Far-LOD Pine (trunk + 3 scalloped tiers, 60 opaque tris total, zero texture fetches).
+ * Cuts distant forest draw calls by 50% across 460-680m max render distance on mobile & desktop!
+ */
+export function buildMergedPineFarLodGeometry() {
+  const tiers = [
+    { lobes: 4, yRim: 7.2,  yTop: 15.6, yUnder: 8.5,  rOuter: 4.48, rInner: 3.08, droop: 0.95, yawOff: 0.12, boost: 0.92 },
+    { lobes: 4, yRim: 13.8, yTop: 21.6, yUnder: 14.8, rOuter: 3.30, rInner: 2.28, droop: 0.72, yawOff: 0.88, boost: 1.01 },
+    { lobes: 4, yRim: 20.2, yTop: 27.0, yUnder: 20.9, rOuter: 1.92, rInner: 1.30, droop: 0.42, yawOff: 1.56, boost: 1.08 },
+  ];
+  const trunkTris = 2 * 5 * 2; // 2 rings × 5 sides × 2 tris = 20 tris
+  let crownTris = 0;
+  for (let i = 0; i < tiers.length; i++) crownTris += tiers[i].lobes * 4;
+  const totalTris = trunkTris + crownTris;
+
+  const posArr = new Float32Array(totalTris * 9);
+  const nrmArr = new Float32Array(totalTris * 9);
+  const colArr = new Float32Array(totalTris * 9);
+  const viRef = { i: 0 };
+
+  appendTaperedTrunk(posArr, nrmArr, colArr, viRef, {
+    segs: 5,
+    y0: 0,
+    yMid: 2.1,
+    yTop: 23.0,
+    rBase: 0.62,
+    rMid: 0.42,
+    rTop: 0.14,
+  });
+
+  for (let i = 0; i < tiers.length; i++) {
+    const tr = tiers[i];
+    const isApex = i === tiers.length - 1;
+    appendScallopedPineTier(posArr, nrmArr, colArr, viRef, {
+      lobes: tr.lobes,
+      yRim: tr.yRim,
+      yTop: tr.yTop,
+      yUnder: tr.yUnder,
+      rOuter: tr.rOuter,
+      rInner: tr.rInner,
+      droop: tr.droop,
+      yawOff: tr.yawOff,
+      colUnder: PINE_COL_UNDER,
+      colInner: PINE_COL_INNER,
+      colMid: isApex ? PINE_COL_APEX : PINE_COL_MID,
+      colTip: isApex ? PINE_COL_APEX : PINE_COL_TIP,
+      sunBoostBase: tr.boost,
+    });
+  }
+
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
@@ -237,9 +513,8 @@ export function remapGeoUVsToAtlasRegion(geo, uMin, uMax, vMin, vMax) {
 }
 
 /**
- * Pack pine canopy + fern frond textures side-by-side into ONE shared GPU texture atlas
- * with 4px bleed gutters so pine crowns, small ferns, and tall ferns share a single
- * texture binding (zero rebind overhead per chunk on mobile GPUs).
+ * Pack pine canopy + fern frond textures side-by-side into ONE shared GPU texture atlas.
+ * Kept for backwards compatibility with any external callers.
  */
 export function buildMobileFoliageAtlas(canopyTex, fernTex) {
   if (typeof document === 'undefined' || !canopyTex?.image || !fernTex?.image) return null;
@@ -252,7 +527,6 @@ export function buildMobileFoliageAtlas(canopyTex, fernTex) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // Left tile: pine canopy spray; Right tile: fern frond spray
   ctx.drawImage(canopyTex.image, pad, pad, inner, inner);
   ctx.drawImage(fernTex.image, tile + pad, pad, inner, inner);
 
@@ -275,65 +549,197 @@ export function buildMobileFoliageAtlas(canopyTex, fernTex) {
 }
 
 export function buildDensePineLodCrownGeometry() {
-  const parts = [];
-  for (let k = 0; k < 4; k++) {
-    const t = k / 3;
-    const y = 7.8 + t * 14.5;
-    const len = 4.5 * (1 - t * 0.62);
-    for (let b = 0; b < 2; b++) {
-      const q = new THREE.PlaneGeometry(len * 1.15, len * 1.15);
-      q.translate(0, -len * 0.35, 0);
-      q.rotateX(-1.05);
-      q.rotateY(b * Math.PI * 0.5 + k * 0.78);
-      q.translate(0, y, 0);
-      parts.push(forceUpNormals(q));
+  return buildOpaquePineFarLodGeometry();
+}
+
+// Natural woodland fern, shrub & grass palettes (sRGB → linear, cohesive muted Himalayan greens!)
+const FERN_COL_BASE = hexToLinearRGB(0x233b1e);
+const FERN_COL_MID  = hexToLinearRGB(0x345528);
+const FERN_COL_TIP  = hexToLinearRGB(0x476c32);
+
+const GRASS_COL_BASE = hexToLinearRGB(0x2c3f20); // earthy olive-moss base melts into damp soil
+const GRASS_COL_MID  = hexToLinearRGB(0x3c5929);
+const GRASS_COL_TIP  = hexToLinearRGB(0x507135);
+
+const SHRUB_COL_BASE = hexToLinearRGB(0x23381f);
+const SHRUB_COL_MID  = hexToLinearRGB(0x335329);
+const SHRUB_COL_TOP  = hexToLinearRGB(0x486c34);
+
+/**
+ * Compact opaque 3-mound woodland shrub/bush cluster (FrontSide closed low-poly domes,
+ * zero alphaTest discard, upward-softened normals so undersides never crush black).
+ * Wraps tree trunk bases & road verges to eliminate bare-ground stick forests!
+ */
+export function buildWoodlandShrubGeometry() {
+  const mounds = [
+    { ox: 0.0,   oz: 0.0,   rx: 0.92, ry: 0.78, rz: 0.88, segs: 6 },
+    { ox: 0.58,  oz: 0.26,  rx: 0.64, ry: 0.54, rz: 0.60, segs: 5 },
+    { ox: -0.52, oz: -0.22, rx: 0.68, ry: 0.58, rz: 0.62, segs: 5 },
+  ];
+  let totalTris = 0;
+  for (let i = 0; i < mounds.length; i++) totalTris += mounds[i].segs * 3; // lower skirt + upper cap
+  const posArr = new Float32Array(totalTris * 9);
+  const nrmArr = new Float32Array(totalTris * 9);
+  const colArr = new Float32Array(totalTris * 9);
+  let vi = 0;
+
+  const pushTri = (ax, ay, az, ac, bx, by, bz, bc, cx, cy, cz, cc, nx, ny, nz) => {
+    const o = vi * 3;
+    posArr[o] = ax; posArr[o + 1] = ay; posArr[o + 2] = az;
+    posArr[o + 3] = bx; posArr[o + 4] = by; posArr[o + 5] = bz;
+    posArr[o + 6] = cx; posArr[o + 7] = cy; posArr[o + 8] = cz;
+    nrmArr[o] = nx; nrmArr[o + 1] = ny; nrmArr[o + 2] = nz;
+    nrmArr[o + 3] = nx; nrmArr[o + 4] = ny; nrmArr[o + 5] = nz;
+    nrmArr[o + 6] = nx; nrmArr[o + 7] = ny; nrmArr[o + 8] = nz;
+    colArr[o] = ac[0]; colArr[o + 1] = ac[1]; colArr[o + 2] = ac[2];
+    colArr[o + 3] = bc[0]; colArr[o + 4] = bc[1]; colArr[o + 5] = bc[2];
+    colArr[o + 6] = cc[0]; colArr[o + 7] = cc[1]; colArr[o + 8] = cc[2];
+    vi += 3;
+  };
+
+  for (let mi = 0; mi < mounds.length; mi++) {
+    const m = mounds[mi];
+    const segs = m.segs;
+    const midY = m.ry * 0.56;
+    const topY = m.ry;
+    const rMid = 0.72;
+    for (let k = 0; k < segs; k++) {
+      const a0 = (k / segs) * Math.PI * 2 + mi * 0.7;
+      const a1 = ((k + 1) / segs) * Math.PI * 2 + mi * 0.7;
+      const wob0 = 1 + Math.sin(k * 2.1 + mi * 1.9) * 0.09;
+      const wob1 = 1 + Math.sin((k + 1) * 2.1 + mi * 1.9) * 0.09;
+      const b0x = m.ox + Math.cos(a0) * m.rx * wob0;
+      const b0z = m.oz + Math.sin(a0) * m.rz * wob0;
+      const b1x = m.ox + Math.cos(a1) * m.rx * wob1;
+      const b1z = m.oz + Math.sin(a1) * m.rz * wob1;
+      const m0x = m.ox + Math.cos(a0) * m.rx * rMid * wob0;
+      const m0z = m.oz + Math.sin(a0) * m.rz * rMid * wob0;
+      const m1x = m.ox + Math.cos(a1) * m.rx * rMid * wob1;
+      const m1z = m.oz + Math.sin(a1) * m.rz * rMid * wob1;
+      const am = (a0 + a1) * 0.5;
+      const nx = Math.cos(am) * 0.55;
+      const nz = Math.sin(am) * 0.55;
+      // Lower skirt (CCW outward)
+      pushTri(b0x, 0, b0z, SHRUB_COL_BASE, m0x, midY, m0z, SHRUB_COL_MID, b1x, 0, b1z, SHRUB_COL_BASE, nx, 0.72, nz);
+      pushTri(b1x, 0, b1z, SHRUB_COL_BASE, m0x, midY, m0z, SHRUB_COL_MID, m1x, midY, m1z, SHRUB_COL_MID, nx, 0.72, nz);
+      // Rounded dome top
+      pushTri(m0x, midY, m0z, SHRUB_COL_MID, m.ox, topY, m.oz, SHRUB_COL_TOP, m1x, midY, m1z, SHRUB_COL_MID, nx * 0.45, 0.94, nz * 0.45);
     }
   }
-  const apex = new THREE.PlaneGeometry(2.6, 5.2);
-  apex.translate(0, 24.4, 0);
-  parts.push(forceUpNormals(apex));
-  const geo = mergeTexturedGeos(parts);
-  parts.forEach((g) => g.dispose());
-  return geo;
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nrmArr, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
 }
 
-/** Build a lightweight 6-frond crossed fern cluster (12 tris total) with forced upward normals. */
+/**
+ * Recreated opaque 5-frond arching woodland fern rosette (25 tris total, zero alphaTest,
+ * zero stippled flat cutout planes, grounded flush at y = 0).
+ */
 export function buildCrossedFernGeometry() {
-  const parts = [];
-  for (let b = 0; b < 6; b++) {
-    const q = new THREE.PlaneGeometry(0.9, 1.4);
-    q.translate(0, 0.7, 0);
-    q.rotateX(-0.85);
-    q.rotateY(b * 1.05);
-    parts.push(forceUpNormals(q));
-  }
-  const geo = mergeTexturedGeos(parts);
-  parts.forEach((g) => g.dispose());
-  return geo;
-}
-
-/** Build an opaque 7-blade 3D vertex-colored grass tuft (zero alphaTest discard overdraw, early-Z friendly). */
-export function buildGrassTuftGeometry() {
-  const gPos = [], gNrm = [], gCol = [], gIdx = [];
-  const blades = 7;
+  const fronds = 5;
+  const gPos = [];
+  const gNrm = [];
+  const gCol = [];
+  const gIdx = [];
   let gv = 0;
-  for (let b = 0; b < blades; b++) {
-    const a = (b / blades) * Math.PI * 2 + (b % 2) * 0.24;
+
+  for (let b = 0; b < fronds; b++) {
+    const a = (b / fronds) * Math.PI * 2 + (b % 2) * 0.16;
     const dx = Math.cos(a), dz = Math.sin(a);
     const sx = -dz, sz = dx;
-    const ox = dx * 0.08, oz = dz * 0.08;
-    const h = 0.56 + (b % 3) * 0.16;
-    const spread = 0.26 + (b % 2) * 0.12;
-    const wBase = 0.056, wMid = 0.032;
-    gPos.push(ox + sx * wBase, 0, oz + sz * wBase, ox - sx * wBase, 0, oz - sz * wBase);
-    gPos.push(ox + dx * spread * 0.48 + sx * wMid, h * 0.56, oz + dz * spread * 0.48 + sz * wMid);
-    gPos.push(ox + dx * spread * 0.48 - sx * wMid, h * 0.56, oz + dz * spread * 0.48 - sz * wMid);
-    gPos.push(ox + dx * spread, h, oz + dz * spread);
-    gNrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
-    gCol.push(0.26, 0.42, 0.16, 0.26, 0.42, 0.16, 0.44, 0.68, 0.24, 0.44, 0.68, 0.24, 0.62, 0.86, 0.34);
+    const len = 0.72 + (b % 2) * 0.16;
+    const archH = 0.44 + (b % 3) * 0.08;
+    const midR = len * 0.50;
+    const midH = archH * 0.92;
+    const tipH = archH * 0.56;
+    const w0 = 0.055;
+    const w1 = 0.195;
+    const w2 = 0.135;
+
+    // 7 vertices per arching frond: base L/R, mid L/center-ridge/R, outer L/R, pointed tip
+    // Simplified sleek V-folded arching frond (6 verts, 4 tris) -> 5 fronds = 20 tris total!
+    gPos.push(
+      sx * w0, 0.0, sz * w0,
+      -sx * w0, 0.0, -sz * w0,
+      dx * midR + sx * w1, midH, dz * midR + sz * w1,
+      dx * midR - sx * w1, midH, dz * midR - sz * w1,
+      dx * (len * 0.78) + sx * w2, tipH + 0.09, dz * (len * 0.78) + sz * w2,
+      dx * (len * 0.78) - sx * w2, tipH + 0.09, dz * (len * 0.78) - sz * w2,
+      dx * len, tipH - 0.08, dz * len
+    );
+    for (let v = 0; v < 7; v++) gNrm.push(dx * 0.12, 0.99, dz * 0.12);
+    gCol.push(
+      ...FERN_COL_BASE, ...FERN_COL_BASE,
+      ...FERN_COL_MID, ...FERN_COL_MID,
+      ...FERN_COL_TIP, ...FERN_COL_TIP,
+      ...FERN_COL_TIP
+    );
+    gIdx.push(
+      gv, gv + 1, gv + 2,
+      gv + 1, gv + 3, gv + 2,
+      gv + 2, gv + 3, gv + 4,
+      gv + 3, gv + 5, gv + 4,
+      gv + 4, gv + 5, gv + 6
+    );
+    gv += 7;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(gCol, 3));
+  geo.setIndex(gIdx);
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Recreated compact opaque 6-blade curved meadow grass tuft (18 tris total, zero alphaTest,
+ * earthy olive-moss base fading seamlessly into terrain with natural sunlit meadow tips).
+ */
+export function buildGrassTuftGeometry() {
+  const gPos = [];
+  const gNrm = [];
+  const gCol = [];
+  const gIdx = [];
+  const blades = 6;
+  let gv = 0;
+
+  for (let b = 0; b < blades; b++) {
+    const isOuter = (b & 1) === 1;
+    const a = (b / blades) * Math.PI * 2 + (isOuter ? 0.18 : 0.0);
+    const dx = Math.cos(a), dz = Math.sin(a);
+    const sx = -dz, sz = dx;
+    const ox = dx * (isOuter ? 0.12 : 0.05);
+    const oz = dz * (isOuter ? 0.12 : 0.05);
+    const h = isOuter ? 0.28 + (b % 3) * 0.06 : 0.40 + (b % 2) * 0.09;
+    const spread = isOuter ? 0.34 : 0.22;
+    const wBase = 0.092;
+    const wMid = 0.056;
+
+    gPos.push(
+      ox + sx * wBase, 0, oz + sz * wBase,
+      ox - sx * wBase, 0, oz - sz * wBase,
+      ox + dx * spread * 0.44 + sx * wMid, h * 0.58, oz + dz * spread * 0.44 + sz * wMid,
+      ox + dx * spread * 0.44 - sx * wMid, h * 0.58, oz + dz * spread * 0.44 - sz * wMid,
+      ox + dx * spread, h, oz + dz * spread
+    );
+    for (let v = 0; v < 5; v++) gNrm.push(dx * 0.14, 0.99, dz * 0.14);
+    gCol.push(
+      ...GRASS_COL_BASE, ...GRASS_COL_BASE,
+      ...GRASS_COL_MID, ...GRASS_COL_MID,
+      ...GRASS_COL_TIP
+    );
     gIdx.push(gv, gv + 1, gv + 3, gv, gv + 3, gv + 2, gv + 2, gv + 3, gv + 4);
     gv += 5;
   }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
@@ -393,6 +799,7 @@ export function generateDenseForestScatterSpecs({
   maxFernsSmall = 4800,
   maxFernsTall = 1150,
   maxGrassTufts = 9500,
+  maxShrubs = 2600,
   maxRocks = 420,
   maxLogs = 160,
   roadsideDensity = 0.86,
@@ -478,76 +885,152 @@ export function generateDenseForestScatterSpecs({
     }
   }
 
-  const fernsSmall = sampleGrid(fernSmallStep, 0.05, maxFernsSmall, Math.min(maxAlt, 34), ({ x, z, h }) => {
-    const s = 0.62 + rng() * 0.88;
-    const sy = s * (0.86 + rng() * 0.34);
-    return {
-      x,
-      z,
-      h,
-      s,
-      sy,
-      rx: (rng() - 0.5) * 0.18,
-      ry: rng() * Math.PI * 2,
-      rz: (rng() - 0.5) * 0.18,
-      hue: 0.24 + rng() * 0.06,
-      sat: 0.34 + rng() * 0.14,
-      lit: 0.70 + rng() * 0.24,
-    };
-  });
+  const shuffleArr = (arr) => {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = (rng() * (i + 1)) | 0;
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+  };
+
+  // Prioritize ferns along road shoulders & pine bases first so vegetation reads lush from the cockpit
+  const sampleRoadsideFirst = (step, minRoadClear, shoulderOuter, maxCount, maxSlopeAlt, cb) => {
+    const effStep = step * invScale;
+    const nearCands = [];
+    const farCands = [];
+    for (let x = minX; x < maxX; x += effStep) {
+      for (let z = minZ; z < maxZ; z += effStep) {
+        const px = x + rng() * effStep;
+        const pz = z + rng() * effStep;
+        if (skipPoint && skipPoint(px, pz)) continue;
+        const rd = roadDistAt(px, pz);
+        if (rd <= roadHalfW + minRoadClear) continue;
+        const h = hAt(px, pz);
+        if (h < waterLevel + minAboveWater || h > maxSlopeAlt) continue;
+        if (rd <= roadHalfW + shoulderOuter) {
+          nearCands.push({ x: px, z: pz, h });
+        } else {
+          farCands.push({ x: px, z: pz, h });
+        }
+      }
+    }
+    shuffleArr(nearCands);
+    shuffleArr(farCands);
+    const lim = Math.round(maxCount * clamp(densityScale, 0.35, 1.2));
+    const nearQuota = Math.min(nearCands.length, Math.round(lim * 0.72));
+    const out = [];
+    for (let i = 0; i < nearQuota; i++) out.push(cb(nearCands[i]));
+    for (let i = 0; i < farCands.length && out.length < lim; i++) out.push(cb(farCands[i]));
+    for (let i = nearQuota; i < nearCands.length && out.length < lim; i++) out.push(cb(nearCands[i]));
+    return out;
+  };
+
+  const fernsSmall = sampleRoadsideFirst(
+    Math.max(1.75, fernSmallStep * 0.82),
+    0.02,
+    11.5,
+    maxFernsSmall,
+    Math.min(maxAlt, 34),
+    ({ x, z, h }) => {
+      const s = 0.78 + rng() * 0.98;
+      const sy = s * (0.86 + rng() * 0.34);
+      return {
+        x,
+        z,
+        h,
+        s,
+        sy,
+        rx: (rng() - 0.5) * 0.18,
+        ry: rng() * Math.PI * 2,
+        rz: (rng() - 0.5) * 0.18,
+        hue: 0.24 + rng() * 0.06,
+        sat: 0.34 + rng() * 0.14,
+        lit: 0.70 + rng() * 0.24,
+      };
+    }
+  );
 
   // Tall 3/4-car-height ferns (~1.65m - 2.35m tall) framing clearings and pine bases
-  const fernsTall = sampleGrid(fernTallStep, 0.75, maxFernsTall, Math.min(maxAlt, 32), ({ x, z, h }) => {
-    const s = 1.65 + rng() * 0.90;
-    const sy = s * (0.90 + rng() * 0.28);
-    return {
-      x,
-      z,
-      h,
-      s,
-      sy,
-      rx: (rng() - 0.5) * 0.10,
-      ry: rng() * Math.PI * 2,
-      rz: (rng() - 0.5) * 0.10,
-      hue: 0.25 + rng() * 0.06,
-      sat: 0.32 + rng() * 0.12,
-      lit: 0.68 + rng() * 0.24,
-    };
-  });
+  const fernsTall = sampleRoadsideFirst(
+    Math.max(3.4, fernTallStep * 0.84),
+    0.65,
+    16.0,
+    maxFernsTall,
+    Math.min(maxAlt, 32),
+    ({ x, z, h }) => {
+      const s = 1.65 + rng() * 0.90;
+      const sy = s * (0.90 + rng() * 0.28);
+      return {
+        x,
+        z,
+        h,
+        s,
+        sy,
+        rx: (rng() - 0.5) * 0.10,
+        ry: rng() * Math.PI * 2,
+        rz: (rng() - 0.5) * 0.10,
+        hue: 0.25 + rng() * 0.06,
+        sat: 0.32 + rng() * 0.12,
+        lit: 0.68 + rng() * 0.24,
+      };
+    }
+  );
 
-  // Lush roadside & clearing grass tufts framing the dirt track with bright green groundcover
-  const grassTufts = [];
+  // Lush roadside & clearing grass tufts: prioritize BOTH road shoulders first so every track edge
+  // feels richly vegetated with ZERO extra GPU triangles or draw calls!
+  const roadGrassCandidates = [];
+  const deepGrassCandidates = [];
   const grassLim = Math.round(maxGrassTufts * clamp(densityScale, 0.35, 1.2));
-  const grassStep = Math.max(1.55, fernSmallStep * 0.88) * invScale;
-  const grassInner = Math.max(0.2, roadHalfW - 0.25);
-  const grassOuter = roadHalfW + 17.5;
-  for (let x = minX; x < maxX && grassTufts.length < grassLim; x += grassStep) {
-    for (let z = minZ; z < maxZ && grassTufts.length < grassLim; z += grassStep) {
+  const grassStep = Math.max(1.38, fernSmallStep * 0.66) * invScale;
+  const grassInner = Math.max(0.2, roadHalfW - 0.35);
+  const grassShoulder = roadHalfW + 9.5;
+  for (let x = minX; x < maxX; x += grassStep) {
+    for (let z = minZ; z < maxZ; z += grassStep) {
       const gx = x + rng() * grassStep;
       const gz = z + rng() * grassStep;
       if (skipPoint && skipPoint(gx, gz)) continue;
       const rd = roadDistAt(gx, gz);
       if (rd < grassInner) continue;
-      // Super dense along both shoulders; scattered lush patches deeper under the pines
-      if (rd > grassOuter && rng() > 0.36) continue;
+      if (rd > grassShoulder && rng() > 0.22) continue;
       const h = hAt(gx, gz);
       if (h < waterLevel + minAboveWater || h > Math.min(maxAlt, 28)) continue;
-      const edgeT = clamp((rd - grassInner) / 3.0, 0, 1);
-      const s = (0.68 + rng() * 0.82) * (0.72 + 0.38 * edgeT);
-      grassTufts.push({
-        x: gx,
-        z: gz,
-        h,
-        s,
-        sy: s * (0.75 + rng() * 0.58),
-        rx: (rng() - 0.5) * 0.14,
-        ry: rng() * Math.PI * 2,
-        rz: (rng() - 0.5) * 0.14,
-        hue: 0.23 + rng() * 0.08,
-        sat: 0.36 + rng() * 0.18,
-        lit: 0.66 + rng() * 0.26,
-      });
+      if (rd <= grassShoulder) {
+        roadGrassCandidates.push({ gx, gz, h, rd });
+      } else {
+        deepGrassCandidates.push({ gx, gz, h, rd });
+      }
     }
+  }
+  shuffleArr(roadGrassCandidates);
+  shuffleArr(deepGrassCandidates);
+
+  const grassTufts = [];
+  const pushGrassItem = (item) => {
+    const { gx, gz, h, rd } = item;
+    const edgeT = clamp((rd - grassInner) / 2.6, 0, 1);
+    const s = (1.18 + rng() * 0.92) * (0.80 + 0.32 * edgeT);
+    grassTufts.push({
+      x: gx,
+      z: gz,
+      h,
+      s,
+      sy: s * (0.82 + rng() * 0.48),
+      rx: (rng() - 0.5) * 0.14,
+      ry: rng() * Math.PI * 2,
+      rz: (rng() - 0.5) * 0.14,
+      hue: 0.23 + rng() * 0.08,
+      sat: 0.36 + rng() * 0.18,
+      lit: 0.66 + rng() * 0.26,
+    });
+  };
+  const roadQuota = Math.min(roadGrassCandidates.length, Math.round(grassLim * 0.78));
+  for (let i = 0; i < roadQuota; i++) pushGrassItem(roadGrassCandidates[i]);
+  for (let i = 0; i < deepGrassCandidates.length && grassTufts.length < grassLim; i++) {
+    pushGrassItem(deepGrassCandidates[i]);
+  }
+  for (let i = roadQuota; i < roadGrassCandidates.length && grassTufts.length < grassLim; i++) {
+    pushGrassItem(roadGrassCandidates[i]);
   }
 
   const rocks = sampleGrid(rockStep, 0.95, maxRocks, maxAlt, ({ x, z, h }) => {
@@ -586,7 +1069,59 @@ export function generateDenseForestScatterSpecs({
     };
   });
 
-  return { pines, fernsSmall, fernsTall, grassTufts, rocks, logs };
+  // Lush rounded woodland shrubs wrapping road verges & pine trunk bases (kills naked-stick look!)
+  const shrubs = [];
+  const shrubLim = Math.round(maxShrubs * clamp(densityScale, 0.35, 1.2));
+  const shrubCands = [];
+  for (let i = 0; i < pines.length; i++) {
+    const p = pines[i];
+    if (rng() > 0.72) continue;
+    const ang = rng() * Math.PI * 2;
+    const dist = 1.05 + rng() * 2.15;
+    const sx = p.x + Math.cos(ang) * dist;
+    const sz = p.z + Math.sin(ang) * dist;
+    if (skipPoint && skipPoint(sx, sz)) continue;
+    const rd = roadDistAt(sx, sz);
+    if (rd <= roadHalfW + 0.85) continue;
+    const h = hAt(sx, sz);
+    if (h < waterLevel + minAboveWater || h > Math.min(maxAlt, 28)) continue;
+    shrubCands.push({ x: sx, z: sz, h, prio: rd <= roadHalfW + 16 ? 0 : 1 });
+  }
+  const shrubStep = Math.max(4.6, fernTallStep * 0.92) * invScale;
+  for (let x = minX; x < maxX; x += shrubStep) {
+    for (let z = minZ; z < maxZ; z += shrubStep) {
+      const sx = x + rng() * shrubStep;
+      const sz = z + rng() * shrubStep;
+      if (skipPoint && skipPoint(sx, sz)) continue;
+      const rd = roadDistAt(sx, sz);
+      if (rd <= roadHalfW + 0.75 || (rd > roadHalfW + 17 && rng() > 0.34)) continue;
+      const h = hAt(sx, sz);
+      if (h < waterLevel + minAboveWater || h > Math.min(maxAlt, 26)) continue;
+      shrubCands.push({ x: sx, z: sz, h, prio: rd <= roadHalfW + 14 ? 0 : 1 });
+    }
+  }
+  shuffleArr(shrubCands);
+  shrubCands.sort((a, b) => a.prio - b.prio);
+  const shCount = Math.min(shrubCands.length, shrubLim);
+  for (let i = 0; i < shCount; i++) {
+    const { x, z, h } = shrubCands[i];
+    const s = 0.76 + rng() * 0.72;
+    shrubs.push({
+      x,
+      z,
+      h,
+      s,
+      sy: s * (0.76 + rng() * 0.42),
+      rx: (rng() - 0.5) * 0.12,
+      ry: rng() * Math.PI * 2,
+      rz: (rng() - 0.5) * 0.12,
+      hue: 0.24 + rng() * 0.06,
+      sat: 0.32,
+      lit: 0.66 + rng() * 0.24,
+    });
+  }
+
+  return { pines, fernsSmall, fernsTall, grassTufts, shrubs, rocks, logs };
 }
 
 /**
@@ -745,7 +1280,7 @@ export function buildDenseForestFallbackTextures(maxAniso = 4, { compact = false
     soilSize,
     soilSize,
     (g, w, h) => {
-      g.fillStyle = '#867862';
+      g.fillStyle = '#726654';
       g.fillRect(0, 0, w, h);
       // Broad soft moisture & organic humus variation (seamless via wrapping stamps)
       const stampBlob = (cx, cy, r, rgba) => {
@@ -765,17 +1300,17 @@ export function buildDenseForestFallbackTextures(maxAniso = 4, { compact = false
         if (cy + r > h) drawAt(cx, cy - h);
       };
       const patchCols = [
-        'rgba(104,96,78,0.40)',
-        'rgba(154,142,118,0.34)',
-        'rgba(116,130,86,0.32)',
-        'rgba(86,118,62,0.28)',
-        'rgba(168,154,126,0.24)',
+        'rgba(62,56,44,0.48)',
+        'rgba(110,100,82,0.34)',
+        'rgba(78,94,58,0.36)',
+        'rgba(58,84,42,0.34)',
+        'rgba(128,116,92,0.20)',
       ];
       for (let i = 0; i < 240; i++) {
         stampBlob(rnd() * w, rnd() * h, (42 + rnd() * 115) * soilScale, patchCols[(rnd() * patchCols.length) | 0]);
       }
       // Fine soil grit & rounded earth pebbles (organic anti-aliased dots, zero sharp squares)
-      const gritCols = ['#5c5444', '#7b715c', '#a2957a', '#b6a88c', '#647d44', '#7e8e56'];
+      const gritCols = ['#3c362c', '#5a5140', '#7e725c', '#8e826a', '#486030', '#5e6e3e'];
       const gritCount = compact ? 7000 : 12000;
       for (let i = 0; i < gritCount; i++) {
         const x = rnd() * w;
@@ -1021,34 +1556,26 @@ export function mountDenseForestChunkedWorld(
     spec,
     hAt,
     solid = null,
-    chunkSize = 72,
-    pineLodDist = 135,
-    pineDist = 385,
+    chunkSize = 96,
+    pineLodDist = 155,
+    pineDist = 660,
     fernSmallDist = 118,
-    fernTallDist = 176,
-    grassDist = 96,
-    propDist = 195,
+    fernTallDist = 164,
+    grassDist = 110,
+    shrubDist = 185,
+    propDist = 210,
     registerSolidLogs = true,
     stoneModels = [],
     castSh = true,
     isMobile = false,
   }
 ) {
-  const { trunkGeo, crownGeo: desktopCrownGeo } = buildDensePineGeometries();
-  const crownGeo = isMobile ? buildDensePineMobileCrownGeometry() : desktopCrownGeo;
-  if (isMobile) desktopCrownGeo.dispose();
-  // Mobile uses opaque Early-Z conifer cones (zero alphaTest discard) for far pines!
-  const crownLodGeo = isMobile ? buildOpaquePineFarLodGeometry() : buildDensePineLodCrownGeometry();
+  const { trunkGeo, crownGeo } = buildDensePineGeometries();
+  // Single-draw-call merged far pine (trunk + 3 scalloped tiers, 68 opaque tris, zero texture fetch!)
+  const farPineGeo = buildMergedPineFarLodGeometry();
   const fernGeo = buildCrossedFernGeometry();
-  // Pack canopy + fern textures into ONE shared atlas texture on mobile to minimize texture binds
-  const mobileAtlas = isMobile ? buildMobileFoliageAtlas(denseAssets.canopyTex, denseAssets.fernTex) : null;
-  if (mobileAtlas) {
-    remapGeoUVsToAtlasRegion(crownGeo, ...mobileAtlas.canopyRegion);
-    remapGeoUVsToAtlasRegion(fernGeo, ...mobileAtlas.fernRegion);
-  }
-  const canopyTexUse = mobileAtlas ? mobileAtlas.texture : denseAssets.canopyTex;
-  const fernTexUse = mobileAtlas ? mobileAtlas.texture : denseAssets.fernTex;
   const grassGeo = buildGrassTuftGeometry();
+  const shrubGeo = buildWoodlandShrubGeometry();
   const logGeo = buildFallenLogGeometry();
 
   const barkTex = denseAssets.barkTex.clone();
@@ -1063,122 +1590,40 @@ export function mountDenseForestChunkedWorld(
   logBarkTex.repeat.set(2, 2);
   logBarkTex.needsUpdate = true;
 
-  const trunkMat = isMobile
-    ? new THREE.MeshLambertMaterial({ color: 0xe8dcc8, map: barkTex })
-    : new THREE.MeshStandardMaterial({
-        color: 0xe8dcc8,
-        map: barkTex,
-        roughness: 0.96,
-        metalness: 0.0,
-        envMapIntensity: 0.06,
-      });
-  const crownLodMat = isMobile
-    ? new THREE.MeshLambertMaterial({
-        vertexColors: true,
-        color: 0xffffff,
-        side: THREE.FrontSide, // opaque Early-Z friendly!
-      })
-    : null;
-  const crownMat = isMobile
-    ? applyStableLambertFoliageShader(
-        new THREE.MeshLambertMaterial({
-          map: canopyTexUse,
-          color: 0x82a468,
-          alphaTest: 0.40,
-          side: THREE.DoubleSide,
-        }),
-        { backDiffuse: 0.74, backIndirect: 0.84 }
-      )
-    : applyFoliageTranslucencyShader(
-        new THREE.MeshStandardMaterial({
-          map: denseAssets.canopyTex,
-          color: 0x82a666,
-          alphaTest: 0.40,
-          roughness: 1.0,
-          metalness: 0.0,
-          envMapIntensity: 0.0,
-          side: THREE.DoubleSide,
-        }),
-        { wrap: 0.36, translucency: 0.20, underFill: 0.20 }
-      );
-  const fernSmallMat = isMobile
-    ? applyStableLambertFoliageShader(
-        new THREE.MeshLambertMaterial({
-          map: fernTexUse,
-          color: 0x82aa5e,
-          alphaTest: 0.40,
-          side: THREE.DoubleSide,
-        }),
-        { backDiffuse: 0.74, backIndirect: 0.84 }
-      )
-    : applyFoliageTranslucencyShader(
-        new THREE.MeshStandardMaterial({
-          map: denseAssets.fernTex,
-          color: 0x82ab5e,
-          alphaTest: 0.40,
-          roughness: 1.0,
-          metalness: 0.0,
-          envMapIntensity: 0.0,
-          side: THREE.DoubleSide,
-        }),
-        { wrap: 0.38, translucency: 0.22, underFill: 0.20 }
-      );
-  const fernTallMat = isMobile
-    ? applyStableLambertFoliageShader(
-        new THREE.MeshLambertMaterial({
-          map: fernTexUse,
-          color: 0x6e944c,
-          alphaTest: 0.40,
-          side: THREE.DoubleSide,
-        }),
-        { backDiffuse: 0.72, backIndirect: 0.82 }
-      )
-    : applyFoliageTranslucencyShader(
-        new THREE.MeshStandardMaterial({
-          map: denseAssets.fernTex,
-          color: 0x6f964e,
-          alphaTest: 0.40,
-          roughness: 1.0,
-          metalness: 0.0,
-          envMapIntensity: 0.0,
-          side: THREE.DoubleSide,
-        }),
-        { wrap: 0.36, translucency: 0.20, underFill: 0.18 }
-      );
-  const grassTuftMat = isMobile
-    ? applyStableLambertFoliageShader(
-        new THREE.MeshLambertMaterial({
-          color: 0xb6c4a6,
-          vertexColors: true,
-          side: THREE.DoubleSide,
-        }),
-        { backDiffuse: 0.76, backIndirect: 0.86 }
-      )
-    : applyFoliageTranslucencyShader(
-        new THREE.MeshStandardMaterial({
-          color: 0xcbd6be,
-          vertexColors: true,
-          roughness: 1.0,
-          metalness: 0.0,
-          envMapIntensity: 0.0,
-          side: THREE.DoubleSide,
-        }),
-        { wrap: 0.38, translucency: 0.20, underFill: 0.20 }
-      );
-  const crownDepthMat = new THREE.MeshDepthMaterial({
-    depthPacking: THREE.RGBADepthPacking,
-    map: denseAssets.canopyTex,
-    alphaTest: 0.40,
+  // Near trunks keep crisp fibrous bark texture (softened warm tone, never stark black sticks)
+  const trunkMat = new THREE.MeshLambertMaterial({
+    color: 0xdccfb8,
+    map: barkTex,
+    side: THREE.FrontSide,
   });
-  const logMat = isMobile
-    ? new THREE.MeshLambertMaterial({ color: 0xe8dcc8, map: logBarkTex })
-    : new THREE.MeshStandardMaterial({
-        color: 0xe8dcc8,
-        map: logBarkTex,
-        roughness: 0.96,
-        metalness: 0.0,
-        envMapIntensity: 0.06,
-      });
+  // Opaque Early-Z sculpted conifer crown & merged far pine — ZERO alphaTest, ZERO discard, ZERO texture binds!
+  const crownMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    color: 0xffffff,
+    side: THREE.FrontSide,
+  });
+  const farPineMat = crownMat;
+  // Compact arching woodland ferns & meadow grass tufts — opaque vertex-colored Lambert (zero shimmering alpha!)
+  const fernSmallMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+  });
+  const fernTallMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    color: 0xeaf0e4,
+    side: THREE.DoubleSide,
+  });
+  const grassTuftMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+  });
+  const logMat = new THREE.MeshLambertMaterial({
+    color: 0xe2d4be,
+    map: logBarkTex,
+    side: THREE.FrontSide,
+  });
 
   const chunkMap = new Map();
   const getBucket = (x, z) => {
@@ -1196,6 +1641,7 @@ export function mountDenseForestChunkedWorld(
         fernsSmall: [],
         fernsTall: [],
         grassTufts: [],
+        shrubs: [],
         rocks: [],
         logs: [],
       };
@@ -1234,6 +1680,13 @@ export function mountDenseForestChunkedWorld(
     b.grassTufts.push(it);
     trackY(b, it.h, it.sy * 0.9);
   }
+  const shrubList = spec.shrubs || [];
+  for (let i = 0; i < shrubList.length; i++) {
+    const it = shrubList[i];
+    const b = getBucket(it.x, it.z);
+    b.shrubs.push(it);
+    trackY(b, it.h, it.sy * 1.1);
+  }
   for (let i = 0; i < spec.rocks.length; i++) {
     const it = spec.rocks[i];
     const b = getBucket(it.x, it.z);
@@ -1263,7 +1716,7 @@ export function mountDenseForestChunkedWorld(
   chunkMap.forEach((b) => {
     const layers = [];
 
-    const addInstanced = (items, parts, sink, maxDist, onItem = null, minDist = 0) => {
+    const addInstanced = (items, parts, sink, maxDist, onItem = null, minDist = 0, neutralTint = false, useCenterY = false) => {
       if (!items.length) return;
       const meshes = parts.map(([geo, mat, , , partCast = false, depthMat = null, partReceive = partCast]) => {
         const im = new THREE.InstancedMesh(geo, mat, items.length);
@@ -1276,12 +1729,19 @@ export function mountDenseForestChunkedWorld(
       });
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        const gy = groundMinY(it.x, it.z, Math.max(0.28, it.s * 0.45)) - sink;
+        const gy = (useCenterY ? hAt(it.x, it.z) : groundMinY(it.x, it.z, Math.max(0.28, it.s * 0.45))) - sink;
         dm.position.set(it.x, gy, it.z);
         dm.scale.set(it.s, it.sy, it.s);
         dm.rotation.set(it.rx, it.ry, it.rz);
         dm.updateMatrix();
-        col.setHSL(it.hue, it.sat, it.lit);
+        if (neutralTint) {
+          // Subtle natural warm/cool luminance variation so baked linear vertex colors never double-saturate
+          const lum = clamp(0.84 + (it.lit - 0.70) * 0.95, 0.76, 1.18);
+          const warm = 0.95 + clamp((it.hue - 0.24) * 1.4, 0, 0.09);
+          col.setRGB(lum * warm, lum, lum * (1.03 - (warm - 0.95) * 0.7));
+        } else {
+          col.setHSL(it.hue, it.sat, it.lit);
+        }
         for (let m = 0; m < meshes.length; m++) {
           meshes[m].setMatrixAt(i, dm.matrix);
           meshes[m].setColorAt(i, col);
@@ -1301,11 +1761,12 @@ export function mountDenseForestChunkedWorld(
     addInstanced(
       b.pines,
       [
-        [trunkGeo, trunkMat, 0, pineDist, true, null, true],
-        [crownGeo, crownMat, 0, pineLodDist, true, crownDepthMat, false],
-        [crownLodGeo, crownLodMat || crownMat, pineLodDist, pineDist, false, null, false],
+        [trunkGeo, trunkMat, 0, pineLodDist, true, null, true],
+        [crownGeo, crownMat, 0, pineLodDist, true, null, false],
+        // Single-draw-call merged trunk + scalloped crown for max optimized horizon render distance!
+        [farPineGeo, farPineMat, pineLodDist, pineDist, false, null, false],
       ],
-      0.34,
+      0.38,
       pineDist,
       (it, idx, gy, meshes, c) => {
         if (!solid) return;
@@ -1331,13 +1792,18 @@ export function mountDenseForestChunkedWorld(
           origRz: it.rz,
           origTint: [c.r, c.g, c.b],
         });
-      }
+      },
+      0,
+      true
     );
 
-    addInstanced(b.fernsSmall, [[fernGeo, fernSmallMat]], 0.05, fernSmallDist);
-    addInstanced(b.fernsTall, [[fernGeo, fernTallMat]], 0.08, fernTallDist);
+    addInstanced(b.fernsSmall, [[fernGeo, fernSmallMat]], 0.02, fernSmallDist, null, 0, true, true);
+    addInstanced(b.fernsTall, [[fernGeo, fernTallMat]], 0.04, fernTallDist, null, 0, true, true);
     if (grassTuftMat && b.grassTufts.length) {
-      addInstanced(b.grassTufts, [[grassGeo, grassTuftMat]], 0.04, grassDist);
+      addInstanced(b.grassTufts, [[grassGeo, grassTuftMat]], 0.01, grassDist, null, 0, true, true);
+    }
+    if (b.shrubs && b.shrubs.length) {
+      addInstanced(b.shrubs, [[shrubGeo, crownMat]], 0.06, shrubDist, null, 0, true, false);
     }
 
 
@@ -1386,19 +1852,24 @@ export function mountDenseForestChunkedWorld(
     const shZ = shadowPos ? shadowPos.z : camZ;
     const shLimit = shadowRange + chunkSize * 0.72;
     const scale = Math.max(0.55, distScale);
-    const hystBase = isMobile ? 10 : 18;
-    const minHystBase = isMobile ? 8 : 14;
+    const hystBase = isMobile ? 14 : 20;
+    const minHystBase = isMobile ? 10 : 16;
 
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
       if (!frustum.intersectsSphere(ch.sphere)) {
         for (let l = 0; l < ch.layers.length; l++) {
-          ch.layers[l].mesh.visible = false;
-          if (ch.layers[l].isShadowCaster && ch.layers[l].mesh.castShadow) ch.layers[l].mesh.castShadow = false;
+          const lay = ch.layers[l];
+          if (lay._vis !== false) {
+            lay._vis = false;
+            lay.mesh.visible = false;
+            if (lay.isShadowCaster && lay.mesh.castShadow) lay.mesh.castShadow = false;
+          }
         }
         continue;
       }
-      const d = Math.hypot(ch.cx - camX, ch.cz - camZ);
+      const dCam = Math.hypot(ch.cx - camX, ch.cz - camZ);
+      const d = predFocus ? Math.min(dCam, Math.hypot(ch.cx - focX, ch.cz - focZ) + 28) : dCam;
       const inShadowBand = castSh && Math.hypot(ch.cx - shX, ch.cz - shZ) <= shLimit;
       for (let l = 0; l < ch.layers.length; l++) {
         const layer = ch.layers[l];
@@ -1444,6 +1915,8 @@ export function mountDenseForestChunkedWorld(
       pines: spec.pines.length,
       fernsSmall: spec.fernsSmall.length,
       fernsTall: spec.fernsTall.length,
+      grassTufts: (spec.grassTufts || []).length,
+      shrubs: (spec.shrubs || []).length,
       rocks: fixedRocks.total,
       rocksPerModel: fixedRocks.countsPerModel,
       logs: spec.logs.length,

@@ -127,32 +127,36 @@ export function applyTerrainPbrEnhancement(
         vec2 _fSample = texture2D(uTerrainNoiseMap, _wRot * 0.068 + vec2(-0.11, 0.14)).ba;
         float gP2 = _fSample.x;
         float gFine = _fSample.y;`}
-        float grainMask = 1.0 + (gP1 - 0.5) * 0.11 + (gP2 - 0.5) * 0.07 + (gFine - 0.5) * 0.045;
-        float macroShade = 1.0 + ((mN1 * 0.60 + mN2 * 0.40) - 0.5) * uBreakup * 2.2;
-        diffuseColor.rgb *= macroShade * grainMask;
+        float grainMask = 1.0 + (gP1 - 0.5) * 0.24 + (gP2 - 0.5) * 0.14 + (gFine - 0.5) * 0.08;
+        float macroShade = 1.0 + ((mN1 * 0.58 + mN2 * 0.42) - 0.5) * max(uBreakup, 0.14) * 3.1;
+        // Organic cloud/canopy depth dips so flat blank planes never read evenly bright or washed-out
+        float _dipPool = smoothstep(0.30, 0.78, mN1 * 0.62 + mN2 * 0.38);
+        float _microDip = smoothstep(0.28, 0.76, gP1 * 0.55 + gP2 * 0.45);
+        float _depthDip = mix(0.72, 1.02, _dipPool) * mix(0.86, 1.04, _microDip);
+        diffuseColor.rgb *= macroShade * grainMask * _depthDip;
 
-        // Organic damp mud pockets & wet shorelines strictly near water level (never turning dry hills glossy)
-        float _nMud = smoothstep(0.64, 0.86, mN1 * 0.58 + mN2 * 0.42) * smoothstep(0.90, 0.98, clamp(vTerrainNrm.y, 0.0, 1.0)) * (1.0 - smoothstep(uWetWaterY + 0.9, uWetWaterY + 2.1, vTerrainWp.y));
-        float wetNoise = (mN2 - 0.5) * 0.36;
-        float _wetMask = clamp((1.0 - smoothstep(uWetWaterY - 0.15, uWetWaterY + uWetHeight + wetNoise, vTerrainWp.y)) + _nMud * 0.52, 0.0, 1.0);
-        float _subMask = 1.0 - smoothstep(uWetWaterY - 0.9, uWetWaterY + 0.08, vTerrainWp.y);
+        // Keep wetness strictly at actual river/lake shorelines (never turn dry flat plains glossy!)
+        float wetNoise = (mN2 - 0.5) * 0.24;
+        float _wetMask = 1.0 - smoothstep(uWetWaterY - 0.10, uWetWaterY + 0.38 + wetNoise, vTerrainWp.y);
+        float _subMask = 1.0 - smoothstep(uWetWaterY - 0.90, uWetWaterY + 0.08, vTerrainWp.y);
         // Subtle gravel speckle breakup on dry slopes and verges
         float _gravelSpot = smoothstep(0.56, 0.86, gP1 * 0.55 + gP2 * 0.45) * smoothstep(0.68, 0.42, clamp(vTerrainNrm.y, 0.0, 1.0));
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.06, 1.04, 1.00) * (0.88 + gFine * 0.24), _gravelSpot * 0.45);
-        // Vegetated meadow/moss color modulation + soft shaded undergrowth hollows (zero extra texture taps)
-        float _vegMask = smoothstep(0.005, 0.06, diffuseColor.g - diffuseColor.r) * smoothstep(0.52, 0.84, clamp(vTerrainNrm.y, 0.0, 1.0)) * (1.0 - _wetMask * 0.70);
-        float _vegPatch = clamp(mN1 * 0.55 + mN2 * 0.45, 0.0, 1.0);
-        float _vegShadeHollow = smoothstep(0.50, 0.80, 1.0 - _vegPatch * 0.65 - gP1 * 0.35);
-        vec3 _vegLush = mix(diffuseColor.rgb * vec3(0.84, 1.24, 0.78), diffuseColor.rgb * vec3(0.58, 0.92, 0.62), _vegShadeHollow * 0.68);
-        _vegLush *= (0.94 + gFine * 0.14);
-        diffuseColor.rgb = mix(diffuseColor.rgb, _vegLush, _vegMask * 0.82);
-        diffuseColor.rgb *= mix(1.0, 0.58, _wetMask * 0.84);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.02, 1.00, 0.96) * (0.84 + gFine * 0.22), _gravelSpot * 0.42);
+        diffuseColor.rgb *= mix(1.0, 0.56, _wetMask * 0.82);
         // Subtle warm river-sandstone tint on shallow submerged gravel beds
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.07, 1.01, 0.90), _subMask * 0.40);`
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.04, 0.98, 0.88), _subMask * 0.40);`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        // Scale-invariant mossy vegetation mask AFTER vertexColors so shadow dips stay lush green
+        float _gDom = (diffuseColor.g - diffuseColor.r) / max(0.015, diffuseColor.g);
+        float _vegMask = smoothstep(0.02, 0.20, _gDom) * smoothstep(0.38, 0.78, clamp(vTerrainNrm.y, 0.0, 1.0)) * (1.0 - _wetMask * 0.65);
+        float _vegPatch = clamp(mN1 * 0.55 + mN2 * 0.45, 0.0, 1.0);
+        float _vegShadeHollow = smoothstep(0.42, 0.80, 1.0 - _vegPatch * 0.65 - gP1 * 0.35);
+        vec3 _vegLush = mix(diffuseColor.rgb * vec3(0.64, 1.32, 0.58), diffuseColor.rgb * vec3(0.38, 0.78, 0.36), _vegShadeHollow * 0.70);
+        _vegLush *= (0.92 + gFine * 0.14);
+        diffuseColor.rgb = mix(diffuseColor.rgb, _vegLush, _vegMask * 0.92);
         float _snowMask = 0.0;
         float _snowDrift = 0.0;
         if (uSnowHeight < 500.0 && vTerrainWp.y > uSnowHeight - uSnowBand * 1.28 - 2.6) {
@@ -170,23 +174,23 @@ export function applyTerrainPbrEnhancement(
           float driftB = _drift.y;
           _snowDrift = clamp(driftA * 0.65 + driftB * 0.35, 0.0, 1.0);
           float snowShadowAmt = clamp((1.0 - _snowDrift) * 0.55 + (1.0 - slopeFlat) * 0.45, 0.0, 1.0);
-          vec3 snowLit = vec3(0.86, 0.90, 0.94) * (0.95 + driftB * 0.05);
-          vec3 snowBlueShadow = vec3(0.58, 0.71, 0.87);
-          vec3 snowAlbedo = mix(snowLit, snowBlueShadow, snowShadowAmt * 0.42);
-          vec3 alpineRock = vec3(0.30, 0.32, 0.36) * (0.84 + gP1 * 0.24 + gFine * 0.08);
-          diffuseColor.rgb = mix(diffuseColor.rgb, alpineRock, rockMask * 0.76);
+          vec3 snowLit = vec3(0.80, 0.84, 0.89) * (0.94 + driftB * 0.06);
+          vec3 snowBlueShadow = vec3(0.50, 0.63, 0.79);
+          vec3 snowAlbedo = mix(snowLit, snowBlueShadow, snowShadowAmt * 0.48);
+          vec3 alpineRock = vec3(0.26, 0.28, 0.32) * (0.82 + gP1 * 0.24 + gFine * 0.08);
+          diffuseColor.rgb = mix(diffuseColor.rgb, alpineRock, rockMask * 0.78);
           diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, _snowMask * 0.96);
         }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Dry dirt/grass stays velvety matte (0.90-0.98); only real shorelines turn wet
-        roughnessFactor = clamp(roughnessFactor + (gP1 - 0.5) * 0.06, 0.90, 0.98);
-        float _rWet = clamp((1.0 - smoothstep(uWetWaterY - 0.05, uWetWaterY + uWetHeight * 0.85, vTerrainWp.y)) + _nMud * 0.55, 0.0, 1.0);
-        roughnessFactor = mix(roughnessFactor, 0.24, _rWet * 0.82);
+        // Dry dirt/grass is strictly matte (1.0); damp shorelines stay naturally muted (0.62)
+        roughnessFactor = 1.0;
+        float _rWet = 1.0 - smoothstep(uWetWaterY - 0.08, uWetWaterY + 0.35, vTerrainWp.y);
+        roughnessFactor = mix(roughnessFactor, 0.62, _rWet * 0.75);
         if (uSnowHeight < 500.0) {
-          roughnessFactor = mix(roughnessFactor, 0.72 + (1.0 - _snowDrift) * 0.16, _snowMask * 0.80);
+          roughnessFactor = mix(roughnessFactor, 0.86 + (1.0 - _snowDrift) * 0.12, _snowMask * 0.78);
         }`
       );
   };

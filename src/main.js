@@ -254,7 +254,7 @@ ren.shadowMap.type=(isMobile||isLowEnd)?T.PCFShadowMap:T.PCFSoftShadowMap;
 ren.shadowMap.autoUpdate=true;
 ren.outputEncoding=T.sRGBEncoding;
 ren.toneMapping=T.ACESFilmicToneMapping;
-ren.toneMappingExposure=0.94;
+ren.toneMappingExposure=0.78;
 $('stage').prepend(ren.domElement);
 const maxAniso=Math.min(ren.capabilities.getMaxAnisotropy(),isLowEnd?2:(isMobile?4:8));
 const showroom=createShowroomScene({isLowEnd});
@@ -302,17 +302,17 @@ let hdrSkyTex=null;
 let forestSkyTex=null;
 try{
   hdrSkyTex=createHDRISkyTexture(sunDir,maxAniso,{
-    horRGB:[0.26,0.60,0.98],
-    midRGB:[0.09,0.44,0.94],
-    zenRGB:[0.02,0.24,0.78],
+    horRGB:[0.60,0.70,0.78],
+    midRGB:[0.32,0.50,0.71],
+    zenRGB:[0.16,0.31,0.54],
     clearBlue:true,
-    cloudCoverage:0.30,
+    cloudCoverage:0.34,
     compact:isLowEnd||isMobile,
   });
   forestSkyTex=createHDRISkyTexture(sunDir,maxAniso,{
-    horRGB:[0.24,0.56,0.95],
-    midRGB:[0.08,0.40,0.90],
-    zenRGB:[0.02,0.22,0.74],
+    horRGB:[0.54,0.64,0.70],
+    midRGB:[0.28,0.44,0.62],
+    zenRGB:[0.14,0.27,0.48],
     clearBlue:true,
     cloudCoverage:0.30,
     compact:isLowEnd||isMobile,
@@ -398,9 +398,9 @@ post=createMotionBlurPost(ren,Math.max(1,innerWidth),Math.max(1,innerHeight),{ma
 onresize=fit;fit();
 
 // Warm low-angle key sun + cool azure sky fill + warm earth ground bounce
-const hemiLight=new T.HemisphereLight(CINEMATIC_HEMI_SKY,CINEMATIC_HEMI_GROUND,0.52);
+const hemiLight=new T.HemisphereLight(CINEMATIC_HEMI_SKY,CINEMATIC_HEMI_GROUND,0.44);
 scene.add(hemiLight);
-const sun=new T.DirectionalLight(CINEMATIC_SUN_COLOR,1.72);sun.position.copy(sunVec);
+const sun=new T.DirectionalLight(CINEMATIC_SUN_COLOR,1.14);sun.position.copy(sunVec);
 const shadowRange=curShadowRange;
 const shadowMapRes=QUALITY_PRESETS[qualityPreset].shadowRes;
 sun.castShadow=QUALITY_PRESETS[qualityPreset].shadows&&!isSoftwareGl;
@@ -571,7 +571,7 @@ const ROAD_HALF_W=5.6;
 // Dense forest speckled soil terrain smoothly blended into warm packed dirt trails (matching dense-forest-terrain.glb)
 const tg=new T.PlaneGeometry(S,S,N,N);tg.rotateX(-Math.PI/2);
 const P=tg.attributes.position,col=[];
-const terrainAO=computeHeightFieldAO(G,N,S/N,1.05,0.48);
+const terrainAO=computeHeightFieldAO(G,N,S/N,1.45,0.68);
 for(let i=0;i<P.count;i++){
   const x=P.getX(i),z=P.getZ(i),h=G[i];
   P.setY(i,h);
@@ -581,22 +581,22 @@ for(let i=0;i<P.count;i++){
   const trail=computeTerrainTrailColor(rdDist,ROAD_HALF_W);
   // Multi-tone lush vegetated ground palette (sunlit alpine meadow, deep emerald fern shade, warm olive moss)
   const macro=fbm2D(x*0.017+micro*0.14,z*0.017-micro*0.12,{octaves:2,seed:613});
-  const meadowMask=nSmooth((rdDist-ROAD_HALF_W+0.05)/2.9)*(1-nSmooth((slope-0.38)/0.28))*nSmooth((h-WATER-0.3)/1.4)*(1-nSmooth((h-14.0)/4.8))*(0.74+micro*0.26);
+  const meadowMask=nSmooth((rdDist-ROAD_HALF_W+0.35)/2.4)*(1-nSmooth((slope-0.44)/0.28))*nSmooth((h-WATER-0.3)/1.4)*(1-nSmooth((h-14.5)/4.8))*(0.80+micro*0.20);
   const mWarm=nClamp(macro*0.5+0.5,0,1);
   const mMoss=nSmooth((micro-0.12)/0.55);
-  const vegR=mix(mix(0.11,0.28,mWarm),0.34,mMoss*0.36);
-  const vegG=mix(mix(0.49,0.72,mWarm),0.64,mMoss*0.30);
-  const vegB=mix(mix(0.10,0.16,mWarm),0.18,mMoss*0.25);
-  const trR=mix(trail.r,trail.r*0.92,1-meadowMask),trG=mix(trail.g,trail.g*0.80,1-meadowMask),trB=mix(trail.b,trail.b*0.64,1-meadowMask);
-  const rGrass=mix(trR,vegR,meadowMask*0.88),gGrass=mix(trG,vegG,meadowMask*0.88),bGrass=mix(trB,vegB,meadowMask*0.88);
+  const vegR=mix(mix(0.06,0.13,mWarm),0.16,mMoss*0.34);
+  const vegG=mix(mix(0.42,0.58,mWarm),0.54,mMoss*0.30);
+  const vegB=mix(mix(0.06,0.11,mWarm),0.12,mMoss*0.25);
+  const trR=mix(trail.r,trail.r*0.90,1-meadowMask),trG=mix(trail.g,trail.g*0.78,1-meadowMask),trB=mix(trail.b,trail.b*0.60,1-meadowMask);
+  const rGrass=mix(trR,vegR,meadowMask*0.93),gGrass=mix(trG,vegG,meadowMask*0.93),bGrass=mix(trB,vegB,meadowMask*0.93);
   const shoreDark=1-nSmooth((h-WATER-0.1+micro*0.35)/1.5);
   const slopeDark=nSmooth((slope-0.55)/0.38)*0.22;
-  const canopyShade=1-nSmooth((0.18-macro)/0.45)*meadowMask*0.19;
+  const canopyShade=1-nSmooth((0.18-macro)/0.45)*meadowMask*0.20;
   const shade=(1+micro*0.08)*canopyShade*(1-shoreDark*0.24)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
   const snowAlt=nSmooth((h-15.5+micro*1.8)/5.5);
   const snowSlope=1-nSmooth((slope-0.52)/0.30)*0.78;
   const snowVert=snowAlt*snowSlope;
-  const vr=mix(rGrass,0.89,snowVert),vg=mix(gGrass,0.92,snowVert),vb=mix(bGrass,0.96,snowVert);
+  const vr=mix(rGrass,0.82,snowVert),vg=mix(gGrass,0.86,snowVert),vb=mix(bGrass,0.90,snowVert);
   col.push(vr*shade,vg*shade,vb*shade);
 }
 const valleyTerrainColArr=new Float32Array(col);tg.setAttribute('color',new T.BufferAttribute(valleyTerrainColArr,3));ensureUV2(tg);tg.computeVertexNormals();
@@ -610,17 +610,16 @@ if(valleySoilTex){
   valleySoilTex.needsUpdate=true;
 }
 const landMat=new T.MeshStandardMaterial({
-  color:0xd8e0d0,
+  color:0xa4b294,
   vertexColors:true,
   map:valleySoilTex,
   normalMap:terrainTex.normalMap,
-  normalScale:new T.Vector2(0.58,0.58),
-  roughnessMap:terrainTex.roughnessMap,
+  normalScale:new T.Vector2(0.72,0.72),
   roughness:1.0,
   metalness:0.0,
-  envMapIntensity:0.06,
+  envMapIntensity:0.0,
 });
-applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.06,snowHeight:17.5,snowBand:5.0,compactNoise:isMobile||isLowEnd});
+applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.12,snowHeight:17.5,snowBand:5.0,compactNoise:isMobile||isLowEnd});
 const valleyTerrain=createChunkedTerrain(scene,tg,landMat,{
   N,S,tiles:6,receiveShadow:true,maxDist:isLowEnd?520:(isMobile?640:840),
 });
@@ -890,6 +889,7 @@ function scatterLodChunks(positions,geo,mat,lo,hi,maxDist,tintAmt=0.14,yOffset=0
 const streamChunks=[];
 // True chunk-based progressive 2-tier LOD streaming using real uploaded GLB trees + exact GLB impostors
 function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0,matType='pine',opts={}){
+ if(!treeAsset||!treeAsset.barkGeo)return;
  const{aspectSpread=0.14,autumnChance=0,gridSize=48,slots=null,seed=505,tallMult=1.08,minRoadDist=4.9}=opts;
  const sRng=createRng(seed);
  const sr=(a,b)=>a+sRng()*(b-a);
@@ -965,49 +965,8 @@ const mossyRockMat=new T.MeshStandardMaterial({
 
 const qScale=isLowEnd?0.56:(isMobile?0.84:1.0);
 const stoneModels=envModels.stones||[];
-const {trees:T_GLB}=envModels;
-
-// Greatly reduced legacy 5-species accent trees (~10% of old count) so tall dense pines dominate the forest!
-const pineSlots=computeCuratedPlacements({
-  count:Math.round(110*qScale),seed:1409,bounds:[-335,335,-325,325],
-  clusters:[
-    {x:-62,z:42,r:56},{x:58,z:-22,r:58},{x:126,z:24,r:54},{x:-110,z:-36,r:56},
-    {x:-56,z:192,r:54},{x:72,z:198,r:52},{x:210,z:-28,r:56},{x:-210,z:168,r:56},
-  ],
-  clusterShare:0.24,lo:1.05,hi:1.72,aspectSpread:0.12,
-});
-const oakSlots=computeCuratedPlacements({
-  count:Math.round(70*qScale),seed:1523,bounds:[-325,325,-325,315],
-  clusters:[
-    {x:-110,z:-120,r:62},{x:115,z:-195,r:64},{x:42,z:-180,r:58},{x:-188,z:-145,r:58},
-  ],
-  clusterShare:0.24,lo:1.02,hi:1.68,aspectSpread:0.12,
-});
-const birchSlots=computeCuratedPlacements({
-  count:Math.round(65*qScale),seed:1637,bounds:[-325,325,-280,325],
-  clusters:[
-    {x:-145,z:172,r:54},{x:-175,z:225,r:52},{x:-72,z:155,r:48},{x:46,z:115,r:46},
-  ],
-  clusterShare:0.24,lo:1.02,hi:1.65,aspectSpread:0.12,
-});
-const ashSlots=computeCuratedPlacements({
-  count:Math.round(65*qScale),seed:1741,bounds:[-325,325,-325,325],
-  clusters:[
-    {x:18,z:82,r:44},{x:-110,z:145,r:48},{x:148,z:118,r:48},{x:-180,z:15,r:48},
-  ],
-  clusterShare:0.24,lo:1.05,hi:1.70,aspectSpread:0.12,
-});
-// Sparse riverbank willows framing streams & ponds
-const willowRng=createRng(1799);
-const wr=(a,b)=>a+willowRng()*(b-a);
-scatterStreamedTrees(0,T_GLB.pine,.56,1.05,1.72,null,.14,0,'pine',{slots:pineSlots,aspectSpread:0.12,autumnChance:0.03,tallMult:1.12,minRoadDist:5.2,gridSize:64});
-scatterStreamedTrees(0,T_GLB.oak,.62,1.02,1.68,null,.16,0,'broadleaf',{slots:oakSlots,aspectSpread:0.12,autumnChance:0.12,tallMult:1.06,minRoadDist:5.5,gridSize:64});
-scatterStreamedTrees(0,T_GLB.birch,.38,1.02,1.65,null,.14,0,'broadleaf',{slots:birchSlots,aspectSpread:0.12,autumnChance:0.14,tallMult:1.12,minRoadDist:5.2,gridSize:64});
-scatterStreamedTrees(0,T_GLB.ash,.54,1.05,1.70,null,.15,0,'broadleaf',{slots:ashSlots,aspectSpread:0.12,autumnChance:0.08,tallMult:1.10,minRoadDist:5.4,gridSize:64});
-scatterStreamedTrees(Math.round(42*qScale),T_GLB.willow,.56,0.98,1.52,()=>{
-  if(willowRng()<0.70){const x=wr(-310,310);return[x,riverZ(x)+(willowRng()<0.5?-1:1)*wr(9.5,24)]}
-  const z=wr(-280,280);return[streamX(z)+(willowRng()<0.5?-1:1)*wr(8.5,20),z];
-},.14,0,'broadleaf',{aspectSpread:0.10,autumnChance:0.04,tallMult:1.02,minRoadDist:5.5,gridSize:64,seed:1801});
+// Legacy GLB cutout/impostor trees removed so driving surroundings never morph or flicker between
+// mismatched tree models — all trees render via the unified opaque scalloped pine field below.
 
 // ── Dense-forest tall layered pines, crossed low & 3/4-car-height ferns, rocks & fallen logs ──
 const stonePts=[];
@@ -1043,20 +1002,21 @@ const valleyDenseSpec=generateDenseForestScatterSpecs({
   roadHalfW:ROAD_HALF_W,
   hAt,
   roadDistAt:(x,z)=>near(x,z)[0],
-  skipPoint:(x,z)=>Math.hypot(x,z-124)<11.5,
-  densityScale:isLowEnd?0.72:(isMobile?0.88:1.0),
-  pineStep:isLowEnd?8.8:(isMobile?8.0:7.0),
-  fernSmallStep:isLowEnd?4.6:(isMobile?3.9:2.9),
-  fernTallStep:isLowEnd?7.4:(isMobile?6.4:5.2),
+  skipPoint:(x,z)=>Math.hypot(x,z-124)<8.5,
+  densityScale:isLowEnd?0.84:(isMobile?0.94:1.0),
+  pineStep:isLowEnd?8.2:(isMobile?7.5:6.8),
+  fernSmallStep:isLowEnd?3.6:(isMobile?3.2:2.6),
+  fernTallStep:isLowEnd?6.4:(isMobile?5.6:4.8),
   rockStep:13.0,
   logStep:19.5,
-  maxPines:isLowEnd?1100:(isMobile?1450:2350),
-  maxFernsSmall:isLowEnd?1400:(isMobile?2200:5400),
-  maxFernsTall:isLowEnd?680:(isMobile?960:1850),
-  maxGrassTufts:isLowEnd?750:(isMobile?1150:2800),
+  maxPines:isLowEnd?1250:(isMobile?1600:2450),
+  maxFernsSmall:isLowEnd?2400:(isMobile?3600:5800),
+  maxFernsTall:isLowEnd?980:(isMobile?1450:2200),
+  maxGrassTufts:isLowEnd?3200:(isMobile?4800:7600),
+  maxShrubs:isLowEnd?1600:(isMobile?2400:3800),
   maxRocks:isLowEnd?290:(isMobile?360:440),
   maxLogs:isLowEnd?130:(isMobile?160:195),
-  roadsideDensity:0.58,
+  roadsideDensity:0.72,
   seed:7103,
 });
 // Bake directional tree canopy shadows + contact AO directly into terrain vertex colors (0 ms runtime GPU cost!)
@@ -1064,10 +1024,11 @@ bakeTreeShadowAOIntoGrid(valleyTerrainColArr,{
   N,S,
   trees:[...valleyDenseSpec.pines,...solid.filter(o=>o.type==='pine'||o.type==='broadleaf')],
   sunDir,
-  baseShadowRadius:4.3,
-  shadowStrength:0.38,
-  contactRadius:1.9,
-  contactStrength:0.28,
+  baseShadowRadius:5.2,
+  shadowStrength:0.54,
+  contactRadius:2.2,
+  contactStrength:0.44,
+  minFactor:0.28,
 });
 valleyTerrain.applyBakedColors(valleyTerrainColArr);
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
@@ -1075,13 +1036,14 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   spec:valleyDenseSpec,
   hAt,
   solid,
-  chunkSize:72,
-  pineLodDist:isLowEnd?48:(isMobile?66:145),
-  pineDist:isLowEnd?330:(isMobile?410:560),
-  fernSmallDist:isLowEnd?32:(isMobile?42:84),
-  fernTallDist:isLowEnd?48:(isMobile?62:132),
-  grassDist:isLowEnd?28:(isMobile?36:72),
-  propDist:isLowEnd?92:(isMobile?115:195),
+  chunkSize:96,
+  pineLodDist:isLowEnd?96:(isMobile?124:185),
+  pineDist:isLowEnd?460:(isMobile?560:720),
+  fernSmallDist:isLowEnd?64:(isMobile?86:128),
+  fernTallDist:isLowEnd?88:(isMobile?116:168),
+  grassDist:isLowEnd?56:(isMobile?74:118),
+  shrubDist:isLowEnd?96:(isMobile?130:210),
+  propDist:isLowEnd?110:(isMobile?140:220),
   registerSolidLogs:true,
   stoneModels,
   castSh:!isMobile&&!isLowEnd,
@@ -1684,8 +1646,8 @@ const applyActiveMap=lv=>{
   }
   hemiLight.color.setHex(CINEMATIC_HEMI_SKY);
   hemiLight.groundColor.setHex(CINEMATIC_HEMI_GROUND);
-  hemiLight.intensity=isForest?0.56:0.52;
-  sun.intensity=isForest?1.48:1.72;
+  hemiLight.intensity=isForest?0.42:0.44;
+  sun.intensity=isForest?1.02:1.14;
   sun.color.setHex(CINEMATIC_SUN_COLOR);
   scene.fog.color.setHex(baseFogCol);
   scene.fog.density=targetDensity;

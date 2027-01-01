@@ -880,7 +880,7 @@ body[data-state="loading"] #stage{
   align-items:center;
   gap:10px;
   width:100%;
-  pointer-events:none;
+  pointer-events:auto;
 }
 #garageTopBar.hidden{display:none!important}
 #garageTopLeft,#garageTopRight{display:flex;align-items:center;gap:10px;pointer-events:auto;min-width:0}
@@ -943,7 +943,7 @@ body[data-state="loading"] #stage{
 .garTab:hover{color:#fff}
 .garTab.active{background:linear-gradient(135deg,#ff7a3d 0%,var(--accent) 100%);color:#fff}
 
-#garageVehPane,#garagePaintPane{display:flex;align-items:center;justify-content:center;padding:4px 0}
+#garageVehPane,#garagePaintPane,#garagePerfPane,#garageVisPane{display:flex;align-items:center;justify-content:center;padding:4px 0;pointer-events:auto}
 #garageVehPane.hidden,#garagePaintPane.hidden,#garagePerfPane.hidden,#garageVisPane.hidden{display:none!important}
 
 #garageLockBanner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border-radius:10px;background:rgba(212,61,38,0.18);border:1px solid rgba(245,184,46,0.45);flex-wrap:wrap}

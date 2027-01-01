@@ -382,7 +382,7 @@ export function createDenseForestMap(scene, opts) {
   tg.rotateX(-Math.PI / 2);
   const P = tg.attributes.position;
   const col = new Float32Array(P.count * 3);
-  const terrainAO = computeHeightFieldAO(G, N, S / N, 1.15, 0.48);
+  const terrainAO = computeHeightFieldAO(G, N, S / N, 1.50, 0.70);
 
   for (let i = 0; i < P.count; i++) {
     const x = P.getX(i), z = P.getZ(i), h = G[i];
@@ -395,16 +395,16 @@ export function createDenseForestMap(scene, opts) {
     const macro = fbm2D(x * 0.018 + micro * 0.14, z * 0.018 - micro * 0.12, { octaves: 2, seed: 823 });
     const tc = computeTerrainTrailColor(rdDist, FOREST_ROAD_HALF_W);
     const mudAmt = Math.max(mudPitFactor(x, z), nSmooth((FOREST_WATER + 0.95 - h) / 1.35) * 0.78);
-    const mossMask = nSmooth((rdDist - FOREST_ROAD_HALF_W + 0.05) / 2.6) * (1.0 - mudAmt * 0.72) * (1.0 - nSmooth((slope - 0.52) / 0.30) * 0.45) * (0.76 + micro * 0.24);
+    const mossMask = nSmooth((rdDist - FOREST_ROAD_HALF_W + 0.35) / 2.2) * (1.0 - mudAmt * 0.66) * (1.0 - nSmooth((slope - 0.55) / 0.30) * 0.38) * (0.82 + micro * 0.18);
     const mWarm = nClamp(macro * 0.5 + 0.5, 0, 1);
     const mFern = nSmooth((micro - 0.10) / 0.55);
-    const mossColR = nLerp(nLerp(0.11, 0.25, mWarm), 0.32, mFern * 0.38);
-    const mossColG = nLerp(nLerp(0.48, 0.70, mWarm), 0.62, mFern * 0.32);
-    const mossColB = nLerp(nLerp(0.10, 0.15, mWarm), 0.17, mFern * 0.28);
-    const trR = tc.r * 0.94, trG = tc.g * 0.80, trB = tc.b * 0.64;
-    const gr = nLerp(trR, mossColR, mossMask * 0.90);
-    const gg = nLerp(trG, mossColG, mossMask * 0.90);
-    const gb = nLerp(trB, mossColB, mossMask * 0.90);
+    const mossColR = nLerp(nLerp(0.06, 0.13, mWarm), 0.16, mFern * 0.34);
+    const mossColG = nLerp(nLerp(0.42, 0.58, mWarm), 0.54, mFern * 0.30);
+    const mossColB = nLerp(nLerp(0.06, 0.11, mWarm), 0.12, mFern * 0.25);
+    const trR = tc.r * 0.90, trG = tc.g * 0.76, trB = tc.b * 0.60;
+    const gr = nLerp(trR, mossColR, mossMask * 0.93);
+    const gg = nLerp(trG, mossColG, mossMask * 0.93);
+    const gb = nLerp(trB, mossColB, mossMask * 0.93);
     const slopeDark = nClamp(nSmooth((slope - 0.48) / 0.35) * 0.32 + forestRockyAt(x, z) * 0.14, 0, 0.42);
     const canopyPatchShade = 1.0 - nSmooth((0.18 - macro) / 0.45) * mossMask * 0.20;
     const shade = (1.0 + micro * 0.08) * canopyPatchShade * (1.0 - mudAmt * 0.24) * (1.0 - slopeDark * 0.85) * (0.16 + terrainAO[i] * 0.84);
@@ -423,17 +423,16 @@ export function createDenseForestMap(scene, opts) {
   forestSoilTex.needsUpdate = true;
 
   const landMat = new THREE.MeshStandardMaterial({
-    color: 0xd4dfd0,
+    color: 0x9eaa8e,
     vertexColors: true,
     map: forestSoilTex,
     normalMap: terrainTex ? terrainTex.normalMap : null,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap: terrainTex ? terrainTex.roughnessMap : null,
+    normalScale: new THREE.Vector2(0.72, 0.72),
     roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.06,
+    envMapIntensity: 0.0,
   });
-  applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.06, snowHeight: 25.0, snowBand: 4.5, compactNoise: isMobile || isLowEnd });
+  applyTerrainPbrEnhancement(landMat, FOREST_WATER, { wetHeight: 1.15, breakupStrength: 0.12, snowHeight: 25.0, snowBand: 4.5, compactNoise: isMobile || isLowEnd });
   const forestTerrain = createChunkedTerrain(group, tg, landMat, {
     N, S, tiles: 6, receiveShadow: true, maxDist: isLowEnd ? 480 : (isMobile ? 580 : 740),
   });
@@ -617,164 +616,11 @@ export function createDenseForestMap(scene, opts) {
   archGroup.add(wfSpray);
   group.add(archGroup);
 
-  // ── 6. Sparse accent legacy GLB trees (~90% reduced) + tall dense-forest pines & ferns ──
-  const { trees: T_GLB } = envModels;
+  // ── 6. Unified solid procedural forest only (legacy GLB cutout/impostor trees removed) ──
   const streamChunks = [];
   const dm = new THREE.Object3D();
-  const tintC = new THREE.Color();
-
-  const qScale = isLowEnd ? 0.62 : (isMobile ? 0.85 : 1.0);
   const rng = makeRng(2026);
-  // Sparse multi-species accent trees (trimmed for higher FPS)
-  const pineSlots = computeCuratedPlacements({
-    count: Math.round(40 * qScale),
-    seed: 3101,
-    bounds: [-275, 275, -265, 265],
-    clusters: [{ x: -65, z: 105, r: 58 }, { x: 75, z: 95, r: 56 }, { x: -35, z: -125, r: 55 }],
-    clusterShare: 0.25,
-    lo: 1.15,
-    hi: 1.78,
-    aspectSpread: 0.12,
-  });
-  const oakSlots = computeCuratedPlacements({
-    count: Math.round(32 * qScale),
-    seed: 3209,
-    bounds: [-270, 270, -260, 260],
-    clusters: [{ x: -85, z: 18, r: 52 }, { x: 65, z: 22, r: 54 }],
-    clusterShare: 0.25,
-    lo: 1.12,
-    hi: 1.72,
-    aspectSpread: 0.12,
-  });
-  const ashSlots = computeCuratedPlacements({
-    count: Math.round(28 * qScale),
-    seed: 3313,
-    bounds: [-275, 275, -265, 250],
-    clusters: [{ x: -42, z: -182, r: 62 }, { x: 145, z: -158, r: 56 }],
-    clusterShare: 0.25,
-    lo: 1.15,
-    hi: 1.78,
-    aspectSpread: 0.12,
-  });
-  const birchSlots = computeCuratedPlacements({
-    count: Math.round(25 * qScale),
-    seed: 3389,
-    bounds: [-270, 270, -260, 260],
-    clusters: [{ x: -115, z: 85, r: 48 }, { x: 92, z: -72, r: 48 }],
-    clusterShare: 0.25,
-    lo: 1.12,
-    hi: 1.72,
-    aspectSpread: 0.12,
-  });
-
-  const filterTreeSlots = (slots, colR, tallMult = 1.12) => {
-    const out = [];
-    for (let i = 0; i < slots.length; i++) {
-      const sl = slots[i];
-      const h = hAt(sl.x, sl.z);
-      const rd = nearRoad(sl.x, sl.z)[0];
-      if (h < FOREST_WATER + 0.15 || rd < 5.1 || Math.hypot(sl.x, sl.z - 166) < 13.5 || Math.hypot(sl.x + 10, sl.z + 42) < 15.5) continue;
-      const nt = fbm2D(sl.x * 0.04, sl.z * 0.04, { octaves: 2, seed: 733 }) * 0.12;
-      const sW = sl.sW;
-      const sH = sl.sH * tallMult;
-      out.push({ x: sl.x, z: sl.z, h, sW, sH, rotY: sl.rotY, nt, colR });
-    }
-    return out;
-  };
-  const rwItems = filterTreeSlots(pineSlots, 0.62, 1.24);
-  const brItems = filterTreeSlots(oakSlots, 0.64, 1.12);
-  const ashItems = filterTreeSlots(ashSlots, 0.56, 1.18);
-  const birchItems = filterTreeSlots(birchSlots, 0.40, 1.16);
-  const willowItems = [];
-  for (let i = 0; i < Math.round(20 * qScale); i++) {
-    const wx = -255 + rng() * 510;
-    const wz = forestRiverZ(wx) + (rng() < 0.5 ? -1 : 1) * (9.5 + rng() * 14);
-    const wh = hAt(wx, wz);
-    if (wh < FOREST_WATER + 0.12 || nearRoad(wx, wz)[0] < 5.2 || Math.hypot(wx + 10, wz + 42) < 17) continue;
-    const sW = 1.05 + rng() * 0.45;
-    willowItems.push({ x: wx, z: wz, h: wh, sW, sH: sW * (1.02 + rng() * 0.18), rotY: rng() * 6.283, nt: (rng() - 0.5) * 0.12, colR: 0.58 });
-  }
-
-  function addSpeciesChunks(items, treeAsset) {
-    const rawChunks = groupItemsIntoChunks(items, 72);
-    rawChunks.forEach((rc) => {
-      const cnt = rc.items.length;
-      if (!cnt) return;
-      const trunkM = new THREE.InstancedMesh(treeAsset.barkGeo, treeAsset.barkMat, cnt);
-      const folM = treeAsset.leafGeo && treeAsset.leafMat
-        ? new THREE.InstancedMesh(treeAsset.leafGeo, treeAsset.leafMat, cnt)
-        : null;
-      const midM = new THREE.InstancedMesh(treeAsset.lodGeo, treeAsset.lodMat, cnt);
-      trunkM.castShadow = false;
-      trunkM.receiveShadow = true;
-      trunkM.frustumCulled = false;
-      trunkM.visible = false;
-      group.add(trunkM, midM);
-      if (folM) {
-        folM.castShadow = false;
-        folM.receiveShadow = false;
-        if (treeAsset.depthMat) folM.customDepthMaterial = treeAsset.depthMat;
-        folM.frustumCulled = false;
-        folM.visible = false;
-        group.add(folM);
-      }
-      midM.castShadow = false;
-      midM.receiveShadow = false;
-      midM.frustumCulled = false;
-      midM.visible = true;
-
-      const ms = folM ? [trunkM, folM] : [trunkM];
-      for (let i = 0; i < cnt; i++) {
-        const it = rc.items[i];
-        const gy = groundTreeTransform(dm, it.x, it.z, hAt, treeAsset.trunkR, it.sW, it.sH, it.rotY, 0.22);
-        it.h = gy;
-        trunkM.setMatrixAt(i, dm.matrix);
-        if (folM) folM.setMatrixAt(i, dm.matrix);
-        midM.setMatrixAt(i, dm.matrix);
-
-        const shade = 0.88 + it.nt * 0.5;
-        tintC.setRGB(shade * 0.94, shade * 1.00, shade * 0.92);
-        trunkM.setColorAt(i, tintC);
-        if (folM) folM.setColorAt(i, tintC);
-        midM.setColorAt(i, tintC);
-
-        solid.push({
-          x: it.x, z: it.z, r: Math.min(1.85, it.colR * it.sW),
-          canopyBaseY: it.h + Math.max(2.8, it.sH * 3.0), maxBranches: 2, branchesBroken: 0,
-          type: 'pine', permanent: true, hp: 1, broken: false,
-          ms, midMesh: midM, idx: i, h: it.h, s: it.sW, sW: it.sW, sH: it.sH, rotY: it.rotY,
-          origTint: [tintC.r, tintC.g, tintC.b],
-        });
-      }
-      trunkM.instanceMatrix.needsUpdate = true;
-      if (trunkM.instanceColor) trunkM.instanceColor.needsUpdate = true;
-      if (folM) {
-        folM.instanceMatrix.needsUpdate = true;
-        if (folM.instanceColor) folM.instanceColor.needsUpdate = true;
-      }
-      midM.instanceMatrix.needsUpdate = true;
-      if (midM.instanceColor) midM.instanceColor.needsUpdate = true;
-
-      const cy = (rc.minY + rc.maxY) * 0.5 + 9.0;
-      const rad = Math.hypot(72 * 0.74, (rc.maxY - rc.minY) * 0.5) + 18.0;
-      streamChunks.push({
-        cx: rc.cx,
-        cz: rc.cz,
-        sphere: new THREE.Sphere(new THREE.Vector3(rc.cx, cy, rc.cz), rad),
-        nearMeshes: ms,
-        shadowMeshes: [],
-        midMesh: midM,
-        lod: LOD_MID,
-        alwaysMid: false,
-      });
-    });
-  }
-
-  addSpeciesChunks(rwItems, T_GLB.pine);
-  addSpeciesChunks(brItems, T_GLB.oak);
-  addSpeciesChunks(ashItems, T_GLB.ash);
-  addSpeciesChunks(birchItems, T_GLB.birch);
-  addSpeciesChunks(willowItems, T_GLB.willow);
+  const qScale = isLowEnd ? 0.62 : (isMobile ? 0.85 : 1.0);
 
   // ── 7. Dense-Forest-Terrain tall layered pines, crossed ferns (short + tall), rocks & fallen logs ──
   const forestDenseSpec = generateDenseForestScatterSpecs({
@@ -785,20 +631,21 @@ export function createDenseForestMap(scene, opts) {
     roadHalfW: FOREST_ROAD_HALF_W,
     hAt,
     roadDistAt: (px, pz) => nearRoad(px, pz)[0],
-    skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 11.5 || Math.hypot(px + 10, pz + 42) < 14.5,
+    skipPoint: (px, pz) => Math.hypot(px, pz - 166) < 5.5 || Math.hypot(px + 10, pz + 42) < 12.0,
     densityScale: qScale,
     pineStep: isLowEnd ? 8.8 : (isMobile ? 8.0 : 7.0),
     fernSmallStep: isLowEnd ? 4.6 : (isMobile ? 3.9 : 2.9),
     fernTallStep: isLowEnd ? 7.4 : (isMobile ? 6.4 : 5.2),
     rockStep: 12.5,
     logStep: 19.0,
-    maxPines: isLowEnd ? 1050 : (isMobile ? 1400 : 2200),
-    maxFernsSmall: isLowEnd ? 1300 : (isMobile ? 2100 : 5200),
-    maxFernsTall: isLowEnd ? 640 : (isMobile ? 920 : 1750),
-    maxGrassTufts: isLowEnd ? 700 : (isMobile ? 1050 : 2600),
+    maxPines: isLowEnd ? 1200 : (isMobile ? 1550 : 2350),
+    maxFernsSmall: isLowEnd ? 2400 : (isMobile ? 3600 : 5600),
+    maxFernsTall: isLowEnd ? 960 : (isMobile ? 1400 : 2100),
+    maxGrassTufts: isLowEnd ? 3200 : (isMobile ? 4800 : 7200),
+    maxShrubs: isLowEnd ? 1600 : (isMobile ? 2400 : 3600),
     maxRocks: isLowEnd ? 280 : (isMobile ? 340 : 420),
     maxLogs: isLowEnd ? 120 : (isMobile ? 150 : 185),
-    roadsideDensity: 0.58,
+    roadsideDensity: 0.72,
     seed: 7801,
   });
   // Bake directional canopy shadows + contact AO into terrain vertex colors (0 ms runtime GPU cost!)
@@ -806,10 +653,11 @@ export function createDenseForestMap(scene, opts) {
     N, S,
     trees: [...forestDenseSpec.pines, ...solid.filter((o) => o.type === 'pine' || o.type === 'broadleaf')],
     sunDir,
-    baseShadowRadius: 4.3,
-    shadowStrength: 0.38,
-    contactRadius: 1.9,
-    contactStrength: 0.28,
+    baseShadowRadius: 5.2,
+    shadowStrength: 0.54,
+    contactRadius: 2.2,
+    contactStrength: 0.44,
+    minFactor: 0.28,
   });
   forestTerrain.applyBakedColors(col);
   const forestDenseField = mountDenseForestChunkedWorld(group, {
@@ -817,13 +665,14 @@ export function createDenseForestMap(scene, opts) {
     spec: forestDenseSpec,
     hAt,
     solid,
-    chunkSize: 72,
-    pineLodDist: isLowEnd ? 48 : (isMobile ? 66 : 145),
-    pineDist: isLowEnd ? 320 : (isMobile ? 390 : 540),
-    fernSmallDist: isLowEnd ? 32 : (isMobile ? 42 : 84),
-    fernTallDist: isLowEnd ? 48 : (isMobile ? 62 : 132),
-    grassDist: isLowEnd ? 28 : (isMobile ? 36 : 72),
-    propDist: isLowEnd ? 92 : (isMobile ? 115 : 195),
+    chunkSize: 96,
+    pineLodDist: isLowEnd ? 96 : (isMobile ? 124 : 185),
+    pineDist: isLowEnd ? 460 : (isMobile ? 540 : 680),
+    fernSmallDist: isLowEnd ? 64 : (isMobile ? 86 : 128),
+    fernTallDist: isLowEnd ? 88 : (isMobile ? 116 : 168),
+    grassDist: isLowEnd ? 56 : (isMobile ? 74 : 118),
+    shrubDist: isLowEnd ? 96 : (isMobile ? 130 : 210),
+    propDist: isLowEnd ? 110 : (isMobile ? 140 : 220),
     registerSolidLogs: true,
     stoneModels,
     castSh: !isMobile && !isLowRam,
@@ -833,7 +682,7 @@ export function createDenseForestMap(scene, opts) {
   // ── 8. Overhead drooping jungle liana vines spanning narrow muddy trails (Image 2!) ──
   const vineGeo = buildVineCurtainGeo();
   const vineMat = new THREE.MeshStandardMaterial({ color: 0x3b6e28, roughness: 0.88, metalness: 0.0 });
-  const canopyAnchors = [...rwItems, ...brItems, ...forestDenseSpec.pines.slice(0, 800)];
+  const canopyAnchors = [...forestDenseSpec.pines.slice(0, 800)];
   const vinePts = [];
   curves.forEach((c) => {
     for (let i = 14; i < c.length - 14; i += 24) {

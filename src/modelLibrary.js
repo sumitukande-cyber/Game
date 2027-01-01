@@ -365,157 +365,20 @@ function bakeModelImpostorTexture(renderer, meshes, bounds, size = 256, maxAniso
  */
 export async function loadEnvironmentModels(renderer, { maxAniso = 2, isLowEnd = false, isMobile = false, onProgress } = {}) {
   const loader = new GLTFLoader();
-  const total = TREE_SPECS.length + 2;
+  const total = 2;
   let loaded = 0;
   const tick = (label) => {
     loaded++;
     if (onProgress) onProgress(loaded / total, label);
   };
 
+  // Legacy GLB tree models & alpha-cutout impostor cards are retired in favor of unified
+  // zero-alphaTest sculpted procedural pines (eliminates GLB/impostor pop-in & slashes VRAM/load time).
   const trees = {};
   let denseTerrain = null;
   let stones = [];
 
   await Promise.all([
-    ...TREE_SPECS.map(async (spec) => {
-      const gltf = await loadGlb(loader, spec.file);
-      let barkMesh = null;
-      let leafMesh = null;
-      gltf.scene.traverse((c) => {
-        if (!c.isMesh) return;
-        const mName = ((c.material && c.material.name) || '').toLowerCase();
-        if (mName.includes('leaf') || mName.includes('leaves') || (c.material && c.material.alphaTest > 0)) {
-          leafMesh = c;
-        } else {
-          barkMesh = c;
-        }
-      });
-      if (!barkMesh) throw new Error(`Missing bark mesh in ${spec.file}`);
-
-      // Extract PBR bark & leaf textures from the uploaded GLB, then free heavy source geometries
-      const srcBark = barkMesh.material;
-      configureTex(srcBark.map, maxAniso);
-      configureTex(srcBark.normalMap, maxAniso);
-      configureTex(srcBark.roughnessMap, maxAniso);
-      configureTex(srcBark.metalnessMap, maxAniso);
-      const fastFol = isMobile || isLowEnd;
-      const barkMat = fastFol
-        ? new THREE.MeshLambertMaterial({
-            color: (srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff)).multiplyScalar(0.84),
-            map: srcBark.map || null,
-          })
-        : new THREE.MeshStandardMaterial({
-            color: (srcBark.color ? srcBark.color.clone() : new THREE.Color(0xffffff)).multiplyScalar(0.80),
-            map: srcBark.map || null,
-            normalMap: srcBark.normalMap || null,
-            normalScale: new THREE.Vector2(1.0, 1.0),
-            roughness: 0.94,
-            metalness: 0.0,
-            envMapIntensity: 0.22,
-          });
-
-      let leafMat = null;
-      let depthMat = null;
-      if (leafMesh) {
-        const srcLeaf = leafMesh.material;
-        const cleanLeafMap = bleedTextureKeepFlip(srcLeaf.map, maxAniso);
-        if (fastFol) {
-          leafMat = applyStableLambertFoliageShader(
-            new THREE.MeshLambertMaterial({
-              color: 0xb0c29f,
-              map: cleanLeafMap,
-              alphaTest: 0.32,
-              side: THREE.DoubleSide,
-            }),
-            { backDiffuse: 0.76, backIndirect: 0.86 }
-          );
-        } else {
-          leafMat = new THREE.MeshStandardMaterial({
-            color: 0xa4b894,
-            map: cleanLeafMap,
-            alphaTest: 0.32,
-            side: THREE.DoubleSide,
-            roughness: 0.64,
-            metalness: 0.0,
-            envMapIntensity: 0.56,
-          });
-          applyFoliageTranslucencyShader(leafMat, { wrap: 0.46, translucency: 0.34, underFill: 0.32 });
-        }
-        depthMat = new THREE.MeshDepthMaterial({
-          depthPacking: THREE.RGBADepthPacking,
-          map: cleanLeafMap,
-          alphaTest: 0.32,
-        });
-      }
-
-      // Free the 7k–38k tri source GLB buffers immediately
-      gltf.scene.traverse((c) => {
-        if (c.isMesh && c.geometry) c.geometry.dispose();
-      });
-
-      // Build Motorola G57 Power / Adreno-optimized 3D botanical mesh (~130–210 tris, zero bloat)
-      const built = buildMotoTreeGeometries(spec.id);
-      const { barkGeo, leafGeo, trunkR } = built;
-
-      const fullBox = barkGeo.boundingBox.clone();
-      if (leafGeo) fullBox.union(leafGeo.boundingBox);
-      const size = fullBox.getSize(new THREE.Vector3());
-      const width = Math.max(size.x, size.z);
-      const minY = Math.min(fullBox.min.y, -0.05);
-      const maxY = fullBox.max.y;
-
-      // Bake crisp 2-plane (4-tri) cross-card LOD directly from the Moto G57 3D tree mesh
-      const bakeParts = [[barkGeo, barkMat]];
-      if (leafGeo && leafMat) bakeParts.push([leafGeo, leafMat]);
-      const imp = bakeModelImpostorTexture(
-        renderer,
-        bakeParts,
-        { width, minY, maxY },
-        isLowEnd ? 192 : 384,
-        maxAniso
-      );
-      const lodGeo = buildCrossedLodGeo(imp.width, imp.minY, imp.maxY, 2);
-      const lodMat = fastFol
-        ? applyStableLambertFoliageShader(
-            new THREE.MeshLambertMaterial({
-              color: 0xffffff,
-              map: imp.tex,
-              alphaTest: 0.30,
-              side: THREE.DoubleSide,
-            }),
-            { backDiffuse: 0.78, backIndirect: 0.86 }
-          )
-        : applyFoliageTranslucencyShader(
-            new THREE.MeshStandardMaterial({
-              color: 0xffffff,
-              map: imp.tex,
-              alphaTest: 0.30,
-              side: THREE.DoubleSide,
-              roughness: 0.68,
-              metalness: 0.0,
-              envMapIntensity: 0.52,
-            }),
-            { wrap: 0.42, translucency: 0.28, underFill: 0.28 }
-          );
-
-      trees[spec.id] = {
-        id: spec.id,
-        barkGeo,
-        barkMat,
-        leafGeo,
-        leafMat,
-        depthMat,
-        lodGeo,
-        lodMat,
-        lodTex: imp.tex,
-        trunkR,
-        width,
-        height: maxY - minY,
-        minY,
-        maxY,
-      };
-      tick(`Crafting Moto G57 ${spec.id} tree…`);
-    }),
     (async () => {
       denseTerrain = buildDenseForestFallbackTextures(maxAniso, { compact: isLowEnd || isMobile });
       tick('Crafting high-clarity forest textures…');
