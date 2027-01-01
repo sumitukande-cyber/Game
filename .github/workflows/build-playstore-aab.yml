@@ -1,4 +1,4 @@
-name: Build Play Store AAB (Signed Release)
+name: Build Play Store AAB, APK & Keystore
 
 on:
   push:
@@ -13,38 +13,65 @@ on:
         description: "Integer versionCode (must increase on every Play Store upload)"
         required: false
         default: ""
+      export_keystore:
+        description: "Include upload keystore (.jks + SHA fingerprints) in downloadable artifacts"
+        type: boolean
+        required: false
+        default: true
+      keystore_password:
+        description: "Optional password (6+ chars) to generate a new keystore if GitHub Secrets are not set"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   build-aab:
-    name: Build Signed Kashmir Rally AAB
+    name: Build Signed Kashmir Rally AAB, APK & Keystore
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate Play Store signing secrets
+      - name: Determine keystore source (GitHub Secrets or fresh generation)
         shell: bash
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_KS_PASS: ${{ github.event.inputs.keystore_password }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
-          missing=0
+          set_count=0
+          missing_list=""
           for var in KS_B64 KS_PASS KEY_ALIAS KEY_PASS; do
-            if [ -z "${!var}" ]; then
-              echo "::error::Missing GitHub Secret for $var"
-              missing=1
+            if [ -n "${!var}" ]; then
+              set_count=$((set_count + 1))
+            else
+              missing_list="$missing_list $var"
             fi
           done
-          if [ "$missing" -ne 0 ]; then
-            echo "Run 'bash scripts/generate-playstore-keystore.sh' locally, then add these 4 secrets in GitHub -> Settings -> Secrets and variables -> Actions:"
-            echo "  ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
+
+          if [ "$set_count" -eq 4 ]; then
+            echo "KEYSTORE_SOURCE=secrets" >> "$GITHUB_ENV"
+            echo "Using Android signing keystore from GitHub Secrets."
+          elif [ "$set_count" -gt 0 ]; then
+            echo "::error::Incomplete signing secrets. Missing:$missing_list"
             exit 1
+          else
+            if [ -z "$INPUT_KS_PASS" ] && [ "$IS_PRIVATE_REPO" != "true" ]; then
+              echo "::error::No ANDROID_KEYSTORE_* secrets found on this public repository. Either add the 4 secrets in Settings -> Secrets -> Actions, OR re-run via 'Run workflow' and type a keystore_password (min 6 chars)."
+              exit 1
+            fi
+            if [ -n "$INPUT_KS_PASS" ] && [ "${#INPUT_KS_PASS}" -lt 6 ]; then
+              echo "::error::keystore_password must be at least 6 characters."
+              exit 1
+            fi
+            echo "KEYSTORE_SOURCE=generate" >> "$GITHUB_ENV"
+            echo "No signing secrets found — a fresh Play Store upload keystore (.jks) will be generated for this run."
           fi
 
       - name: Setup Node.js 20
@@ -112,13 +139,85 @@ jobs:
           npx cap sync android
           echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
 
-      - name: Decode upload keystore & optional google-services.json
+      - name: Prepare upload keystore (.jks), SHA fingerprints & optional google-services.json
         shell: bash
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
           GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          INPUT_KS_PASS: ${{ github.event.inputs.keystore_password }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
-          echo "$KS_B64" | base64 --decode > android/app/upload-keystore.jks
+          set -euo pipefail
+          mkdir -p artifacts/keystore
+
+          if [ "$KEYSTORE_SOURCE" = "secrets" ]; then
+            echo "$KS_B64" | base64 --decode > android/app/upload-keystore.jks
+            ACTIVE_ALIAS="$KEY_ALIAS"
+            ACTIVE_KS_PASS="$KS_PASS"
+            ACTIVE_KEY_PASS="$KEY_PASS"
+            echo "GENERATED_NEW_KEYSTORE=false" >> "$GITHUB_ENV"
+          else
+            ACTIVE_ALIAS="kashmir-rally-upload"
+            if [ -n "$INPUT_KS_PASS" ]; then
+              ACTIVE_KS_PASS="$INPUT_KS_PASS"
+            else
+              ACTIVE_KS_PASS="$(python3 -c 'import secrets, string; chars = string.ascii_letters + string.digits; print("".join(secrets.choice(chars) for _ in range(20)))')"
+            fi
+            echo "::add-mask::$ACTIVE_KS_PASS"
+            ACTIVE_KEY_PASS="$ACTIVE_KS_PASS"
+            export ACTIVE_KS_PASS
+            keytool -genkeypair \
+              -storetype PKCS12 \
+              -keystore android/app/upload-keystore.jks \
+              -alias "$ACTIVE_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass:env ACTIVE_KS_PASS \
+              -keypass:env ACTIVE_KS_PASS \
+              -dname "CN=Kashmir Rally, O=Kashmir Rally, C=IN"
+            echo "GENERATED_NEW_KEYSTORE=true" >> "$GITHUB_ENV"
+            if [ "$IS_PRIVATE_REPO" = "true" ] && [ -z "$INPUT_KS_PASS" ]; then
+              {
+                echo "Keystore Alias: $ACTIVE_ALIAS"
+                echo "Keystore Password: $ACTIVE_KS_PASS"
+                echo "Key Password: $ACTIVE_KEY_PASS"
+              } > artifacts/keystore/NEW-KEYSTORE-CREDENTIALS.txt
+            fi
+          fi
+
+          echo "::add-mask::$ACTIVE_KS_PASS"
+          echo "::add-mask::$ACTIVE_KEY_PASS"
+          {
+            echo "ACTIVE_KS_PASS=$ACTIVE_KS_PASS"
+            echo "ACTIVE_KEY_ALIAS=$ACTIVE_ALIAS"
+            echo "ACTIVE_KEY_PASS=$ACTIVE_KEY_PASS"
+          } >> "$GITHUB_ENV"
+
+          cp android/app/upload-keystore.jks artifacts/keystore/kashmir-rally-upload.jks
+          base64 -w 0 android/app/upload-keystore.jks > artifacts/keystore/kashmir-rally-upload.jks.base64.txt
+
+          export ACTIVE_KS_PASS
+          SHA_INFO="$(keytool -list -v -keystore android/app/upload-keystore.jks -alias "$ACTIVE_ALIAS" -storepass:env ACTIVE_KS_PASS | grep -E "SHA1:|SHA256:" || true)"
+          {
+            echo "Alias: $ACTIVE_ALIAS"
+            echo "$SHA_INFO"
+          } > artifacts/keystore/sha-fingerprints.txt
+
+          {
+            echo "### Kashmir Rally Signing Fingerprints"
+            echo '```'
+            echo "Alias: $ACTIVE_ALIAS"
+            echo "$SHA_INFO"
+            echo '```'
+            if [ "$KEYSTORE_SOURCE" = "generate" ]; then
+              echo "> **Action required:** Save \`kashmir-rally-upload.jks\` from the \`kashmir-rally-keystore\` artifact to Google Drive and add the 4 \`ANDROID_KEYSTORE_*\` secrets in GitHub Settings before your next release update."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if [ -n "$GS_B64" ]; then
             echo "$GS_B64" | base64 --decode > android/app/google-services.json
             echo "Decoded optional google-services.json"
@@ -450,23 +549,24 @@ jobs:
           print(f"Configured Play Store release: versionName={v_name}, versionCode={v_code}, targetSdk=35")
           PY
 
-      - name: Build Signed Release App Bundle (.aab)
+      - name: Build Signed Release AAB & Release APK
         working-directory: android
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ env.ACTIVE_KS_PASS }}
+          ANDROID_KEY_ALIAS: ${{ env.ACTIVE_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ env.ACTIVE_KEY_PASS }}
         run: |
           chmod +x gradlew
-          ./gradlew bundleRelease --no-daemon
+          ./gradlew bundleRelease assembleRelease --no-daemon
 
-      - name: Prepare Play Store AAB artifact
+      - name: Prepare AAB & APK artifacts
         run: |
           mkdir -p artifacts
           cp android/app/build/outputs/bundle/release/app-release.aab artifacts/kashmir-rally-release.aab
-          ls -lh artifacts/kashmir-rally-release.aab
+          cp android/app/build/outputs/apk/release/app-release.apk artifacts/kashmir-rally-release.apk
+          ls -lh artifacts/kashmir-rally-release.aab artifacts/kashmir-rally-release.apk artifacts/keystore/kashmir-rally-upload.jks
 
-      - name: Clean up decoded keystore
+      - name: Clean up temporary keystore from Android workspace
         if: always()
         run: rm -f android/app/upload-keystore.jks android/app/google-services.json
 
@@ -476,3 +576,18 @@ jobs:
           name: kashmir-rally-playstore-aab
           path: artifacts/kashmir-rally-release.aab
           retention-days: 30
+
+      - name: Upload Signed Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kashmir-rally-release-apk
+          path: artifacts/kashmir-rally-release.apk
+          retention-days: 30
+
+      - name: Upload Keystore (.jks) & SHA Fingerprints artifact
+        if: success() && (env.GENERATED_NEW_KEYSTORE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.export_keystore) || (github.event.repository.private && github.event_name == 'push'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: kashmir-rally-keystore
+          path: artifacts/keystore/
+          retention-days: 14
