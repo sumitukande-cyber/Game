@@ -9,21 +9,8 @@ import {
   computeHeightFieldAO,
 } from './noise.js';
 import {
-  createTerrainTextures,
-  createRockTextures,
-  createMossyRockTextures,
-  createFoliageTextures,
-  createWoodTextures,
-  createRoofTextures,
   createParticleTexture,
-  createMetalMaps,
-  createTireMaps,
-  createVehicleWearMaps,
-  createRearGlassMudMap,
-  createTireSidewallMap,
   createPuddleTexture,
-  createClothMaps,
-  createFurrowMaps,
   createContactAOTexture,
   createHDRISkyTexture,
 } from './textures.js';
@@ -69,12 +56,11 @@ import { createReactiveWater } from './waterSystem.js';
 import { WaterFX } from './WaterFX.js';
 import { createNavArrow2D } from './navArrow.js';
 import {
-  applyTerrainPbrEnhancement,
   applyFoliageTranslucencyShader,
   createWaterfallShaderMaterial,
 } from './envShaders.js';
 import { createStaticEnvProps } from './staticEnvProps.js';
-import { createChunkedTerrain, bakeTreeShadowAOIntoGrid } from './terrainChunks.js';
+import { createChunkedTerrain, bakeTreeShadowAOIntoGrid, bakeContactAOIntoGrid } from './terrainChunks.js';
 import { createTireTrackSystem } from './tireTracks.js';
 import { createMotionParticles } from './particles.js';
 import { createRoadParticleEmitterState, resetRoadParticleEmitterState, emitRoadParticles } from './roadParticles.js';
@@ -249,9 +235,8 @@ const ren=new T.WebGLRenderer({
   depth:true,
 });
 ren.setPixelRatio(1);
-ren.shadowMap.enabled=!isLowEnd;
-ren.shadowMap.type=(isMobile||isLowEnd)?T.PCFShadowMap:T.PCFSoftShadowMap;
-ren.shadowMap.autoUpdate=true;
+ren.shadowMap.enabled=false;
+ren.shadowMap.autoUpdate=false;
 ren.outputEncoding=T.sRGBEncoding;
 ren.toneMapping=T.ACESFilmicToneMapping;
 ren.toneMappingExposure=0.78;
@@ -265,24 +250,10 @@ const _zeroMbParams={strength:0,panX:0,chroma:0,focalRadius:1.0};
 const envModels=await loadEnvironmentModels(ren,{
   maxAniso,isLowEnd,isMobile,
 });
-const terrainTex=createTerrainTextures(maxAniso);
-const rockTex=createRockTextures(maxAniso);
-const mossyRockTex=createMossyRockTextures(maxAniso);
-const foliageTex=createFoliageTextures(maxAniso);
-const woodTex=createWoodTextures(maxAniso);
-const roofTex=createRoofTextures(maxAniso);
-// Warm low-angle golden-afternoon sun sculpting mountain ridges, trees, and chassis relief
 const sunVec=new T.Vector3(...CINEMATIC_SUN_POS);
 const sunDir=sunVec.clone().normalize();
 const particleTex=createParticleTexture();
-const metalTex=createMetalMaps(maxAniso);
-const tireTex=createTireMaps(maxAniso);
-const wearTex=createVehicleWearMaps(maxAniso);
-const rearMudMap=createRearGlassMudMap(maxAniso);
-const sidewallMap=createTireSidewallMap(maxAniso);
 const puddleMap=createPuddleTexture();
-const clothTex=createClothMaps(maxAniso);
-const furrowTex=createFurrowMaps(maxAniso);
 const contactAOMap=createContactAOTexture();
 const contactAOMat=new T.MeshBasicMaterial({
   map:contactAOMap,
@@ -352,9 +323,9 @@ const gpuScaler=createGpuScalerState({
   maxTier:isMobile?1:(isLowEnd?1:2),
 });
 const QUALITY_PRESETS={
-  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:14,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:0.72},
-  medium:{label:'GFX: MED',shadows:!isMobile,shadowRes:isMobile?512:1024,shadowRange:isMobile?16:20,shadowStep:2,postBypass:isMobile?true:false,bloom:false,blurSamples:5,maxHeight:isMobile?540:720,vegScale:0.94},
-  high:{label:'GFX: HIGH',shadows:true,shadowRes:isMobile?512:1024,shadowRange:isMobile?18:26,shadowStep:2,postBypass:false,bloom:true,blurSamples:6,maxHeight:isMobile?720:2160,vegScale:1.08},
+  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:14,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:1.0},
+  medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:720,vegScale:1.0},
+  high:{label:'GFX: HIGH',shadows:false,shadowRes:512,shadowRange:18,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?720:1080,vegScale:1.0},
 };
 let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
 try{
@@ -403,8 +374,9 @@ scene.add(hemiLight);
 const sun=new T.DirectionalLight(CINEMATIC_SUN_COLOR,1.14);sun.position.copy(sunVec);
 const shadowRange=curShadowRange;
 const shadowMapRes=QUALITY_PRESETS[qualityPreset].shadowRes;
-sun.castShadow=QUALITY_PRESETS[qualityPreset].shadows&&!isSoftwareGl;
-ren.shadowMap.enabled=sun.castShadow;
+sun.castShadow=false;
+ren.shadowMap.enabled=false;
+ren.shadowMap.autoUpdate=false;
 sun.shadow.mapSize.set(shadowMapRes,shadowMapRes);
 sun.shadow.camera.left=-shadowRange;
 sun.shadow.camera.right=shadowRange;
@@ -436,12 +408,11 @@ function applyQualityPreset(mode,save=true){
   if(!QUALITY_PRESETS[mode])return;
   qualityPreset=mode;
   const cfg=QUALITY_PRESETS[mode];
-  const allowShadows=cfg.shadows&&!isSoftwareGl;
-  ren.shadowMap.enabled=allowShadows;
-  sun.castShadow=allowShadows;
+  ren.shadowMap.enabled=false;
+  sun.castShadow=false;
   curShadowStep=cfg.shadowStep||1;
-  shadowDirty=true;
-  ren.shadowMap.autoUpdate=allowShadows&&curShadowStep<=1;
+  shadowDirty=false;
+  ren.shadowMap.autoUpdate=false;
   curShadowRange=cfg.shadowRange;
   sun.shadow.camera.left=-curShadowRange;
   sun.shadow.camera.right=curShadowRange;
@@ -468,16 +439,16 @@ applyQualityPreset(qualityPreset,false);
 
 const M=c=>new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.82),roughness:0.84,metalness:0.02,envMapIntensity:0.35});
 const woodMatCache=new Map();
-const woodMat=c=>{if(!woodMatCache.has(c))woodMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),map:woodTex.map,normalMap:woodTex.normalMap,normalScale:new T.Vector2(.62,.62),roughnessMap:woodTex.roughnessMap,aoMap:woodTex.aoMap,aoMapIntensity:.85,roughness:1.0,metalness:0,envMapIntensity:.28}));return woodMatCache.get(c)};
+const woodMat=c=>{if(!woodMatCache.has(c))woodMatCache.set(c,new T.MeshLambertMaterial({color:c}));return woodMatCache.get(c)};
 const roofMatCache=new Map();
-const roofMat=c=>{if(!roofMatCache.has(c))roofMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.74),map:roofTex.map,normalMap:roofTex.normalMap,normalScale:new T.Vector2(.95,.95),roughnessMap:roofTex.roughnessMap,aoMap:roofTex.aoMap,aoMapIntensity:.88,roughness:1.0,metalness:.06,envMapIntensity:.34}));return roofMatCache.get(c)};
+const roofMat=c=>{if(!roofMatCache.has(c))roofMatCache.set(c,new T.MeshLambertMaterial({color:c}));return roofMatCache.get(c)};
 const rockMatCache=new Map();
-const rockMat=c=>{if(!rockMatCache.has(c))rockMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),map:rockTex.map,normalMap:rockTex.normalMap,normalScale:new T.Vector2(1.25,1.25),roughnessMap:rockTex.roughnessMap,aoMap:rockTex.aoMap,aoMapIntensity:.95,roughness:1.0,metalness:.04,envMapIntensity:.32}));return rockMatCache.get(c)};
+const rockMat=c=>{if(!rockMatCache.has(c))rockMatCache.set(c,new T.MeshLambertMaterial({color:c}));return rockMatCache.get(c)};
 const furrowMatCache=new Map();
-const furrowMat=c=>{if(!furrowMatCache.has(c))furrowMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.80),map:terrainTex.map,normalMap:furrowTex.normalMap,normalScale:new T.Vector2(.75,.75),roughnessMap:furrowTex.roughnessMap,aoMap:furrowTex.aoMap,aoMapIntensity:.78,roughness:1.0,metalness:0,envMapIntensity:.18}));return furrowMatCache.get(c)};
+const furrowMat=c=>{if(!furrowMatCache.has(c))furrowMatCache.set(c,new T.MeshLambertMaterial({color:c}));return furrowMatCache.get(c)};
 const clothMatCache=new Map();
-const clothMat=c=>{if(!clothMatCache.has(c))clothMatCache.set(c,new T.MeshStandardMaterial({color:new T.Color(c).multiplyScalar(0.78),normalMap:clothTex.normalMap,normalScale:new T.Vector2(.55,.55),roughnessMap:clothTex.roughnessMap,roughness:1.0,metalness:0,envMapIntensity:.25,side:T.DoubleSide}));return clothMatCache.get(c)};
-const brassRoofMat=new T.MeshStandardMaterial({color:0xd59a2b,normalMap:metalTex.normalMap,normalScale:new T.Vector2(.45,.45),roughnessMap:metalTex.brassRoughnessMap,aoMap:metalTex.aoMap,aoMapIntensity:.75,roughness:1.0,metalness:.72,envMapIntensity:1.15});
+const clothMat=c=>{if(!clothMatCache.has(c))clothMatCache.set(c,new T.MeshLambertMaterial({color:c,side:T.DoubleSide}));return clothMatCache.get(c)};
+const brassRoofMat=new T.MeshLambertMaterial({color:0xd59a2b});
 
 function add(p,geo,c,x,y,z){ensureUV2(geo);const m=new T.Mesh(geo,c.isMaterial?c:M(c));m.position.set(x,y,z);m.castShadow=!isLowEnd&&(!m.material||!m.material.transparent);m.receiveShadow=true;p.add(m);return m}
 const box=(p,w,h,d,c,x,y,z)=>add(p,new T.BoxGeometry(w,h,d),c,x,y,z);
@@ -556,7 +527,7 @@ function H(x,z){const[rd,y]=near(x,z);let h=base(x,z);
  h=mix(h,-3.6,sm(1-Math.abs(z-riverZ(x))/18));h=mix(h,-3.2,sm(1-Math.abs(x-streamX(z))/14));
  for(const[a,b,r]of lakes)h=mix(h,-4,sm((r-Math.hypot(x-a,z-b))/14));
  return mix(h,y,sm((28-rd)/18))}
-const N=isLowEnd?144:(isMobile?168:228),S=840,G=[];for(let j=0;j<=N;j++)for(let i=0;i<=N;i++)G.push(H(i*S/N-S/2,j*S/N-S/2));
+const N=isLowEnd?96:(isMobile?112:128),S=840,G=[];for(let j=0;j<=N;j++)for(let i=0;i<=N;i++)G.push(H(i*S/N-S/2,j*S/N-S/2));
 // Exact Three.js PlaneGeometry triangle height interpolation (diagonal from (i,j+1) to (i+1,j))
 // Eliminates bilinear-vs-triangle mismatch across steep slopes and mountain ridges!
 function hAt(x,z){
@@ -579,20 +550,22 @@ for(let i=0;i<P.count;i++){
   const micro=fbm2D(x*0.07,z*0.07,{octaves:2,seed:419});
   const rdDist=near(x,z)[0];
   const trail=computeTerrainTrailColor(rdDist,ROAD_HALF_W);
-  // Multi-tone lush vegetated ground palette (sunlit alpine meadow, deep emerald fern shade, warm olive moss)
+  // Multi-tone lush vegetated ground palette (zero extra triangles: grass mottling, sunlit olive meadow, cool fern shade & warm shoulder soil)
   const macro=fbm2D(x*0.017+micro*0.14,z*0.017-micro*0.12,{octaves:2,seed:613});
+  const turfPatch=fbm2D(x*0.095-micro*0.2,z*0.095+micro*0.18,{octaves:2,seed:911});
   const meadowMask=nSmooth((rdDist-ROAD_HALF_W+0.35)/2.4)*(1-nSmooth((slope-0.44)/0.28))*nSmooth((h-WATER-0.3)/1.4)*(1-nSmooth((h-14.5)/4.8))*(0.80+micro*0.20);
   const mWarm=nClamp(macro*0.5+0.5,0,1);
   const mMoss=nSmooth((micro-0.12)/0.55);
-  const vegR=mix(mix(0.06,0.13,mWarm),0.16,mMoss*0.34);
-  const vegG=mix(mix(0.42,0.58,mWarm),0.54,mMoss*0.30);
-  const vegB=mix(mix(0.06,0.11,mWarm),0.12,mMoss*0.25);
-  const trR=mix(trail.r,trail.r*0.90,1-meadowMask),trG=mix(trail.g,trail.g*0.78,1-meadowMask),trB=mix(trail.b,trail.b*0.60,1-meadowMask);
-  const rGrass=mix(trR,vegR,meadowMask*0.93),gGrass=mix(trG,vegG,meadowMask*0.93),bGrass=mix(trB,vegB,meadowMask*0.93);
+  const mBlade=nClamp(turfPatch*0.5+0.5,0,1);
+  const vegR=mix(mix(0.055,0.165,mWarm),0.21,mMoss*0.36)*(0.90+mBlade*0.22);
+  const vegG=mix(mix(0.38,0.58,mWarm),0.54,mMoss*0.30)*(0.88+mBlade*0.24);
+  const vegB=mix(mix(0.055,0.115,mWarm),0.10,mMoss*0.28)*(0.90+mBlade*0.16);
+  const trR=mix(trail.r,trail.r*0.88,1-meadowMask)*(0.95+mBlade*0.10),trG=mix(trail.g,trail.g*0.76,1-meadowMask)*(0.95+mBlade*0.10),trB=mix(trail.b,trail.b*0.58,1-meadowMask)*(0.95+mBlade*0.08);
+  const rGrass=mix(trR,vegR,meadowMask*0.94),gGrass=mix(trG,vegG,meadowMask*0.94),bGrass=mix(trB,vegB,meadowMask*0.94);
   const shoreDark=1-nSmooth((h-WATER-0.1+micro*0.35)/1.5);
-  const slopeDark=nSmooth((slope-0.55)/0.38)*0.22;
-  const canopyShade=1-nSmooth((0.18-macro)/0.45)*meadowMask*0.20;
-  const shade=(1+micro*0.08)*canopyShade*(1-shoreDark*0.24)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
+  const slopeDark=nSmooth((slope-0.55)/0.38)*0.24;
+  const canopyShade=1-nSmooth((0.18-macro)/0.45)*meadowMask*0.24;
+  const shade=(1+micro*0.09)*canopyShade*(1-shoreDark*0.26)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
   const snowAlt=nSmooth((h-15.5+micro*1.8)/5.5);
   const snowSlope=1-nSmooth((slope-0.52)/0.30)*0.78;
   const snowVert=snowAlt*snowSlope;
@@ -600,28 +573,12 @@ for(let i=0;i<P.count;i++){
   col.push(vr*shade,vg*shade,vb*shade);
 }
 const valleyTerrainColArr=new Float32Array(col);tg.setAttribute('color',new T.BufferAttribute(valleyTerrainColArr,3));ensureUV2(tg);tg.computeVertexNormals();
-const valleySoilTex=(envModels.denseTerrain&&envModels.denseTerrain.soilTex)
-  ?envModels.denseTerrain.soilTex.clone()
-  :terrainTex.map;
-if(valleySoilTex){
-  valleySoilTex.wrapS=T.RepeatWrapping;
-  valleySoilTex.wrapT=T.RepeatWrapping;
-  valleySoilTex.repeat.set(94,94);
-  valleySoilTex.needsUpdate=true;
-}
-const landMat=new T.MeshStandardMaterial({
-  color:0xa4b294,
+const landMat=new T.MeshLambertMaterial({
+  color:0xffffff,
   vertexColors:true,
-  map:valleySoilTex,
-  normalMap:terrainTex.normalMap,
-  normalScale:new T.Vector2(0.72,0.72),
-  roughness:1.0,
-  metalness:0.0,
-  envMapIntensity:0.0,
 });
-applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.12,snowHeight:17.5,snowBand:5.0,compactNoise:isMobile||isLowEnd});
 const valleyTerrain=createChunkedTerrain(scene,tg,landMat,{
-  N,S,tiles:6,receiveShadow:true,maxDist:isLowEnd?520:(isMobile?640:840),
+  N,S,tiles:1,receiveShadow:false,maxDist:1e6,
 });
 
 // Photorealistic real-time flowing GLSL water surface (river currents, lake swirls, shallow caustics, cloud reflections)
@@ -957,11 +914,7 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
  });
 }
 
-const mossyRockMat=new T.MeshStandardMaterial({
-  color:0x8c877c,map:mossyRockTex.map,normalMap:mossyRockTex.normalMap,
-  normalScale:new T.Vector2(1.35,1.35),roughnessMap:mossyRockTex.roughnessMap,
-  aoMap:mossyRockTex.aoMap,aoMapIntensity:0.92,roughness:1.0,metalness:0.05,envMapIntensity:0.78,
-});
+const mossyRockMat=new T.MeshLambertMaterial({color:0x7c7e74,flatShading:true});
 
 const qScale=isLowEnd?0.56:(isMobile?0.84:1.0);
 const stoneModels=envModels.stones||[];
@@ -1009,26 +962,33 @@ const valleyDenseSpec=generateDenseForestScatterSpecs({
   fernTallStep:isLowEnd?6.4:(isMobile?5.6:4.8),
   rockStep:13.0,
   logStep:19.5,
-  maxPines:isLowEnd?1250:(isMobile?1600:2450),
-  maxFernsSmall:isLowEnd?2400:(isMobile?3600:5800),
-  maxFernsTall:isLowEnd?980:(isMobile?1450:2200),
-  maxGrassTufts:isLowEnd?3200:(isMobile?4800:7600),
-  maxShrubs:isLowEnd?1600:(isMobile?2400:3800),
-  maxRocks:isLowEnd?290:(isMobile?360:440),
-  maxLogs:isLowEnd?130:(isMobile?160:195),
+  maxPines:isLowEnd?820:(isMobile?1050:1350),
+  maxFernsSmall:isLowEnd?220:(isMobile?320:460),
+  maxFernsTall:isLowEnd?140:(isMobile?200:280),
+  maxGrassTufts:isLowEnd?180:(isMobile?280:420),
+  maxShrubs:isLowEnd?260:(isMobile?360:520),
+  maxRocks:isLowEnd?180:(isMobile?240:300),
+  maxLogs:isLowEnd?70:(isMobile?95:125),
   roadsideDensity:0.72,
   seed:7103,
 });
-// Bake directional tree canopy shadows + contact AO directly into terrain vertex colors (0 ms runtime GPU cost!)
+// Bake directional tree canopy shadows + shrub/rock contact AO directly into terrain vertex colors (0 ms runtime GPU cost!)
 bakeTreeShadowAOIntoGrid(valleyTerrainColArr,{
   N,S,
   trees:[...valleyDenseSpec.pines,...solid.filter(o=>o.type==='pine'||o.type==='broadleaf')],
   sunDir,
-  baseShadowRadius:5.2,
-  shadowStrength:0.54,
-  contactRadius:2.2,
-  contactStrength:0.44,
-  minFactor:0.28,
+  baseShadowRadius:5.8,
+  shadowStrength:0.56,
+  contactRadius:2.6,
+  contactStrength:0.48,
+  minFactor:0.26,
+});
+bakeContactAOIntoGrid(valleyTerrainColArr,{
+  N,S,
+  items:[...(valleyDenseSpec.shrubs||[]),...(valleyDenseSpec.rocks||[])],
+  baseRadius:2.1,
+  strength:0.30,
+  minFactor:0.44,
 });
 valleyTerrain.applyBakedColors(valleyTerrainColArr);
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
@@ -1046,11 +1006,27 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   propDist:isLowEnd?110:(isMobile?140:220),
   registerSolidLogs:true,
   stoneModels,
-  castSh:!isMobile&&!isLowEnd,
+  castSh:false,
   isMobile:isMobile||isLowEnd,
+  singleBatch:true,
 });
-scatterLodChunks(puddlePts,puddleGeo,puddleMat,2.2,3.4,isLowEnd?58:(isMobile?72:155),0.0,0.01,96,853);
-// Ultra-lightweight static instanced PBR props (pebbles, boulders, bollards, logs, river/pond plants & wet rocks)
+if(puddlePts.length){
+  const pInst=new T.InstancedMesh(puddleGeo,puddleMat,puddlePts.length);
+  const _pdm=new T.Object3D();
+  for(let i=0;i<puddlePts.length;i++){
+    const pt=puddlePts[i];
+    _pdm.position.set(pt.x,pt.h+0.01,pt.z);
+    _pdm.rotation.set(0,i*1.7,0);
+    _pdm.scale.set(pt.s,1,pt.s);
+    _pdm.updateMatrix();
+    pInst.setMatrixAt(i,_pdm.matrix);
+  }
+  pInst.instanceMatrix.needsUpdate=true;
+  pInst.matrixAutoUpdate=false;
+  pInst.frustumCulled=false;
+  scene.add(pInst);
+}
+// Single-batch static instanced props across the whole map
 const valleyProps=createStaticEnvProps(scene,{
   curves,
   hAt,
@@ -1060,14 +1036,12 @@ const valleyProps=createStaticEnvProps(scene,{
   waterDistAt:(x,z)=>Math.min(Math.abs(z-riverZ(x)),Math.abs(x-streamX(z)),...lakes.map(([a,b,r])=>Math.max(0,Math.hypot(x-a,z-b)-r))),
   waterCenters:lakes,
   worldHalf:330,
-  rockTex,
-  mossyRockTex,
   stoneModels,
   solid,
-  woodTex,
   isLowEnd,
   isMobile,
   seed:9013,
+  singleBatch:true,
 });
 const rockSlots=computeCuratedPlacements({
   count:Math.round(420*qScale),seed:2213,bounds:[-330,330,-330,330],
@@ -1123,9 +1097,10 @@ const valleyFixedStones=mountEqualCountFixedStones(scene,{
   embedRatio:0.24,
   maxFootprint:2.6,
   castShadow:false,
-  receiveShadow:true,
+  receiveShadow:false,
   tintSpread:0.12,
   solid,
+  singleBatch:true,
 });
 
 // Realistic Kashmir timber-and-stone alpine chalet cottages
@@ -1245,7 +1220,7 @@ for(const[ax,az]of[[0,128],[0,-138],[132,-248],[-124,-148]]){
 }
 // Photorealistic multi-sheet cascading GLSL waterfall off the western cliff into the stream
 const fall=new T.BufferGeometry(),fw=[];for(let i=0;i<(isLowEnd?180:360);i++)fw.push(rnd(-3.6,3.6),rnd(0,1),rnd(-1.6,1.6));fall.setAttribute('position',new T.Float32BufferAttribute(fw,3));
-const fx0=streamX(40)-11,cliffGeo=noisyGeometry(new T.DodecahedronGeometry(11,1),.22,0.16,857,true);
+const fx0=streamX(40)-11,cliffGeo=new T.DodecahedronGeometry(11,0);
 const cliff=add(scene,cliffGeo,mossyRockMat,fx0-9,hAt(fx0,40)+6,40);solid.push({x:fx0-9,z:40,r:11,type:'cliff',hp:1,broken:false,mesh:cliff,py:cliff.position.y});
 const valleyWfMat=createWaterfallShaderMaterial({fogColor:FOG_COLOR,fogDensity:FOG_DENSITY,speed:3.8});
 const wfHeight=Math.max(12,cliff.position.y+6-WATER);
@@ -1370,18 +1345,18 @@ scene.add(valleyGroup);
 
 const forestMap=createDenseForestMap(scene,{
   isMobile,isLowRam,isSoftwareGl,maxAniso,sunDir,
-  terrainTex,rockTex,mossyRockTex,puddleMap,stoneModels,
+  puddleMap,stoneModels,
   envModels,
   fogDensity:FOG_DENSITY,ensureUV2,
 });
 forestMap.physQuery.activeCollapses=activeCollapses;
 
-const baseJeep=createRealisticJeep(scene,0xe05a1b,'12',{metalTex,tireTex,wearTex,rearMudMap,sidewallMap,ensureUV2});scene.add(sun.target);
+const baseJeep=createRealisticJeep(scene,0xe05a1b,'12');scene.add(sun.target);
 baseJeep.setEnvironmentState(0,0.16);
 const cockpitInterior=createCockpitInterior();
 const [extraVehicles]=await Promise.all([
   loadExtraVehicles(scene,{maxAniso,isLowEnd,isMobile}),
-  cockpitInterior.loadSuvCockpit('./models/suv-cockpit.glb'),
+  cockpitInterior.loadSuvCockpit(),
 ]);
 const garageState=loadGarageState();
 const vehicles={jeep:baseJeep,...extraVehicles};
@@ -3782,7 +3757,7 @@ function loop(now=performance.now()){
 
  // ── Phase 3: Synchronized Camera-Anchored Visibility (zero alternating-frame flipbook switching) ──
  const isForestNow=activeMapId==='forest';
- if(!isForestNow){
+ if(!isForestNow&&(streamChunks.length||lodChunks.length)){
    cam.updateMatrixWorld();
    _lodProj.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
    _lodFrustum.setFromProjectionMatrix(_lodProj);
@@ -3819,10 +3794,6 @@ function loop(now=performance.now()){
      const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
      ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
    }
-   valleyTerrain.update(cam,_lodFrustum,(isLowEnd?520:(isMobile?640:840))*Math.max(0.85,curVegDistScale));
-   if(valleyFixedStones&&valleyFixedStones.update)valleyFixedStones.update(cam,_lodFrustum,220*curVegDistScale);
-   valleyDenseField.update(cam,_lodFrustum,null,curVegDistScale,vs,curShadowRange);
-   valleyProps.update(cam,_lodFrustum,curVegDistScale);
  }
  // ── Phase 4: Water, Audio & Fog Sync ──
  const waterSimDist=380;
@@ -3873,27 +3844,6 @@ function loop(now=performance.now()){
    valleyWfMat.uniforms.uFogColor.value.copy(scene.fog.color);
    valleyWfMat.uniforms.uFogDensity.value=scene.fog.density;
  }
- // ── Phase 5: Texel-snapped stepped sun shadow frustum tracking ──
- if(sun.castShadow){
-   const wantAutoUpdate=curShadowStep<=1;
-   if(ren.shadowMap.autoUpdate!==wantAutoUpdate)ren.shadowMap.autoUpdate=wantAutoUpdate;
-   const movedFar=Math.hypot(vs.x-lastShadowX,vs.z-lastShadowZ)>3.0;
-   const refreshShadow=wantAutoUpdate||shadowDirty||movedFar||(frameTick%curShadowStep)===0;
-   if(refreshShadow){
-     const curMapW=sun.shadow.mapSize.width||512;
-     const curHalf=(sun.shadow.camera.right-sun.shadow.camera.left)*0.5||curShadowRange;
-     const texel=(curHalf*2)/curMapW;
-     const sxSnap=Math.round(vs.x/texel)*texel;
-     const sySnap=Math.round(vs.y/texel)*texel;
-     const szSnap=Math.round(vs.z/texel)*texel;
-     sun.target.position.set(sxSnap,sySnap,szSnap);
-     sun.position.set(sxSnap+sunVec.x,sySnap+sunVec.y,szSnap+sunVec.z);
-     sun.target.updateMatrixWorld();
-     lastShadowX=vs.x;lastShadowZ=vs.z;
-     shadowDirty=false;
-     if(!wantAutoUpdate)ren.shadowMap.needsUpdate=true;
-   }
- }
  // ── Phase 6: Adaptive GPU Scaler & Low-Frequency HUD Updates ──
  const turnRate=((vs.a-prevYaw)/Math.max(realDt,0.008));
  prevYaw=vs.a;
@@ -3909,15 +3859,6 @@ function loop(now=performance.now()){
      curVegDistScale=Math.min(presetCfg.vegScale,gRes.settings.vegDistScale||1.0);
      curShadowRange=Math.min(presetCfg.shadowRange,gRes.settings.shadowRange||presetCfg.shadowRange);
      curShadowStep=presetCfg.shadowStep||1;
-     if(sun.castShadow){
-       ren.shadowMap.autoUpdate=curShadowStep<=1;
-       shadowDirty=true;
-       sun.shadow.camera.left=-curShadowRange;
-       sun.shadow.camera.right=curShadowRange;
-       sun.shadow.camera.top=curShadowRange;
-       sun.shadow.camera.bottom=-curShadowRange;
-       sun.shadow.camera.updateProjectionMatrix();
-     }
      if(post){
        // Lock postBypass to presetCfg mid-session to avoid toneMapping flips & synchronous shader recompiles
        post.setQuality({

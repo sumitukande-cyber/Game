@@ -137,6 +137,69 @@ export function bakeTreeShadowAOIntoGrid(
 }
 
 /**
+ * Pure zero-cost helper that bakes soft radial ground contact shadows under shrubs
+ * and rocks directly into the terrain vertex-color buffer.
+ */
+export function bakeContactAOIntoGrid(
+  colorArray,
+  {
+    N,
+    S,
+    items = [],
+    baseRadius = 1.8,
+    strength = 0.28,
+    minFactor = 0.46,
+  } = {}
+) {
+  const verts = (N + 1) * (N + 1);
+  if (!colorArray || colorArray.length < verts * 3 || !items.length || !(N > 0) || !(S > 0)) {
+    return 0;
+  }
+  const cell = S / N;
+  const halfS = S * 0.5;
+  const shadeBuf = new Float32Array(verts);
+  shadeBuf.fill(1.0);
+  for (let t = 0; t < items.length; t++) {
+    const it = items[t];
+    if (!it || !Number.isFinite(it.x) || !Number.isFinite(it.z)) continue;
+    const scaleW = clamp(Number(it.sW ?? it.s ?? 1.0), 0.4, 2.6);
+    const r = Math.max(cell * 0.78, baseRadius * scaleW);
+    const r2 = r * r;
+    const x0 = clamp(Math.floor((it.x - r + halfS) / cell), 0, N);
+    const x1 = clamp(Math.ceil((it.x + r + halfS) / cell), 0, N);
+    const z0 = clamp(Math.floor((it.z - r + halfS) / cell), 0, N);
+    const z1 = clamp(Math.ceil((it.z + r + halfS) / cell), 0, N);
+    for (let j = z0; j <= z1; j++) {
+      const dz = j * cell - halfS - it.z;
+      const dz2 = dz * dz;
+      const row = j * (N + 1);
+      for (let i = x0; i <= x1; i++) {
+        const dx = i * cell - halfS - it.x;
+        const d2 = dx * dx + dz2;
+        if (d2 < r2) {
+          const w = 1 - Math.sqrt(d2) / r;
+          const f = 1 - strength * w * w;
+          const idx = row + i;
+          if (f < shadeBuf[idx]) shadeBuf[idx] = f;
+        }
+      }
+    }
+  }
+  let modified = 0;
+  for (let i = 0; i < verts; i++) {
+    const f = Math.max(minFactor, shadeBuf[i]);
+    if (f < 0.999) {
+      const o = i * 3;
+      colorArray[o] *= f * 0.97;
+      colorArray[o + 1] *= f;
+      colorArray[o + 2] *= Math.min(1.0, f * 1.03);
+      modified++;
+    }
+  }
+  return modified;
+}
+
+/**
  * Pure partitioning helper computing exact index ranges for seamless (tiles x tiles)
  * grid chunks covering a (0..N) heightfield without gaps or T-junctions.
  */
@@ -321,6 +384,7 @@ export function createChunkedTerrain(
   }
 
   function update(cam, frustum, limitDist = maxDist) {
+    if (tileEntries.length <= 1) return;
     const camX = cam.position.x;
     const camZ = cam.position.z;
     for (let t = 0; t < tileEntries.length; t++) {

@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
-import { applyFoliageTranslucencyShader, applyStableLambertFoliageShader } from './envShaders.js';
+import { buildArchingFernGeo, buildGrassClumpGeo, buildOrganicShrubGeo } from './denseForestTerrain.js';
 
 function makeRng(seed = 7717) {
   let s = seed >>> 0;
@@ -53,17 +53,15 @@ export function createStaticEnvProps(parent, {
   roadDistAt,
   roadHalfW = 5.6,
   waterLevel = -1.3,
-  rockTex = null,
-  mossyRockTex = null,
   stoneModels = [],
   solid = null,
-  woodTex = null,
   isLowEnd = false,
   isMobile = false,
   waterDistAt = null,
   waterCenters = null,
   worldHalf = 285,
   seed = 9013,
+  singleBatch = false,
 } = {}) {
   const group = new THREE.Group();
   group.name = 'static_env_props';
@@ -87,18 +85,18 @@ export function createStaticEnvProps(parent, {
   const slateSlabItems = [];
   const grassTuftItems = [];
 
-  const maxPebbles = isLowEnd ? 520 : 1100;
-  const maxBoulders = isLowEnd ? 75 : 150;
-  const maxBollards = isLowEnd ? 48 : 88;
-  const maxLogs = isLowEnd ? 24 : 44;
+  const maxPebbles = singleBatch ? 0 : (isLowEnd ? 520 : 1100);
+  const maxBoulders = singleBatch ? (isLowEnd ? 40 : 65) : (isLowEnd ? 75 : 150);
+  const maxBollards = singleBatch ? (isLowEnd ? 36 : 54) : (isLowEnd ? 48 : 88);
+  const maxLogs = singleBatch ? (isLowEnd ? 18 : 28) : (isLowEnd ? 24 : 44);
 
-  const maxCattails = isLowEnd ? 190 : 380;
-  const maxFerns = isLowEnd ? 85 : 175;
-  const maxBroadleaf = isLowEnd ? 110 : 220;
-  const maxFlowers = isLowEnd ? 110 : 220;
-  const maxRiverCobbles = isLowEnd ? 260 : 520;
-  const maxSlateSlabs = isLowEnd ? 95 : 190;
-  const maxGrassTufts = isLowEnd ? 180 : 420;
+  const maxCattails = singleBatch ? (isLowEnd ? 60 : 90) : (isLowEnd ? 190 : 380);
+  const maxFerns = singleBatch ? (isLowEnd ? 40 : 65) : (isLowEnd ? 85 : 175);
+  const maxBroadleaf = singleBatch ? (isLowEnd ? 45 : 70) : (isLowEnd ? 110 : 220);
+  const maxFlowers = singleBatch ? (isLowEnd ? 45 : 80) : (isLowEnd ? 110 : 220);
+  const maxRiverCobbles = singleBatch ? (isLowEnd ? 70 : 110) : (isLowEnd ? 260 : 520);
+  const maxSlateSlabs = singleBatch ? (isLowEnd ? 35 : 55) : (isLowEnd ? 95 : 190);
+  const maxGrassTufts = singleBatch ? 0 : (isLowEnd ? 180 : 420);
 
   for (let ci = 0; ci < curves.length; ci++) {
     const c = curves[ci];
@@ -536,11 +534,11 @@ export function createStaticEnvProps(parent, {
     return { stemGeo, bloomGeo };
   }
 
-  const chunkSize = 72;
+  const chunkSize = singleBatch ? 1e6 : 72;
   const propChunkMap = new Map();
   const getPropChunk = (x, z, y) => {
-    const gx = Math.floor(x / chunkSize);
-    const gz = Math.floor(z / chunkSize);
+    const gx = singleBatch ? 0 : Math.floor(x / chunkSize);
+    const gz = singleBatch ? 0 : Math.floor(z / chunkSize);
     const key = `${gx},${gz}`;
     let ch = propChunkMap.get(key);
     if (!ch) {
@@ -572,139 +570,85 @@ export function createStaticEnvProps(parent, {
   for (let i = 0; i < flowerItems.length; i++) getPropChunk(flowerItems[i].x, flowerItems[i].z, flowerItems[i].y).flowers.push(flowerItems[i]);
   for (let i = 0; i < grassTuftItems.length; i++) getPropChunk(grassTuftItems[i].x, grassTuftItems[i].z, grassTuftItems[i].y).grassTufts.push(grassTuftItems[i]);
 
-  // Shared geometries & materials across all 72m spatial chunks
+  // Simple shared low-poly geometries & vertex-shaded Lambert materials across all spatial chunks
+  const bakePropVertGradient = (geo, botHex, topHex, { sunLift = 0.14, baseAO = 0.22 } = {}) => {
+    geo.computeBoundingBox();
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const pos = geo.attributes.position;
+    const nrm = geo.attributes.normal;
+    const minY = geo.boundingBox.min.y;
+    const spanY = Math.max(0.04, geo.boundingBox.max.y - minY);
+    const cBot = new THREE.Color(botHex);
+    const cTop = new THREE.Color(topHex);
+    const c = new THREE.Color();
+    const arr = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.max(0, Math.min(1, (pos.getY(i) - minY) / spanY));
+      c.copy(cBot).lerp(cTop, Math.pow(t, 0.82));
+      const nx = nrm ? nrm.getX(i) : 0;
+      const ny = nrm ? nrm.getY(i) : 0.4;
+      const nz = nrm ? nrm.getZ(i) : 0;
+      const sunDot = Math.max(-1, Math.min(1, -nx * 0.62 + ny * 0.56 - nz * 0.46));
+      let mult = 0.96 + sunDot * sunLift;
+      if (t < 0.28) {
+        const k = 1 - t / 0.28;
+        mult *= 1 - baseAO * k * k;
+      }
+      c.multiplyScalar(Math.max(0.50, Math.min(1.24, mult)));
+      arr[i * 3] = c.r;
+      arr[i * 3 + 1] = c.g;
+      arr[i * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    return geo;
+  };
+
   let kGeo = null, kMat = null;
   if (bollardItems.length) {
     kGeo = new THREE.CylinderGeometry(0.14, 0.19, 0.92, 6);
     kGeo.translate(0, 0.46, 0);
-    kMat = new THREE.MeshStandardMaterial({ map: makeBollardTexture(), roughness: 0.86, metalness: 0.02 });
+    bakePropVertGradient(kGeo, 0xb8b2a8, 0xffffff, { sunLift: 0.10, baseAO: 0.26 });
+    kMat = new THREE.MeshLambertMaterial({ map: makeBollardTexture(), vertexColors: true });
   }
   let lGeo = null, lMat = null;
   if (logItems.length) {
-    lGeo = new THREE.CylinderGeometry(0.16, 0.19, 2.35, 7);
+    lGeo = new THREE.CylinderGeometry(0.16, 0.19, 2.35, 6);
     lGeo.rotateX(Math.PI / 2);
-    lMat = new THREE.MeshStandardMaterial({
-      color: 0x684b32, roughness: 0.92, metalness: 0.0,
-      map: woodTex ? woodTex.map : null, normalMap: woodTex ? woodTex.normalMap : null,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-    });
+    bakePropVertGradient(lGeo, 0x352518, 0x806a4a, { sunLift: 0.14, baseAO: 0.24 });
+    lMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   }
   let catStemGeo = null, catHeadGeo = null, catStemMat = null, catHeadMat = null;
   if (cattailItems.length) {
-    const geos = makeCattailGeos();
-    catStemGeo = geos.stemGeo;
-    catHeadGeo = geos.headGeo;
-    const _fastCat = isMobile || isLowEnd;
-    catStemMat = _fastCat
-      ? applyStableLambertFoliageShader(
-          new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide })
-        )
-      : applyFoliageTranslucencyShader(
-          new THREE.MeshStandardMaterial({
-            color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.0,
-            envMapIntensity: 0.54, side: THREE.DoubleSide,
-          }),
-          { wrap: 0.46, translucency: 0.34, underFill: 0.28 }
-        );
-    catHeadMat = _fastCat
-      ? new THREE.MeshLambertMaterial({ color: 0x483427 })
-      : new THREE.MeshStandardMaterial({ color: 0x483427, roughness: 0.96, metalness: 0.0 });
+    catStemGeo = new THREE.CylinderGeometry(0.03, 0.05, 0.95, 5).translate(0, 0.47, 0);
+    bakePropVertGradient(catStemGeo, 0x26481c, 0x6c9c44, { sunLift: 0.12, baseAO: 0.22 });
+    catHeadGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.24, 5).translate(0, 0.92, 0);
+    bakePropVertGradient(catHeadGeo, 0x362216, 0x6a4932, { sunLift: 0.12, baseAO: 0.15 });
+    catStemMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+    catHeadMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   }
   let fGeo = null, fMat = null;
   if (fernItems.length) {
-    fGeo = makeFernGeo();
-    fMat = (isMobile || isLowEnd)
-      ? applyStableLambertFoliageShader(
-          new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide })
-        )
-      : applyFoliageTranslucencyShader(
-          new THREE.MeshStandardMaterial({
-            color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.0,
-            envMapIntensity: 0.56, side: THREE.DoubleSide,
-          }),
-          { wrap: 0.48, translucency: 0.38, underFill: 0.32 }
-        );
+    fGeo = buildArchingFernGeo({ scale: 0.92, frondCount: 6 });
+    fMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   }
   let blGeo = null, blMat = null;
   if (broadleafItems.length) {
-    blGeo = makeBroadleafGeo();
-    blMat = (isMobile || isLowEnd)
-      ? applyStableLambertFoliageShader(
-          new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide })
-        )
-      : applyFoliageTranslucencyShader(
-          new THREE.MeshStandardMaterial({
-            color: 0xffffff, vertexColors: true, roughness: 0.44, metalness: 0.04,
-            envMapIntensity: 0.64, side: THREE.DoubleSide,
-          }),
-          { wrap: 0.44, translucency: 0.32, underFill: 0.28 }
-        );
+    blGeo = buildOrganicShrubGeo({ scale: 0.72 });
+    blMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   }
   let flStemGeo = null, flBloomGeo = null, flStMat = null, flBlMat = null;
   const flowerPalette = [0x6e98f2, 0xf2c94c, 0xb084e6, 0xf5f2ea];
   if (flowerItems.length) {
-    const geos = makeWildflowerGeos();
-    flStemGeo = geos.stemGeo;
-    flBloomGeo = geos.bloomGeo;
-    flStMat = (isMobile || isLowEnd)
-      ? applyStableLambertFoliageShader(
-          new THREE.MeshLambertMaterial({ color: 0x4c7833, side: THREE.DoubleSide })
-        )
-      : applyFoliageTranslucencyShader(
-          new THREE.MeshStandardMaterial({
-            color: 0x456f2e, roughness: 0.68, metalness: 0.0, envMapIntensity: 0.48, side: THREE.DoubleSide,
-          }),
-          { wrap: 0.46, translucency: 0.34, underFill: 0.28 }
-        );
-    flBlMat = (isMobile || isLowEnd)
-      ? applyStableLambertFoliageShader(
-          new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide })
-        )
-      : applyFoliageTranslucencyShader(
-          new THREE.MeshStandardMaterial({
-            color: 0xffffff, roughness: 0.54, metalness: 0.0, envMapIntensity: 0.52, side: THREE.DoubleSide,
-          }),
-          { wrap: 0.50, translucency: 0.40, underFill: 0.30 }
-        );
+    flStemGeo = new THREE.CylinderGeometry(0.02, 0.03, 0.38, 4).translate(0, 0.19, 0);
+    bakePropVertGradient(flStemGeo, 0x264c1f, 0x6ca442, { sunLift: 0.10, baseAO: 0.22 });
+    flBloomGeo = new THREE.OctahedronGeometry(0.11, 0).translate(0, 0.40, 0);
+    flStMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+    flBlMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   }
   let gtGeo = null, gtMat = null;
   if (grassTuftItems.length) {
-    const gPos = [], gNrm = [], gCol = [], gIdx = [];
-    const blades = 7;
-    let gv = 0;
-    for (let b = 0; b < blades; b++) {
-      const a = (b / blades) * Math.PI * 2 + (b % 2) * 0.24;
-      const dx = Math.cos(a), dz = Math.sin(a);
-      const sx = -dz, sz = dx;
-      const ox = dx * 0.08, oz = dz * 0.08;
-      const h = 0.42 + (b % 3) * 0.14;
-      const spread = 0.22 + (b % 2) * 0.10;
-      const wBase = 0.042, wMid = 0.024;
-      gPos.push(ox + sx * wBase, 0, oz + sz * wBase, ox - sx * wBase, 0, oz - sz * wBase);
-      gPos.push(ox + dx * spread * 0.48 + sx * wMid, h * 0.56, oz + dz * spread * 0.48 + sz * wMid);
-      gPos.push(ox + dx * spread * 0.48 - sx * wMid, h * 0.56, oz + dz * spread * 0.48 - sz * wMid);
-      gPos.push(ox + dx * spread, h, oz + dz * spread);
-      gNrm.push(0, 1, 0, 0, 1, 0, dx * 0.2, 0.96, dz * 0.2, dx * 0.2, 0.96, dz * 0.2, dx * 0.3, 0.92, dz * 0.3);
-      gCol.push(0.14, 0.24, 0.09, 0.14, 0.24, 0.09, 0.26, 0.42, 0.15, 0.26, 0.42, 0.15, 0.40, 0.56, 0.22);
-      gIdx.push(gv, gv + 1, gv + 3, gv, gv + 3, gv + 2, gv + 2, gv + 3, gv + 4);
-      gv += 5;
-    }
-    gtGeo = new THREE.BufferGeometry();
-    gtGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
-    gtGeo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
-    gtGeo.setAttribute('color', new THREE.Float32BufferAttribute(gCol, 3));
-    gtGeo.setIndex(gIdx);
-    gtMat = (isMobile || isLowEnd)
-      ? applyStableLambertFoliageShader(
-          new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide })
-        )
-      : applyFoliageTranslucencyShader(
-          new THREE.MeshStandardMaterial({
-            color: 0xffffff, vertexColors: true, roughness: 0.64, metalness: 0.0,
-            envMapIntensity: 0.52, side: THREE.DoubleSide,
-          }),
-          { wrap: 0.48, translucency: 0.38, underFill: 0.32 }
-        );
+    gtGeo = buildGrassClumpGeo({ scale: 0.95, bladeCount: 8 });
+    gtMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   }
 
   const propChunks = [];
@@ -893,12 +837,14 @@ export function createStaticEnvProps(parent, {
     embedRatio: 0.24,
     maxFootprint: 2.2,
     castShadow: false,
-    receiveShadow: true,
+    receiveShadow: !singleBatch,
     tintSpread: 0.12,
     solid,
+    singleBatch,
   });
 
   function update(cam, frustum, distScale = 1.0) {
+    if (singleBatch) return;
     const camX = cam.position.x;
     const camZ = cam.position.z;
     const scale = Math.max(0.75, distScale);

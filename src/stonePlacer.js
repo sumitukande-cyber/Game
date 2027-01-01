@@ -133,7 +133,9 @@ export function mountEqualCountFixedStones(parent, {
   solid = null,
   contactAOMat = null,
   chunkSize = 72,
+  singleBatch = false,
 } = {}) {
+  const effectiveChunkSize = singleBatch ? 1e6 : chunkSize;
   const models = Array.isArray(stoneModels) ? stoneModels.filter(Boolean) : [];
   if (!models.length || !Array.isArray(items) || items.length < models.length) {
     return { group: null, meshes: [], countsPerModel: models.map(() => 0), total: 0, tallCount: 0, colliders: [], update: () => {} };
@@ -153,8 +155,8 @@ export function mountEqualCountFixedStones(parent, {
 
   const chunkMap = new Map();
   const getChunk = (x, z) => {
-    const gx = Math.floor(x / chunkSize);
-    const gz = Math.floor(z / chunkSize);
+    const gx = singleBatch ? 0 : Math.floor(x / effectiveChunkSize);
+    const gz = singleBatch ? 0 : Math.floor(z / effectiveChunkSize);
     const key = `${gx},${gz}`;
     let ch = chunkMap.get(key);
     if (!ch) {
@@ -311,6 +313,7 @@ export function mountEqualCountFixedStones(parent, {
   });
 
   function update(cam, frustum, maxDist = 240) {
+    if (singleBatch) return;
     const camX = cam.position.x;
     const camZ = cam.position.z;
     const maxD2 = maxDist * maxDist;

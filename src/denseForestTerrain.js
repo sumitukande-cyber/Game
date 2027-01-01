@@ -61,14 +61,17 @@ export function forceUpNormals(geo) {
 /** Merge textured BufferGeometries into a single static non-indexed BufferGeometry. */
 export function mergeTexturedGeos(list) {
   let totalVerts = 0;
+  let hasAnyColor = false;
   const nonIdx = list.map((g) => {
     const a = g.index ? g.toNonIndexed() : g.clone();
+    if (a.attributes.color) hasAnyColor = true;
     totalVerts += a.attributes.position.count;
     return a;
   });
   const pos = new Float32Array(totalVerts * 3);
   const nrm = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
+  const col = hasAnyColor ? new Float32Array(totalVerts * 3).fill(1) : null;
   let off3 = 0;
   let off2 = 0;
   for (let i = 0; i < nonIdx.length; i++) {
@@ -76,9 +79,11 @@ export function mergeTexturedGeos(list) {
     const pArr = a.attributes.position.array;
     const nArr = a.attributes.normal ? a.attributes.normal.array : null;
     const uArr = a.attributes.uv ? a.attributes.uv.array : null;
+    const cArr = a.attributes.color ? a.attributes.color.array : null;
     pos.set(pArr, off3);
     if (nArr) nrm.set(nArr, off3);
     if (uArr) uvs.set(uArr, off2);
+    if (col && cArr) col.set(cArr, off3);
     off3 += pArr.length;
     off2 += (pArr.length / 3) * 2;
     a.dispose();
@@ -88,6 +93,7 @@ export function mergeTexturedGeos(list) {
   out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   out.setAttribute('uv2', new THREE.BufferAttribute(uvs.slice(), 2));
+  if (col) out.setAttribute('color', new THREE.BufferAttribute(col, 3));
   out.computeBoundingBox();
   out.computeBoundingSphere();
   return out;
@@ -1545,6 +1551,340 @@ function lerpOr(a, b, t) {
   return a + (b - a) * t;
 }
 
+/** Helper to emit a double-faced triangle with upward-biased normals (no DoubleSide backface darkening). */
+function pushDoubleFacedTri(pos, nrm, col, a, b, c, ca, cb, cc, upBias = 0.72) {
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  const nl = Math.hypot(nx, ny, nz) || 1;
+  nx /= nl; ny /= nl; nz /= nl;
+  if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+  // Bias normal gently upward so thin blades receive warm even sunlight from every camera angle
+  let bx = nx * (1 - upBias);
+  let by = ny * (1 - upBias) + upBias;
+  let bz = nz * (1 - upBias);
+  const bl = Math.hypot(bx, by, bz) || 1;
+  bx /= bl; by /= bl; bz /= bl;
+
+  // Front face
+  pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  nrm.push(bx, by, bz, bx, by, bz, bx, by, bz);
+  col.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
+  // Back face
+  pos.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+  nrm.push(bx, by, bz, bx, by, bz, bx, by, bz);
+  col.push(ca[0], ca[1], ca[2], cc[0], cc[1], cc[2], cb[0], cb[1], cb[2]);
+}
+
+function finalizeVertColorGeo(pos, nrm, col) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Tapered pine trunk with flared roots and subtle organic lean (hides bare straight stick look). */
+export function buildOrganicPineTrunkGeo() {
+  const geo = new THREE.CylinderGeometry(0.18, 0.72, 13.5, 7, 4);
+  geo.translate(0, 6.75, 0);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const t = Math.max(0, Math.min(1, y / 13.5));
+    const ang = Math.atan2(z, x);
+    // Natural root flare near ground + slender mid-trunk taper
+    const flare = t < 0.18 ? (1 - t / 0.18) ** 2 * (0.26 + 0.16 * Math.cos(ang * 4)) : 0;
+    const taper = t < 0.25 ? 0.76 + (1 - t / 0.25) * 0.18 : 1.0 - (t - 0.25) * 0.18;
+    const bendX = Math.sin(t * Math.PI * 0.85) * 0.16;
+    const bendZ = Math.sin(t * Math.PI * 1.15) * 0.10;
+    const radScale = taper + flare;
+    p.setXYZ(i, x * radScale + bendX, y, z * radScale + bendZ);
+  }
+  geo.computeVertexNormals();
+  const nrm = geo.attributes.normal;
+  const cRoot = new THREE.Color(0x281b12);
+  const cMid = new THREE.Color(0x573e29);
+  const cTop = new THREE.Color(0x705137);
+  const c = new THREE.Color();
+  const col = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const t = Math.max(0, Math.min(1, p.getY(i) / 13.5));
+    c.copy(t < 0.35 ? cRoot : cMid).lerp(t < 0.35 ? cMid : cTop, t < 0.35 ? t / 0.35 : (t - 0.35) / 0.65);
+    const sd = Math.max(-1, Math.min(1, -nrm.getX(i) * 0.62 + nrm.getY(i) * 0.45 - nrm.getZ(i) * 0.46));
+    const rootAO = t < 0.18 ? 0.74 + (t / 0.18) * 0.26 : 1.0;
+    c.multiplyScalar(Math.max(0.45, Math.min(1.22, (0.95 + sd * 0.15) * rootAO)));
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Build one irregular star-scalloped drooping pine bough tier (closed underside, no flat cone edge). */
+function appendOrganicScallopedPineTier(pos, col, {
+  yBase,
+  radius,
+  height,
+  lobes = 9,
+  droop = 0.85,
+  phase = 0,
+  cUnder,
+  cInner,
+  cBody,
+  cTip,
+  cApex,
+  tiltX = 0,
+  tiltZ = 0,
+}) {
+  const ringN = lobes * 2;
+  const apex = [tiltX * height, yBase + height, tiltZ * height];
+  const centerUnder = [0, yBase + height * 0.16, 0];
+  const ring = [];
+  const ringCol = [];
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < ringN; i++) {
+    const a = (i / ringN) * Math.PI * 2 + phase;
+    const isOuter = (i & 1) === 0;
+    const wob = Math.sin(a * 3.0 + phase * 5.1) * 0.08 + Math.cos(a * 2.0 - yBase * 0.9) * 0.06;
+    const r = radius * (isOuter ? 1.04 + wob : 0.60 + wob * 0.5);
+    const y = yBase + (isOuter ? -droop * (0.72 + Math.sin(a * 4.0 + phase) * 0.18) : height * 0.12);
+    const vx = Math.cos(a) * r + tiltX * height * 0.18;
+    const vz = Math.sin(a) * r + tiltZ * height * 0.18;
+    ring.push([vx, y, vz]);
+
+    // Sunlit outer branch tips vs tucked-in cool shaded inner notches
+    const sunDot = Math.max(-1, Math.min(1, -Math.cos(a) * 0.62 - Math.sin(a) * 0.46));
+    tmp.copy(isOuter ? cBody : cInner).lerp(isOuter ? cTip : cUnder, isOuter ? 0.52 + sunDot * 0.25 : 0.35);
+    tmp.multiplyScalar(Math.max(0.58, Math.min(1.24, 0.96 + sunDot * 0.14)));
+    ringCol.push([tmp.r, tmp.g, tmp.b]);
+  }
+
+  for (let i = 0; i < ringN; i++) {
+    const j = (i + 1) % ringN;
+    const a = ring[i];
+    const b = ring[j];
+    const ca = ringCol[i];
+    const cb = ringCol[j];
+    // Top sloped bough face
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], apex[0], apex[1], apex[2]);
+    col.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cApex.r, cApex.g, cApex.b);
+    // Shaded underside face tucked upward toward trunk
+    pos.push(b[0], b[1], b[2], a[0], a[1], a[2], centerUnder[0], centerUnder[1], centerUnder[2]);
+    col.push(
+      ca[0] * 0.72, ca[1] * 0.76, ca[2] * 0.80,
+      cb[0] * 0.72, cb[1] * 0.76, cb[2] * 0.80,
+      cUnder.r, cUnder.g, cUnder.b
+    );
+  }
+}
+
+/** 5-tier Himalayan deodar / pine crown with scalloped drooping boughs & baked canopy AO. */
+export function buildOrganicPineCrownGeo() {
+  const pos = [];
+  const col = [];
+  const tiers = [
+    { yBase: 3.1, radius: 4.55, height: 4.6, lobes: 10, droop: 0.95, phase: 0.0, tiltX: 0.02, tiltZ: -0.01 },
+    { yBase: 5.9, radius: 3.90, height: 4.5, lobes: 9, droop: 0.82, phase: 0.42, tiltX: -0.01, tiltZ: 0.02 },
+    { yBase: 8.6, radius: 3.18, height: 4.3, lobes: 9, droop: 0.70, phase: 0.95, tiltX: 0.02, tiltZ: 0.02 },
+    { yBase: 11.2, radius: 2.38, height: 4.0, lobes: 8, droop: 0.56, phase: 1.55, tiltX: -0.02, tiltZ: -0.01 },
+    { yBase: 13.8, radius: 1.52, height: 4.7, lobes: 7, droop: 0.36, phase: 2.15, tiltX: 0.01, tiltZ: 0.01 },
+  ];
+  const cUnder = new THREE.Color(0x0f2b17);
+  const cInner = new THREE.Color(0x163920);
+  const cBody = new THREE.Color(0x27592d);
+  const cTip = new THREE.Color(0x558a3c);
+  const cApex = new THREE.Color(0x6c9d48);
+  for (let i = 0; i < tiers.length; i++) {
+    const t = tiers[i];
+    const lift = 0.88 + (i / (tiers.length - 1)) * 0.24;
+    appendOrganicScallopedPineTier(pos, col, {
+      ...t,
+      cUnder,
+      cInner,
+      cBody: cBody.clone().multiplyScalar(lift),
+      cTip: cTip.clone().multiplyScalar(lift),
+      cApex: cApex.clone().multiplyScalar(Math.min(1.18, lift + 0.04)),
+    });
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Matching 3-tier scalloped far-LOD pine tree merged with tapered trunk. */
+export function buildOrganicFarPineGeo() {
+  const trunk = new THREE.CylinderGeometry(0.20, 0.62, 10.0, 5).translate(0, 5.0, 0).toNonIndexed();
+  const tp = trunk.attributes.position;
+  const tCol = new Float32Array(tp.count * 3);
+  const tb = new THREE.Color(0x322217);
+  const tt = new THREE.Color(0x694c34);
+  const tc = new THREE.Color();
+  for (let i = 0; i < tp.count; i++) {
+    tc.copy(tb).lerp(tt, Math.max(0, Math.min(1, tp.getY(i) / 10.0)));
+    tCol[i * 3] = tc.r; tCol[i * 3 + 1] = tc.g; tCol[i * 3 + 2] = tc.b;
+  }
+  trunk.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
+
+  const pos = [];
+  const col = [];
+  const cUnder = new THREE.Color(0x102c18);
+  const cInner = new THREE.Color(0x173a21);
+  const cBody = new THREE.Color(0x285b2e);
+  const cTip = new THREE.Color(0x52863b);
+  const cApex = new THREE.Color(0x689846);
+  appendOrganicScallopedPineTier(pos, col, { yBase: 3.2, radius: 4.3, height: 6.2, lobes: 7, droop: 0.78, phase: 0.0, cUnder, cInner, cBody, cTip, cApex });
+  appendOrganicScallopedPineTier(pos, col, { yBase: 7.4, radius: 3.2, height: 6.0, lobes: 7, droop: 0.60, phase: 0.6, cUnder, cInner, cBody, cTip, cApex });
+  appendOrganicScallopedPineTier(pos, col, { yBase: 11.4, radius: 2.0, height: 6.6, lobes: 6, droop: 0.40, phase: 1.2, cUnder, cInner, cBody, cTip, cApex });
+  const crown = new THREE.BufferGeometry();
+  crown.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  crown.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  crown.computeVertexNormals();
+  const merged = mergeTexturedGeos([trunk, crown]);
+  trunk.dispose();
+  crown.dispose();
+  return merged;
+}
+
+/** Graceful 7-frond arching fern rosette (double-faced upward-biased blades, zero pyramid cones). */
+export function buildArchingFernGeo({ scale = 1.0, frondCount = 7 } = {}) {
+  const pos = [];
+  const nrm = [];
+  const col = [];
+  const cRoot = [0.09, 0.22, 0.09];
+  const cMid = [0.24, 0.50, 0.19];
+  const cTip = [0.52, 0.74, 0.29];
+  for (let i = 0; i < frondCount; i++) {
+    const ang = (i / frondCount) * Math.PI * 2 + Math.sin(i * 2.7) * 0.18;
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    const sx = -dz, sz = dx;
+    const len = (0.64 + (i % 3) * 0.11) * scale;
+    const archH = (0.44 + ((i + 1) % 3) * 0.10) * scale;
+    const w0 = 0.055 * scale;
+    const w1 = 0.14 * scale;
+    const w2 = 0.095 * scale;
+
+    // 4 spine points forming a graceful arching curve with slight drooping tip
+    const p0L = [sx * w0, 0.02 * scale, sz * w0];
+    const p0R = [-sx * w0, 0.02 * scale, -sz * w0];
+    const r1 = len * 0.38, y1 = archH * 0.76;
+    const p1L = [dx * r1 + sx * w1, y1, dz * r1 + sz * w1];
+    const p1R = [dx * r1 - sx * w1, y1, dz * r1 - sz * w1];
+    const r2 = len * 0.74, y2 = archH * 0.96;
+    const p2L = [dx * r2 + sx * w2, y2, dz * r2 + sz * w2];
+    const p2R = [dx * r2 - sx * w2, y2, dz * r2 - sz * w2];
+    const r3 = len * 1.02, y3 = archH * 0.54;
+    const p3 = [dx * r3, y3, dz * r3];
+
+    const shade = 0.88 + ((i * 37) % 10) * 0.024;
+    const cr = [cRoot[0] * shade, cRoot[1] * shade, cRoot[2] * shade];
+    const cm = [cMid[0] * shade, cMid[1] * shade, cMid[2] * shade];
+    const ct = [Math.min(1, cTip[0] * shade), Math.min(1, cTip[1] * shade), Math.min(1, cTip[2] * shade)];
+
+    pushDoubleFacedTri(pos, nrm, col, p0L, p0R, p1R, cr, cr, cm, 0.74);
+    pushDoubleFacedTri(pos, nrm, col, p0L, p1R, p1L, cr, cm, cm, 0.74);
+    pushDoubleFacedTri(pos, nrm, col, p1L, p1R, p2R, cm, cm, ct, 0.74);
+    pushDoubleFacedTri(pos, nrm, col, p1L, p2R, p2L, cm, ct, ct, 0.74);
+    pushDoubleFacedTri(pos, nrm, col, p2L, p2R, p3, ct, ct, ct, 0.74);
+  }
+  return finalizeVertColorGeo(pos, nrm, col);
+}
+
+/** Natural 9-blade arching wild grass clump (slender curved blades, zero cone pyramids). */
+export function buildGrassClumpGeo({ scale = 1.0, bladeCount = 9 } = {}) {
+  const pos = [];
+  const nrm = [];
+  const col = [];
+  const cRoot = [0.12, 0.27, 0.10];
+  const cMid = [0.30, 0.56, 0.20];
+  const cTip = [0.62, 0.80, 0.32];
+  for (let i = 0; i < bladeCount; i++) {
+    const ang = (i / bladeCount) * Math.PI * 2 + Math.sin(i * 4.13) * 0.32;
+    const rad = (0.04 + ((i * 53) % 11) * 0.014) * scale;
+    const bx = Math.cos(ang) * rad;
+    const bz = Math.sin(ang) * rad;
+    const leanAng = ang + Math.sin(i * 1.9) * 0.45;
+    const lx = Math.cos(leanAng), lz = Math.sin(leanAng);
+    const sx = -lz, sz = lx;
+    const h = (0.38 + ((i * 29) % 7) * 0.065) * scale;
+    const bend = (0.14 + ((i * 17) % 5) * 0.05) * scale;
+    const w0 = (0.036 + (i % 3) * 0.008) * scale;
+    const w1 = w0 * 0.62;
+
+    const p0L = [bx + sx * w0, 0.0, bz + sz * w0];
+    const p0R = [bx - sx * w0, 0.0, bz - sz * w0];
+    const p1L = [bx + lx * bend * 0.42 + sx * w1, h * 0.56, bz + lz * bend * 0.42 + sz * w1];
+    const p1R = [bx + lx * bend * 0.42 - sx * w1, h * 0.56, bz + lz * bend * 0.42 - sz * w1];
+    const p2 = [bx + lx * bend, h, bz + lz * bend];
+
+    const shade = 0.86 + ((i * 43) % 9) * 0.034;
+    const cr = [cRoot[0] * shade, cRoot[1] * shade, cRoot[2] * shade];
+    const cm = [cMid[0] * shade, cMid[1] * shade, cMid[2] * shade];
+    const ct = [Math.min(1, cTip[0] * shade), Math.min(1, cTip[1] * shade), Math.min(1, cTip[2] * shade)];
+
+    pushDoubleFacedTri(pos, nrm, col, p0L, p0R, p1R, cr, cr, cm, 0.80);
+    pushDoubleFacedTri(pos, nrm, col, p0L, p1R, p1L, cr, cm, cm, 0.80);
+    pushDoubleFacedTri(pos, nrm, col, p1L, p1R, p2, cm, cm, ct, 0.80);
+  }
+  return finalizeVertColorGeo(pos, nrm, col);
+}
+
+/** Organic 4-puff leafy alpine bush cluster (replaces flattened single green dodecahedron pebble). */
+export function buildOrganicShrubGeo({ scale = 1.0 } = {}) {
+  const puffs = [
+    { x: 0.0, y: 0.42, z: 0.0, rx: 0.62, ry: 0.44, rz: 0.58, seed: 1.1 },
+    { x: 0.42, y: 0.30, z: 0.16, rx: 0.46, ry: 0.34, rz: 0.44, seed: 2.3 },
+    { x: -0.38, y: 0.32, z: 0.22, rx: 0.48, ry: 0.36, rz: 0.42, seed: 3.7 },
+    { x: -0.08, y: 0.28, z: -0.40, rx: 0.45, ry: 0.32, rz: 0.46, seed: 5.1 },
+  ];
+  const cBot = new THREE.Color(0x143319);
+  const cMid = new THREE.Color(0x2c642d);
+  const cTop = new THREE.Color(0x639841);
+  const c = new THREE.Color();
+  const geos = puffs.map((pf) => {
+    const g = new THREE.DodecahedronGeometry(1.0, 0);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+      const ruff = 1.0 + Math.sin(vx * 5.2 + vy * 3.8 + vz * 4.7 + pf.seed * 2.1) * 0.14;
+      p.setXYZ(
+        i,
+        vx * pf.rx * ruff * scale + pf.x * scale,
+        Math.max(0.0, (vy * pf.ry * ruff + pf.y) * scale),
+        vz * pf.rz * ruff * scale + pf.z * scale
+      );
+    }
+    g.computeVertexNormals();
+    const nrm = g.attributes.normal;
+    const arr = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const t = Math.max(0, Math.min(1, p.getY(i) / (0.88 * scale)));
+      c.copy(t < 0.45 ? cBot : cMid).lerp(t < 0.45 ? cMid : cTop, t < 0.45 ? t / 0.45 : (t - 0.45) / 0.55);
+      const sd = Math.max(-1, Math.min(1, -nrm.getX(i) * 0.6 + nrm.getY(i) * 0.55 - nrm.getZ(i) * 0.45));
+      const mult = Math.max(0.55, Math.min(1.24, 0.96 + sd * 0.18));
+      c.multiplyScalar(mult);
+      arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    return g;
+  });
+  const merged = mergeTexturedGeos(geos);
+  geos.forEach((g) => g.dispose());
+  return merged;
+}
+
 /**
  * Mount spatially chunked tall pine trees, crossed ferns, mossy forest rocks & fallen logs
  * using the extracted dense-forest-terrain.glb textures and ultra-fast InstancedMesh culling.
@@ -1568,67 +1908,83 @@ export function mountDenseForestChunkedWorld(
     stoneModels = [],
     castSh = true,
     isMobile = false,
+    singleBatch = false,
   }
 ) {
-  const { trunkGeo, crownGeo } = buildDensePineGeometries();
-  // Single-draw-call merged far pine (trunk + 3 scalloped tiers, 68 opaque tris, zero texture fetch!)
-  const farPineGeo = buildMergedPineFarLodGeometry();
-  const fernGeo = buildCrossedFernGeometry();
-  const grassGeo = buildGrassTuftGeometry();
-  const shrubGeo = buildWoodlandShrubGeometry();
-  const logGeo = buildFallenLogGeometry();
+  const effectiveChunkSize = singleBatch ? 1e6 : chunkSize;
+  // Simple low-poly pine tree (cylinder trunk + 2 stacked cones, zero textures)
+function bakeGradientVertexColors(geo, bottomHex, midHex, topHex, {
+  midStop = 0.45,
+  sunLift = 0.14,
+  baseAO = 0.0,
+  aoHeight = 0.25,
+  jitter = 0.04,
+} = {}) {
+  geo.computeBoundingBox();
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const pos = geo.attributes.position;
+  const nrm = geo.attributes.normal;
+  const minY = geo.boundingBox.min.y;
+  const spanY = Math.max(0.05, geo.boundingBox.max.y - minY);
+  const cBot = new THREE.Color(bottomHex);
+  const cMid = new THREE.Color(midHex);
+  const cTop = new THREE.Color(topHex);
+  const c = new THREE.Color();
+  const out = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const t = Math.max(0, Math.min(1, (y - minY) / spanY));
+    if (t <= midStop) {
+      c.copy(cBot).lerp(cMid, midStop > 0.001 ? t / midStop : 1);
+    } else {
+      c.copy(cMid).lerp(cTop, (t - midStop) / Math.max(0.001, 1 - midStop));
+    }
+    const nx = nrm ? nrm.getX(i) : 0;
+    const ny = nrm ? nrm.getY(i) : 0.4;
+    const nz = nrm ? nrm.getZ(i) : 0;
+    const sunDot = Math.max(-1, Math.min(1, -nx * 0.62 + ny * 0.58 - nz * 0.46));
+    const j = Math.sin(x * 7.7 + y * 5.3 + z * 9.1) * jitter;
+    let mult = 0.96 + sunDot * sunLift + j;
+    if (baseAO > 0 && t < aoHeight) {
+      const k = 1 - t / Math.max(0.001, aoHeight);
+      mult *= 1 - baseAO * k * k;
+    }
+    c.multiplyScalar(Math.max(0.45, Math.min(1.28, mult)));
+    out[i * 3] = c.r;
+    out[i * 3 + 1] = c.g;
+    out[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(out, 3));
+  return geo;
+}
 
-  const barkTex = denseAssets.barkTex.clone();
-  barkTex.wrapS = THREE.RepeatWrapping;
-  barkTex.wrapT = THREE.RepeatWrapping;
-  barkTex.repeat.set(2, 5);
-  barkTex.needsUpdate = true;
+  const trunkGeo = buildOrganicPineTrunkGeo();
+  const crownGeo = buildOrganicPineCrownGeo();
+  const farPineGeo = buildOrganicFarPineGeo();
+  const fernGeo = buildArchingFernGeo({ scale: 1.0, frondCount: 7 });
+  const grassGeo = buildGrassClumpGeo({ scale: 1.0, bladeCount: 9 });
+  const shrubGeo = buildOrganicShrubGeo({ scale: 1.0 });
 
-  const logBarkTex = (denseAssets.logTex || denseAssets.barkTex).clone();
-  logBarkTex.wrapS = THREE.RepeatWrapping;
-  logBarkTex.wrapT = THREE.RepeatWrapping;
-  logBarkTex.repeat.set(2, 2);
-  logBarkTex.needsUpdate = true;
+  const logGeo = new THREE.CylinderGeometry(0.32, 0.38, 4.8, 6);
+  logGeo.rotateZ(Math.PI / 2);
+  logGeo.translate(0, 0.32, 0);
+  bakeGradientVertexColors(logGeo, 0x2e2014, 0x5c442d, 0x7e6b48, { midStop: 0.50, sunLift: 0.14, baseAO: 0.24, aoHeight: 0.30, jitter: 0.04 });
 
-  // Near trunks keep crisp fibrous bark texture (softened warm tone, never stark black sticks)
-  const trunkMat = new THREE.MeshLambertMaterial({
-    color: 0xdccfb8,
-    map: barkTex,
-    side: THREE.FrontSide,
-  });
-  // Opaque Early-Z sculpted conifer crown & merged far pine — ZERO alphaTest, ZERO discard, ZERO texture binds!
-  const crownMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    color: 0xffffff,
-    side: THREE.FrontSide,
-  });
-  const farPineMat = crownMat;
-  // Compact arching woodland ferns & meadow grass tufts — opaque vertex-colored Lambert (zero shimmering alpha!)
-  const fernSmallMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    color: 0xffffff,
-    side: THREE.DoubleSide,
-  });
-  const fernTallMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    color: 0xeaf0e4,
-    side: THREE.DoubleSide,
-  });
-  const grassTuftMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    color: 0xffffff,
-    side: THREE.DoubleSide,
-  });
-  const logMat = new THREE.MeshLambertMaterial({
-    color: 0xe2d4be,
-    map: logBarkTex,
-    side: THREE.FrontSide,
-  });
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const crownMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const farPineMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const fernSmallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const fernTallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const grassTuftMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const logMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+
 
   const chunkMap = new Map();
   const getBucket = (x, z) => {
-    const gx = Math.floor(x / chunkSize);
-    const gz = Math.floor(z / chunkSize);
+    const gx = singleBatch ? 0 : Math.floor(x / effectiveChunkSize);
+    const gz = singleBatch ? 0 : Math.floor(z / effectiveChunkSize);
     const key = gx + ',' + gz;
     let b = chunkMap.get(key);
     if (!b) {
@@ -1723,6 +2079,7 @@ export function mountDenseForestChunkedWorld(
         im.castShadow = false;
         im.receiveShadow = Boolean(partReceive);
         if (depthMat) im.customDepthMaterial = depthMat;
+        im.matrixAutoUpdate = !singleBatch;
         im.frustumCulled = false;
         parentGroup.add(im);
         return im;
@@ -1735,10 +2092,16 @@ export function mountDenseForestChunkedWorld(
         dm.rotation.set(it.rx, it.ry, it.rz);
         dm.updateMatrix();
         if (neutralTint) {
-          // Subtle natural warm/cool luminance variation so baked linear vertex colors never double-saturate
-          const lum = clamp(0.84 + (it.lit - 0.70) * 0.95, 0.76, 1.18);
-          const warm = 0.95 + clamp((it.hue - 0.24) * 1.4, 0, 0.09);
-          col.setRGB(lum * warm, lum, lum * (1.03 - (warm - 0.95) * 0.7));
+          // Natural Himalayan forest variation: cool blue-spruce, deep emerald pine, sunlit olive
+          const lum = clamp(0.78 + (it.lit - 0.68) * 1.15, 0.68, 1.24);
+          const warm = 0.88 + clamp((it.hue - 0.22) * 2.2, 0, 0.24);
+          const cool = 1.08 - (warm - 0.88) * 0.68;
+          const seedVar = Math.sin(it.x * 1.73 + it.z * 2.19) * 0.06;
+          col.setRGB(
+            clamp(lum * (warm + seedVar), 0.56, 1.25),
+            clamp(lum * (1.02 + seedVar * 0.5), 0.62, 1.26),
+            clamp(lum * (cool - seedVar * 0.4), 0.56, 1.22)
+          );
         } else {
           col.setHSL(it.hue, it.sat, it.lit);
         }
@@ -1760,14 +2123,19 @@ export function mountDenseForestChunkedWorld(
 
     addInstanced(
       b.pines,
-      [
-        [trunkGeo, trunkMat, 0, pineLodDist, true, null, true],
-        [crownGeo, crownMat, 0, pineLodDist, true, null, false],
-        // Single-draw-call merged trunk + scalloped crown for max optimized horizon render distance!
-        [farPineGeo, farPineMat, pineLodDist, pineDist, false, null, false],
-      ],
+      singleBatch
+        ? [
+            [trunkGeo, trunkMat, 0, 1e9, false, null, false],
+            [crownGeo, crownMat, 0, 1e9, false, null, false],
+          ]
+        : [
+            [trunkGeo, trunkMat, 0, pineLodDist, true, null, true],
+            [crownGeo, crownMat, 0, pineLodDist, true, null, false],
+            // Single-draw-call merged trunk + scalloped crown for max optimized horizon render distance!
+            [farPineGeo, farPineMat, pineLodDist, pineDist, false, null, false],
+          ],
       0.38,
-      pineDist,
+      singleBatch ? 1e9 : pineDist,
       (it, idx, gy, meshes, c) => {
         if (!solid) return;
         solid.push({
@@ -1844,6 +2212,7 @@ export function mountDenseForestChunkedWorld(
   });
 
   function update(cam, frustum, predFocus, distScale = 1.0, shadowPos = null, shadowRange = 24) {
+    if (singleBatch) return;
     const camX = cam.position.x;
     const camZ = cam.position.z;
     const focX = predFocus ? predFocus.x : camX;
@@ -1905,9 +2274,10 @@ export function mountDenseForestChunkedWorld(
     embedRatio: 0.24,
     maxFootprint: 2.5,
     castShadow: false,
-    receiveShadow: true,
+    receiveShadow: !singleBatch,
     tintSpread: 0.10,
     solid,
+    singleBatch,
   });
   return {
     chunks,
