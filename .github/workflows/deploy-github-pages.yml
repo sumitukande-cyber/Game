@@ -1,0 +1,91 @@
+name: Build & Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Static Site Files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run unit tests
+        run: node --test src/*.test.js
+
+      - name: Build production files (dist/)
+        run: |
+          npm run build
+          touch dist/.nojekyll
+          echo "Generated dist/ files:"
+          ls -la dist
+          ls -la dist/assets
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Show Published URLs in Workflow
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          BASE_URL="${PAGE_URL%/}"
+          echo "=========================================="
+          echo "Live Game URL:           ${BASE_URL}/"
+          echo "Privacy Policy URL:      ${BASE_URL}/privacy-policy.html"
+          echo "Terms of Service URL:    ${BASE_URL}/terms.html"
+          echo "AdMob app-ads.txt URL:   ${BASE_URL}/app-ads.txt"
+          echo "Game Logo URL:           ${BASE_URL}/assets/kashmir-rally-logo.png"
+          echo "Feature Banner URL:      ${BASE_URL}/assets/kashmir-rally-feature-1024x500.png"
+          echo "=========================================="
+
+          {
+            echo "## Published GitHub Pages URLs"
+            echo ""
+            echo "| Resource | Live Public URL |"
+            echo "| --- | --- |"
+            echo "| **Game (Home)** | ${BASE_URL}/ |"
+            echo "| **Privacy Policy (App Store / Play Store)** | ${BASE_URL}/privacy-policy.html |"
+            echo "| **Terms of Service** | ${BASE_URL}/terms.html |"
+            echo "| **AdMob \`app-ads.txt\`** | ${BASE_URL}/app-ads.txt |"
+            echo "| **Game Logo (512x512)** | ${BASE_URL}/assets/kashmir-rally-logo.png |"
+            echo "| **Store Banner (1024x500)** | ${BASE_URL}/assets/kashmir-rally-feature-1024x500.png |"
+          } >> "$GITHUB_STEP_SUMMARY"
