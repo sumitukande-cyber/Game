@@ -142,6 +142,7 @@ import {
   formatTime,
   loadLevelProgress,
   saveLevelProgress,
+  replaceLevelProgress,
 } from './levels.js';
 import { createDenseForestMap } from './denseForestMap.js';
 import {
@@ -154,6 +155,7 @@ import { resolvePedalKind, resolvePedalInputs } from './pedalInput.js';
 import { LARGE_ROCK_MIN_RADIUS } from './materialPhysics.js';
 import {
   loadGarageState,
+  replaceGarageState,
   isVehicleOwned,
   getVehicleVisuals,
   resolveVehicleSpecs,
@@ -173,6 +175,25 @@ import {
   MAX_UPGRADE_LEVEL,
 } from './garage.js';
 import { applyVehicleVisualTuning } from './vehicleVisuals.js';
+import {
+  subscribeAuth,
+  getCurrentUser,
+  signInWithGoogle,
+  signInWithFacebook,
+  signOutPlayer,
+  loadCloudSave,
+  saveCloudProgressNow,
+  scheduleCloudSave,
+  deletePlayerAccountAndData,
+} from './cloudAuth.js';
+import {
+  mergeLocalAndCloudSave,
+  isSafeHttpsUrl,
+  detectProviderId,
+  providerDisplayName,
+  formatAuthErrorMessage,
+} from './cloudSaveMath.js';
+import { createAdManager } from './adManager.js';
 
 const T=THREE,$=id=>document.getElementById(id);
 const splashScreenEl=$('splashScreen');
@@ -1497,6 +1518,11 @@ const _roadWheels=[{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0}];
 const _roadWheelKeys=['FL','FR','RL','RR'];
 const _roadQualityMult={low:0.50,medium:isMobile?0.68:0.95,high:isMobile?0.90:1.30};
 const audio=createAudioEngine();
+const ads=createAdManager({
+  onPauseAudio:()=>audio.setPaused(true),
+  onResumeAudio:()=>{last=performance.now();audio.setPaused(false);},
+});
+void ads.init();
 const sndBtn=$('snd'),lobbySndBtn=$('lobbySndBtn'),hornBtn=$('hornBtn');
 const toggleSound=e=>{
   if(e)e.stopPropagation();
@@ -2029,6 +2055,7 @@ function renderGarage(){
             syncLobbyVehicleUI();
             updateLobbyInfo();
             renderGarage();
+            queueCloudSync();
             setGarageMsg(`${def.label} upgraded to LV ${res.newLevel}!`);
           }else if(res.reason==='funds'){
             audio.playSwitchClick();
@@ -2078,6 +2105,7 @@ function renderGarage(){
             applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
             syncVehicleSpecsToQueries();
             renderGarage();
+            queueCloudSync();
             setGarageMsg(res.bought?`Installed ${opt.label}!`:`Equipped ${opt.label}.`);
           }else if(res.reason==='funds'){
             audio.playSwitchClick();
@@ -2123,6 +2151,7 @@ if(garagePlayBtn){
         syncLobbyVehicleUI();
         updateLobbyInfo();
         renderGarage();
+        queueCloudSync();
         setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
       }else if(res.reason==='funds'){
         triggerBtnShake(garagePlayBtn);
@@ -2145,6 +2174,7 @@ if(garageUnlockBtn){
       syncLobbyVehicleUI();
       updateLobbyInfo();
       renderGarage();
+      queueCloudSync();
       setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
     }else if(res.reason==='funds'){
       audio.playSwitchClick();
@@ -2404,6 +2434,7 @@ function openLobby(){
   if(overEl)overEl.style.display='none';
   if(lobbyEl)lobbyEl.classList.remove('hidden');
   setRaceUiVisible(false);
+  ads.hideMenuBanner();
   syncCinemaUi();
 }
 function startLevel(id,opts={}){
@@ -2423,6 +2454,7 @@ function startLevel(id,opts={}){
   setGarageOpen(false);
   showroom.unmountCar(scene);
   if(lobbyEl)lobbyEl.classList.add('hidden');
+  ads.hideMenuBanner();
   setRaceUiVisible(true);
   cachedGasRect=cachedBrkRect=cachedWhRect=null;
   reset();
@@ -2467,6 +2499,7 @@ function openLevelMenu(){
   _prevCrashMode=CRASH_MODES.NONE;
   syncCinemaUi();
   overEl.style.display='flex';
+  ads.showMenuBanner();
 }
 const fingers=new Map(),stage=$('stage');
 const urlParams=new URLSearchParams(location.search);
@@ -2504,10 +2537,10 @@ initAndroidNative({
 });
 if(lobbyPlayBtn)lobbyPlayBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();startLevel(currentLevel.id)};
 if(lobbyLevelsBtn)lobbyLevelsBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
-if(replayBtn)replayBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();startLevel(currentLevel.id)};
-if(allLvBtn)allLvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
-if(wreckRestartBtn)wreckRestartBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();startLevel(currentLevel.id)};
-if(wreckStagesBtn)wreckStagesBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openLevelMenu()};
+if(replayBtn)replayBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>startLevel(currentLevel.id));};
+if(allLvBtn)allLvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>openLevelMenu());};
+if(wreckRestartBtn)wreckRestartBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>startLevel(currentLevel.id));};
+if(wreckStagesBtn)wreckStagesBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>openLevelMenu());};
 
 // First-play ambient unlock: first tap/click/key anywhere wakes up peaceful birds, breeze & soft idle purr!
 let lastCountdownSec=-1;
@@ -2563,12 +2596,253 @@ const selectVehicle=(id,playSfx=true)=>{
   syncVehicleSpecsToQueries();
   if(isVehicleOwned(garageState,id)){
     try{localStorage.setItem('kr_vehicle',id)}catch(_){}
+    queueCloudSync();
   }
   if(playSfx){audio.unlock();audio.playSwitchClick();}
   syncLobbyVehicleUI();
   updateLobbyInfo();
   if(garageOpen)renderGarage();
 };
+
+// ── Player Account (Google/Facebook) & Cloud Save Sync ──
+const accountBtnEl=$('accountBtn');
+const accountBtnAvatarEl=$('accountBtnAvatar');
+const accountBtnLabelEl=$('accountBtnLabel');
+const accountBackdropEl=$('accountBackdrop');
+const accountCloseBtnEl=$('accountCloseBtn');
+const accountSignedOutEl=$('accountSignedOutView');
+const accountSignedInEl=$('accountSignedInView');
+const googleSignInBtnEl=$('googleSignInBtn');
+const facebookSignInBtnEl=$('facebookSignInBtn');
+const accountAvatarEl=$('accountAvatar');
+const accountInitialEl=$('accountInitial');
+const accountNameEl=$('accountName');
+const accountEmailEl=$('accountEmail');
+const accountProviderLineEl=$('accountProviderLine');
+const accountSyncBtnEl=$('accountSyncBtn');
+const accountSignOutBtnEl=$('accountSignOutBtn');
+const accountDeleteBtnEl=$('accountDeleteBtn');
+const accountDeleteConfirmEl=$('accountDeleteConfirm');
+const accountDeleteCancelBtnEl=$('accountDeleteCancelBtn');
+const accountDeleteYesBtnEl=$('accountDeleteYesBtn');
+const accountMsgEl=$('accountMsg');
+let activeCloudUser=null;
+let cloudSyncStatus='idle';
+
+function getLocalSaveSnapshot(){
+  const curOdo=(typeof baseOdometerKm==='number'?baseOdometerKm:0)+((vs&&vs.odometerM>0)?vs.odometerM/1000:0);
+  return {
+    garageState,
+    activeVehicleId,
+    odometerKm:curOdo,
+    levelProgress,
+  };
+}
+
+function setAccountMsg(text,tone='info'){
+  if(!accountMsgEl)return;
+  if(!text){
+    accountMsgEl.textContent='';
+    accountMsgEl.className='hidden';
+    return;
+  }
+  accountMsgEl.textContent=text;
+  accountMsgEl.className=tone==='err'?'err':tone==='ok'?'ok':'';
+}
+
+function setCloudSyncStatus(status){
+  cloudSyncStatus=status;
+  if(accountBtnEl){
+    accountBtnEl.classList.toggle('sync-error',status==='error');
+  }
+  if(accountProviderLineEl&&activeCloudUser){
+    const prov=providerDisplayName(detectProviderId(activeCloudUser));
+    const tag=status==='syncing'?'SYNCING…':status==='error'?'OFFLINE · SAVED LOCALLY':'CLOUD SYNCED';
+    accountProviderLineEl.textContent=`${prov} · ${tag}`;
+  }
+}
+
+function queueCloudSync(){
+  if(!activeCloudUser||!activeCloudUser.uid)return;
+  scheduleCloudSave(()=>activeCloudUser&&activeCloudUser.uid,getLocalSaveSnapshot,setCloudSyncStatus,1500);
+}
+
+function renderAccountUI(user){
+  activeCloudUser=user||null;
+  if(accountBtnEl)accountBtnEl.classList.toggle('signed-in',Boolean(user));
+  if(!user){
+    if(accountBtnLabelEl)accountBtnLabelEl.textContent='Sign In';
+    if(accountBtnAvatarEl){accountBtnAvatarEl.style.display='none';accountBtnAvatarEl.removeAttribute('src');}
+    if(accountSignedOutEl)accountSignedOutEl.classList.remove('hidden');
+    if(accountSignedInEl)accountSignedInEl.classList.add('hidden');
+    if(accountDeleteConfirmEl)accountDeleteConfirmEl.classList.add('hidden');
+    return;
+  }
+  const safeName=String(user.displayName||user.email||'Driver').trim();
+  const shortName=safeName.split(/\s+/)[0].slice(0,12)||'Driver';
+  if(accountBtnLabelEl)accountBtnLabelEl.textContent=shortName;
+  const safePhoto=isSafeHttpsUrl(user.photoURL)?user.photoURL:'';
+  if(accountBtnAvatarEl){
+    if(safePhoto){accountBtnAvatarEl.src=safePhoto;accountBtnAvatarEl.style.display='block';}
+    else{accountBtnAvatarEl.style.display='none';accountBtnAvatarEl.removeAttribute('src');}
+  }
+  if(accountAvatarEl&&accountInitialEl){
+    if(safePhoto){
+      accountAvatarEl.src=safePhoto;
+      accountAvatarEl.style.display='block';
+      accountInitialEl.style.display='none';
+    }else{
+      accountAvatarEl.style.display='none';
+      accountAvatarEl.removeAttribute('src');
+      accountInitialEl.style.display='flex';
+      accountInitialEl.textContent=(safeName[0]||'D').toUpperCase();
+    }
+  }
+  if(accountNameEl)accountNameEl.textContent=safeName;
+  if(accountEmailEl)accountEmailEl.textContent=user.email||'No email shared';
+  if(accountSignedOutEl)accountSignedOutEl.classList.add('hidden');
+  if(accountSignedInEl)accountSignedInEl.classList.remove('hidden');
+  if(accountDeleteConfirmEl)accountDeleteConfirmEl.classList.add('hidden');
+  setCloudSyncStatus(cloudSyncStatus);
+}
+
+async function syncUserOnLogin(user){
+  if(!user||!user.uid)return;
+  setCloudSyncStatus('syncing');
+  try{
+    const cloudData=await loadCloudSave(user.uid);
+    const merged=mergeLocalAndCloudSave(getLocalSaveSnapshot(),cloudData);
+    replaceGarageState(garageState,merged.garageState);
+    levelProgress=replaceLevelProgress(merged.levelProgress);
+    if(merged.odometerKm>baseOdometerKm){
+      baseOdometerKm=merged.odometerKm;
+      lastSavedOdoKm=baseOdometerKm;
+      try{localStorage.setItem('kr_odometer_km',baseOdometerKm.toFixed(3))}catch(_){}
+    }
+    syncVehicleSpecsToQueries();
+    syncWalletDisplays();
+    renderLevelGrid();
+    syncLobbyVehicleUI();
+    updateLobbyInfo();
+    if(garageOpen)renderGarage();
+    if(merged.activeVehicleId!==activeVehicleId&&isVehicleOwned(garageState,merged.activeVehicleId)){
+      selectVehicle(merged.activeVehicleId,false);
+    }
+    await saveCloudProgressNow(user.uid,getLocalSaveSnapshot(),true);
+    setCloudSyncStatus('synced');
+  }catch(err){
+    console.warn('Cloud sync deferred:',err);
+    setCloudSyncStatus('error');
+  }
+}
+
+function openAccountModal(){
+  if(!accountBackdropEl)return;
+  setAccountMsg('');
+  accountBackdropEl.classList.remove('hidden');
+}
+function closeAccountModal(){
+  if(!accountBackdropEl)return;
+  accountBackdropEl.classList.add('hidden');
+  if(accountDeleteConfirmEl)accountDeleteConfirmEl.classList.add('hidden');
+}
+if(accountBtnEl)accountBtnEl.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openAccountModal();};
+if(accountCloseBtnEl)accountCloseBtnEl.onclick=e=>{e.stopPropagation();closeAccountModal();};
+if(accountBackdropEl)accountBackdropEl.addEventListener('click',e=>{if(e.target===accountBackdropEl)closeAccountModal();});
+
+async function handleProviderSignIn(fn,label){
+  if(googleSignInBtnEl)googleSignInBtnEl.disabled=true;
+  if(facebookSignInBtnEl)facebookSignInBtnEl.disabled=true;
+  setAccountMsg(`Connecting to ${label}…`,'info');
+  try{
+    const user=await fn();
+    renderAccountUI(user);
+    await syncUserOnLogin(user);
+    setAccountMsg(`Signed in with ${label}. Progress synced to cloud!`,'ok');
+  }catch(err){
+    setAccountMsg(formatAuthErrorMessage(err,label),'err');
+  }finally{
+    if(googleSignInBtnEl)googleSignInBtnEl.disabled=false;
+    if(facebookSignInBtnEl)facebookSignInBtnEl.disabled=false;
+  }
+}
+if(googleSignInBtnEl)googleSignInBtnEl.onclick=e=>{e.stopPropagation();handleProviderSignIn(signInWithGoogle,'Google');};
+if(facebookSignInBtnEl)facebookSignInBtnEl.onclick=e=>{e.stopPropagation();handleProviderSignIn(signInWithFacebook,'Facebook');};
+
+if(accountSyncBtnEl){
+  accountSyncBtnEl.onclick=async e=>{
+    e.stopPropagation();
+    const user=getCurrentUser();
+    if(!user)return;
+    accountSyncBtnEl.disabled=true;
+    setAccountMsg('Syncing save data…','info');
+    try{
+      await syncUserOnLogin(user);
+      setAccountMsg('Cloud save is up to date!','ok');
+    }catch(err){
+      setAccountMsg(formatAuthErrorMessage(err,'Cloud sync'),'err');
+    }finally{
+      accountSyncBtnEl.disabled=false;
+    }
+  };
+}
+if(accountSignOutBtnEl){
+  accountSignOutBtnEl.onclick=async e=>{
+    e.stopPropagation();
+    try{
+      await signOutPlayer();
+      setAccountMsg('Signed out. Local progress stays on this device.','ok');
+    }catch(err){
+      setAccountMsg(formatAuthErrorMessage(err,'Sign out'),'err');
+    }
+  };
+}
+if(accountDeleteBtnEl&&accountDeleteConfirmEl){
+  accountDeleteBtnEl.onclick=e=>{e.stopPropagation();accountDeleteConfirmEl.classList.remove('hidden');};
+}
+if(accountDeleteCancelBtnEl&&accountDeleteConfirmEl){
+  accountDeleteCancelBtnEl.onclick=e=>{e.stopPropagation();accountDeleteConfirmEl.classList.add('hidden');};
+}
+if(accountDeleteYesBtnEl){
+  accountDeleteYesBtnEl.onclick=async e=>{
+    e.stopPropagation();
+    const user=getCurrentUser();
+    if(!user)return;
+    accountDeleteYesBtnEl.disabled=true;
+    setAccountMsg('Deleting account and cloud data…','info');
+    try{
+      await deletePlayerAccountAndData(user);
+      try{
+        localStorage.removeItem('kashmir_rally_garage_v1');
+        localStorage.removeItem('kashmir_rally_progress_v1');
+        localStorage.removeItem('kr_odometer_km');
+        localStorage.removeItem('kr_vehicle');
+      }catch(_){}
+      replaceGarageState(garageState,null);
+      levelProgress=replaceLevelProgress({});
+      baseOdometerKm=0;
+      lastSavedOdoKm=0;
+      syncVehicleSpecsToQueries();
+      syncWalletDisplays();
+      renderLevelGrid();
+      syncLobbyVehicleUI();
+      updateLobbyInfo();
+      if(garageOpen)renderGarage();
+      setAccountMsg('Your account and all saved data have been permanently deleted.','ok');
+    }catch(err){
+      setAccountMsg(formatAuthErrorMessage(err,'Account deletion'),'err');
+    }finally{
+      accountDeleteYesBtnEl.disabled=false;
+    }
+  };
+}
+
+subscribeAuth(user=>{
+  renderAccountUI(user);
+  if(user&&user.uid){
+    syncUserOnLogin(user);
+  }
+});
 document.querySelectorAll('.vehBtn').forEach(btn=>{
   btn.addEventListener('click',e=>{
     e.stopPropagation();
@@ -2599,9 +2873,9 @@ goBtn.onclick=()=>{
   audio.unlock();
   if(levelComplete){
     const nextId=currentLevel.id<LEVELS.length?currentLevel.id+1:1;
-    startLevel(nextId);
+    void ads.maybeShowInterstitial(()=>startLevel(nextId));
   }else if(wrecked||timeUp){
-    startLevel(currentLevel.id);
+    void ads.maybeShowInterstitial(()=>startLevel(currentLevel.id));
   }else{
     startLevel(currentLevel.id);
   }
@@ -2862,6 +3136,8 @@ function loop(now=performance.now()){
      if(replayBtn)replayBtn.style.display='none';
      if(allLvBtn)allLvBtn.style.display='inline-block';
      overEl.style.display='flex';
+     ads.recordRaceEnded();
+     ads.showMenuBanner();
    }
    if(!timeUp)stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),simDt);
    const jumpLandedNow=prevAirborneForMission&&!vs.airborne;
@@ -2950,6 +3226,8 @@ function loop(now=performance.now()){
      if(cpIndex>=currentLevel.checkpoints.length){
        levelComplete=true;
        document.body.dataset.state='gameover';
+       ads.recordRaceEnded();
+       ads.showMenuBanner();
        touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();update();
        setRaceUiVisible(false);
        audio.silenceRaceAudio({keepAmbience:true});
@@ -2959,6 +3237,7 @@ function loop(now=performance.now()){
        const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
        const payout=awardStagePayout(garageState,currentLevel,missionState,true);
        levelProgress=saveLevelProgress(currentLevel.id,stars,timeUsed);
+       queueCloudSync();
        const unlockedForestNow=wasForestLocked&&isMapUnlocked('forest',levelProgress);
        audio.playLevelCompleteFanfare(unlockedForestNow);
        if(unlockedForestNow)selectedMapTab='forest';
@@ -3020,6 +3299,7 @@ function loop(now=performance.now()){
    if(crashDirector.mode!==_prevCrashMode){
      if(crashDirector.mode===CRASH_MODES.WRECK_IMPACT&&!wrecked){
        wrecked=true;
+       ads.recordRaceEnded();
        document.body.dataset.state='gameover';
        touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();update();
        setRaceUiVisible(false);

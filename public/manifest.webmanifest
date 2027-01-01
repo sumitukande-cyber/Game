@@ -1,0 +1,20 @@
+{
+  "name": "Kashmir Rally",
+  "short_name": "Kashmir Rally",
+  "description": "Off-road pahadi 4x4 exploring and rally game across Himalayan valleys and dense forests.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0d1017",
+  "theme_color": "#0d1017",
+  "categories": ["games", "racing"],
+  "icons": [
+    {
+      "src": "/assets/kashmir-rally-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

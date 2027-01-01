@@ -1,0 +1,225 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Hardened Primitives ----
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'provider',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'provider',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() <= 160
+        && data.photoURL is string
+        && data.photoURL.size() <= 512
+        && data.photoURL.matches('^(https://.*)?$')
+        && data.provider is string
+        && data.provider.size() <= 32
+        && data.provider in ['google.com', 'facebook.com', 'other']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVehicleUpgrades(u) {
+      return u is map
+        && u.keys().hasAll(['engine', 'armor', 'suspension', 'tires'])
+        && u.keys().hasOnly(['engine', 'armor', 'suspension', 'tires'])
+        && u.engine is int && u.engine >= 0 && u.engine <= 5
+        && u.armor is int && u.armor >= 0 && u.armor <= 5
+        && u.suspension is int && u.suspension >= 0 && u.suspension <= 5
+        && u.tires is int && u.tires >= 0 && u.tires <= 5;
+    }
+
+    function isValidVehicleVisuals(v) {
+      return v is map
+        && v.keys().hasAll(['rims', 'spoiler', 'lift'])
+        && v.keys().hasOnly(['rims', 'spoiler', 'lift'])
+        && v.rims is string && v.rims.size() <= 24 && v.rims in ['stock', 'matte', 'gold', 'crimson']
+        && v.spoiler is string && v.spoiler.size() <= 24 && v.spoiler in ['none', 'trail', 'rally']
+        && v.lift is string && v.lift.size() <= 24 && v.lift in ['stock', 'trail2', 'exp4'];
+    }
+
+    function isValidOwnedVisuals(ov) {
+      return ov is map
+        && ov.keys().hasAll(['rims', 'spoiler', 'lift'])
+        && ov.keys().hasOnly(['rims', 'spoiler', 'lift'])
+        && ov.rims is list && ov.rims.size() <= 8 && ov.rims.hasOnly(['stock', 'matte', 'gold', 'crimson'])
+        && ov.spoiler is list && ov.spoiler.size() <= 8 && ov.spoiler.hasOnly(['none', 'trail', 'rally'])
+        && ov.lift is list && ov.lift.size() <= 8 && ov.lift.hasOnly(['stock', 'trail2', 'exp4']);
+    }
+
+    function isValidPlayerSave(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'wallet',
+          'activeVehicleId',
+          'odometerKm',
+          'ownedVehicles',
+          'upgrades',
+          'ownedVisuals',
+          'visuals',
+          'claimedMissions',
+          'levelProgress',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'wallet',
+          'activeVehicleId',
+          'odometerKm',
+          'ownedVehicles',
+          'upgrades',
+          'ownedVisuals',
+          'visuals',
+          'claimedMissions',
+          'levelProgress',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.wallet is int
+        && data.wallet >= 0
+        && data.wallet <= 100000000
+        && data.activeVehicleId is string
+        && data.activeVehicleId.size() <= 16
+        && data.activeVehicleId in ['jeep', 'pickup', 'flagship', 'buggy']
+        && (data.odometerKm is int || data.odometerKm is float)
+        && data.odometerKm >= 0
+        && data.odometerKm <= 10000000
+        && data.ownedVehicles is list
+        && data.ownedVehicles.size() >= 1
+        && data.ownedVehicles.size() <= 4
+        && data.ownedVehicles.hasOnly(['jeep', 'pickup', 'flagship', 'buggy'])
+        && data.upgrades is map
+        && data.upgrades.keys().hasAll(['jeep', 'pickup', 'flagship', 'buggy'])
+        && data.upgrades.keys().hasOnly(['jeep', 'pickup', 'flagship', 'buggy'])
+        && isValidVehicleUpgrades(data.upgrades.jeep)
+        && isValidVehicleUpgrades(data.upgrades.pickup)
+        && isValidVehicleUpgrades(data.upgrades.flagship)
+        && isValidVehicleUpgrades(data.upgrades.buggy)
+        && isValidOwnedVisuals(data.ownedVisuals)
+        && data.visuals is map
+        && data.visuals.keys().hasAll(['jeep', 'pickup', 'flagship', 'buggy'])
+        && data.visuals.keys().hasOnly(['jeep', 'pickup', 'flagship', 'buggy'])
+        && isValidVehicleVisuals(data.visuals.jeep)
+        && isValidVehicleVisuals(data.visuals.pickup)
+        && isValidVehicleVisuals(data.visuals.flagship)
+        && isValidVehicleVisuals(data.visuals.buggy)
+        && data.claimedMissions is map
+        && data.claimedMissions.size() <= 60
+        && data.levelProgress is map
+        && data.levelProgress.size() <= 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- /users/{userId} : Private Account Profile (PII isolated to owner) ----
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'photoURL',
+          'provider',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // ---- /saves/{userId} : Player Cloud Save (Owner only) ----
+    match /saves/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerSave(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerSave(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'wallet',
+          'activeVehicleId',
+          'odometerKm',
+          'ownedVehicles',
+          'upgrades',
+          'ownedVisuals',
+          'visuals',
+          'claimedMissions',
+          'levelProgress',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+  }
+}

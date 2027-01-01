@@ -719,3 +719,24 @@ export function saveLevelProgress(levelId, stars, timeUsed) {
     return {};
   }
 }
+
+export function replaceLevelProgress(nextData) {
+  const clean = {};
+  if (nextData && typeof nextData === 'object') {
+    for (const [k, v] of Object.entries(nextData)) {
+      if (!/^\d{1,3}$/.test(String(k)) || !v || typeof v !== 'object') continue;
+      clean[k] = {
+        stars: Math.max(0, Math.min(3, Math.floor(Number(v.stars) || 0))),
+        bestTime: Math.max(0, Number(v.bestTime) || 0),
+      };
+    }
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Ignore storage quota errors safely
+  }
+  return clean;
+}

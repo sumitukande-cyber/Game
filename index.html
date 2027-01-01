@@ -12,6 +12,8 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap">
 <link rel="icon" type="image/png" href="/assets/kashmir-rally-logo.png">
 <link rel="apple-touch-icon" href="/assets/kashmir-rally-logo.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0d1017">
 </head>
 <body data-state="loading">
 <!-- Full-Screen Landscape Studio Reveal Splash Screen (only screen shown on boot/restart) -->
@@ -214,6 +216,11 @@
       <div id="lobbyTopRight">
         <button id="qualityBtn" type="button" aria-label="Cycle graphics quality (Low, Medium, High)" title="Graphics Quality">GFX: HIGH</button>
         <button id="fpsBtn" type="button" aria-label="Cycle FPS cap (60, 90, 120)" title="Frame Rate Limit">60 FPS</button>
+        <button id="accountBtn" type="button" aria-label="Account and cloud save" title="Account & Cloud Save">
+          <img id="accountBtnAvatar" alt="" width="18" height="18" referrerpolicy="no-referrer">
+          <span id="accountBtnDot" aria-hidden="true"></span>
+          <span id="accountBtnLabel">Sign In</span>
+        </button>
         <div id="lobbyWallet" aria-label="Wallet balance">0 CR</div>
         <div id="lobbyStageBadge">
           <span id="lobbyTierTag">SIMPLE</span>
@@ -325,5 +332,69 @@
   </div>
 </div>
 <script type="module" src="/src/main.js"></script>
+<!-- Player Account, Gmail/Facebook Sign-In & Play Store Legal Modal -->
+<div id="accountBackdrop" class="hidden" role="dialog" aria-modal="true" aria-labelledby="accountTitle">
+  <div id="accountCard">
+    <div id="accountHead">
+      <h2 id="accountTitle">DRIVER ACCOUNT</h2>
+      <button id="accountCloseBtn" type="button" aria-label="Close account panel">×</button>
+    </div>
+
+    <div id="accountSignedOutView">
+      <p class="acctSub">Sign in to back up your wallet, unlocked vehicles, upgrades, and stage stars to the cloud across web and Android.</p>
+      <div class="acctProviders">
+        <button id="googleSignInBtn" class="acctAuthBtn" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.4H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/>
+            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5h-4v3.1C3.2 21.3 7.3 24 12 24z"/>
+            <path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6h-4C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/>
+            <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.7 1.2 6.6l4 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/>
+          </svg>
+          <span>Continue with Google (Gmail)</span>
+        </button>
+        <button id="facebookSignInBtn" class="acctAuthBtn" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#fff" d="M22.7 0H1.3C.6 0 0 .6 0 1.3v21.3c0 .8.6 1.4 1.3 1.4h11.5v-9.3H9.7v-3.6h3.1V8.4c0-3.1 1.9-4.8 4.7-4.8 1.3 0 2.5.1 2.8.1v3.2h-1.9c-1.5 0-1.8.7-1.8 1.8v2.4h3.6l-.5 3.6h-3.1V24h6.1c.7 0 1.3-.6 1.3-1.3V1.3c0-.7-.6-1.3-1.3-1.3z"/>
+          </svg>
+          <span>Continue with Facebook</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="accountSignedInView" class="hidden">
+      <div id="accountProfileRow">
+        <img id="accountAvatar" alt="Driver avatar" width="42" height="42" referrerpolicy="no-referrer">
+        <div id="accountInitial" aria-hidden="true">D</div>
+        <div id="accountMeta">
+          <div id="accountName">Driver</div>
+          <div id="accountEmail"></div>
+          <div id="accountProviderLine">Synced</div>
+        </div>
+      </div>
+      <div class="acctSignedActions">
+        <button id="accountSyncBtn" class="acctSecBtn" type="button">Sync Now</button>
+        <button id="accountSignOutBtn" class="acctSecBtn" type="button">Sign Out</button>
+      </div>
+      <button id="accountDeleteBtn" class="acctDangerBtn" type="button">Delete Account &amp; Data</button>
+      <div id="accountDeleteConfirm" class="hidden">
+        <div>This permanently deletes your cloud save and account profile from Kashmir Rally. This cannot be undone.</div>
+        <div class="acctDeleteRow">
+          <button id="accountDeleteCancelBtn" class="acctSecBtn" type="button">Cancel</button>
+          <button id="accountDeleteYesBtn" class="acctDangerBtn" type="button">Yes, Delete</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="accountMsg" class="hidden" role="status" aria-live="polite"></div>
+
+    <div id="accountLegal">
+      <a href="/privacy-policy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+      <span class="acctSep" aria-hidden="true">·</span>
+      <a href="/terms.html" target="_blank" rel="noopener noreferrer">Terms</a>
+      <span class="acctSep" aria-hidden="true">·</span>
+      <a href="/delete-account.html" target="_blank" rel="noopener noreferrer">Delete Data</a>
+    </div>
+  </div>
+</div>
 </body>
 </html>

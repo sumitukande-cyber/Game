@@ -228,6 +228,18 @@ function saveGarageState(state) {
   }
 }
 
+export function replaceGarageState(target, raw) {
+  const next = sanitizeGarageState(raw);
+  target.wallet = next.wallet;
+  target.ownedVehicles = next.ownedVehicles;
+  target.claimedMissions = next.claimedMissions;
+  target.upgrades = next.upgrades;
+  target.ownedVisuals = next.ownedVisuals;
+  target.visuals = next.visuals;
+  saveGarageState(target);
+  return target;
+}
+
 export function isVehicleOwned(state, vehicleId) {
   if (!VEHICLE_BASE_SPECS[vehicleId]) return false;
   if (TESTING_UNLOCK_ALL) return true;

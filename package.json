@@ -1,1 +1,25 @@
-{"name":"kashmir-rally","private":true,"type":"module","scripts":{"dev":"vite --port=3000 --host=0.0.0.0","build":"vite build","preview":"vite preview","android:sync":"npm run build && npx cap sync android","android:open":"npx cap open android","android:build":"npm run android:sync && cd android && ./gradlew assembleDebug"},"dependencies":{"three":"0.128.0"},"devDependencies":{"vite":"^6.2.0"}}
+{
+  "name": "kashmir-rally",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview",
+    "android:sync": "npm run build && npx cap sync android",
+    "android:open": "npx cap open android",
+    "android:build": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "android:aab": "npm run android:sync && cd android && ./gradlew bundleRelease",
+    "keystore:create": "bash scripts/generate-playstore-keystore.sh",
+    "lint:rules": "eslint firestore.rules"
+  },
+  "dependencies": {
+    "firebase": "^13.5.1",
+    "three": "0.128.0"
+  },
+  "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "eslint": "^10.17.0",
+    "vite": "^6.2.0"
+  }
+}

@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules/
+dist/
+artifacts/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Android signing keystores & secrets (NEVER commit these!)
+*.jks
+*.keystore
+*.base64.txt
+key.properties
+android/app/google-services.json
+android/local.properties
+*.aab
+*.apk
+
+# Capacitor generated platform folder (CI regenerates cleanly from web build)
+android/
+
+# OS & editor files
+.DS_Store
+*.log

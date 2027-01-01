@@ -97,7 +97,7 @@ jobs:
         run: npx --yes tsx --test src/*.test.js
 
       - name: Install Capacitor Android tooling
-        run: npm install --no-save --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+        run: npm install --no-save --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor-community/admob@6
 
       - name: Initialize Android project & sync dist/
         run: |
@@ -249,6 +249,12 @@ jobs:
               text = text.replace(
                   "</application>",
                   '        <meta-data\n            android:name="android.game_mode_config"\n            android:resource="@xml/game_mode_config" />\n    </application>',
+                  1,
+              )
+          if "com.google.android.gms.ads.APPLICATION_ID" not in text:
+              text = text.replace(
+                  "</application>",
+                  '        <meta-data\n            android:name="com.google.android.gms.ads.APPLICATION_ID"\n            android:value="ca-app-pub-7725369429955827~1624537739" />\n    </application>',
                   1,
               )
 
