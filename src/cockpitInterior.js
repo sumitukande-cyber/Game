@@ -16,36 +16,6 @@
  *  - Up: +Y
  */
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-
-const GLB_MAGIC = 0x46546c67;
-const GLB_JSON_CHUNK = 0x4e4f534a;
-
-function validateSelfContainedGlb(buf, url) {
-  if (!buf || buf.byteLength < 28) throw new Error(`Invalid GLB header in ${url}`);
-  const dv = new DataView(buf);
-  const magic = dv.getUint32(0, true);
-  const version = dv.getUint32(4, true);
-  const totalLen = dv.getUint32(8, true);
-  if (magic !== GLB_MAGIC || version !== 2 || totalLen < 28 || totalLen > buf.byteLength) {
-    throw new Error(`Corrupt or unsupported GLB container in ${url}`);
-  }
-  const jsonLen = dv.getUint32(12, true);
-  const jsonType = dv.getUint32(16, true);
-  if (jsonType !== GLB_JSON_CHUNK || jsonLen <= 0 || 20 + jsonLen > buf.byteLength) {
-    throw new Error(`Invalid JSON chunk in ${url}`);
-  }
-  const jsonText = new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen));
-  const gltfJson = JSON.parse(jsonText);
-  for (const list of [gltfJson.buffers, gltfJson.images]) {
-    if (!Array.isArray(list)) continue;
-    for (const entry of list) {
-      if (entry && typeof entry.uri === 'string' && !entry.uri.startsWith('data:')) {
-        throw new Error(`Blocked external URI in ${url}: ${entry.uri}`);
-      }
-    }
-  }
-}
 
 const VEHICLE_COCKPIT_CAL = {
   jeep: {
@@ -65,13 +35,13 @@ const VEHICLE_COCKPIT_CAL = {
     cageHex: 0x232629,
   },
   flagship: {
-    // Dedicated suv-cockpit.glb scaled to match 1.20x muscular Flagship SUV body
-    localEye: { x: -0.45, y: 1.32, z: 0.16 },
-    pitchOffset: -0.12,
-    offset: { x: 0, y: 0.36, z: -0.24 },
+    // 1:1 aligned to suv-gloss-black.glb cabin coordinates (scale 1.20x, offset 0)
+    localEye: { x: -0.40, y: 1.56, z: 0.06 },
+    pitchOffset: -0.16,
+    offset: { x: 0, y: 0, z: 0 },
     scale: 1.20,
-    paintHex: 0x020202,
-    cageHex: 0x22262c,
+    paintHex: 0x050608,
+    cageHex: 0x1b1e24,
   },
   buggy: {
     // Dedicated tubular Baja/Dakar Off-Road Buggy cockpit matching cobalt blue offroad_buggy.glb
@@ -166,10 +136,10 @@ export function createCockpitInterior() {
   procGroup.name = 'proceduralCockpitRig';
   root.add(procGroup);
 
-  const suvRig = new THREE.Group();
-  suvRig.name = 'suvCockpitGlbRig';
-  suvRig.visible = false;
-  root.add(suvRig);
+  const flagshipRig = new THREE.Group();
+  flagshipRig.name = 'flagshipLuxuryCockpitRig';
+  flagshipRig.visible = false;
+  root.add(flagshipRig);
 
   const buggyRig = new THREE.Group();
   buggyRig.name = 'buggyCockpitRig';
@@ -911,121 +881,323 @@ export function createCockpitInterior() {
   // Rear harness crossbar behind seats
   tube([[-0.70, 0.86, 1.00], [0.70, 0.86, 1.00]], 0.026, B.cage, buggyRig);
 
-  // Live handles for dedicated Flagship SUV GLB cockpit
-  let suvRigLoaded = false;
-  let suvWheelGroup = null;
-  let suvShifterGroup = null;
-  let suvWiperL = null;
-  let suvWiperR = null;
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ── Redesigned Flagship SUV Luxury Cabin (Two-Tone Saddle Tan & Obsidian) ──
+  // Aligned 1:1 with hollowed suv-gloss-black.glb greenhouse for both interior
+  // camera and transparent-glass exterior inspection in Showroom & Chase Cam.
+  // ═══════════════════════════════════════════════════════════════════════════
+  const F = {
+    obsidian: new THREE.MeshStandardMaterial({
+      color: 0x111318,
+      roughness: 0.74,
+      metalness: 0.04,
+      bumpMap: grain,
+      bumpScale: 0.003,
+      envMapIntensity: 0.34,
+    }),
+    cognac: new THREE.MeshStandardMaterial({
+      color: 0x9e562a,
+      roughness: 0.62,
+      metalness: 0.03,
+      bumpMap: grain,
+      bumpScale: 0.004,
+      envMapIntensity: 0.42,
+    }),
+    cognacStitch: new THREE.MeshStandardMaterial({
+      color: 0xd48e54,
+      roughness: 0.64,
+      envMapIntensity: 0.5,
+    }),
+    alcantara: new THREE.MeshStandardMaterial({
+      color: 0x22262e,
+      roughness: 0.90,
+      metalness: 0.02,
+      envMapIntensity: 0.42,
+    }),
+    carpet: new THREE.MeshStandardMaterial({
+      color: 0x121418,
+      roughness: 0.95,
+      metalness: 0.0,
+    }),
+    titanium: new THREE.MeshStandardMaterial({
+      color: 0xb4bbc4,
+      metalness: 0.25,
+      roughness: 0.44,
+      envMapIntensity: 0.38,
+    }),
+    pianoBlack: new THREE.MeshPhysicalMaterial({
+      color: 0x090b0f,
+      roughness: 0.22,
+      metalness: 0.12,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 0.28,
+    }),
+    amberGlow: new THREE.MeshBasicMaterial({ color: 0xf4a842 }),
+    coolGlow: new THREE.MeshBasicMaterial({ color: 0x8ec5ff }),
+    packOlive: new THREE.MeshStandardMaterial({ color: 0x3b4832, roughness: 0.78, metalness: 0.06 }),
+  };
 
-  async function loadSuvCockpit(url = './models/suv-cockpit.glb') {
-    if (suvRigLoaded) return true;
-    try {
-      const res = await fetch(url, { cache: 'default' });
-      if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
-      const buf = await res.arrayBuffer();
-      validateSelfContainedGlb(buf, url);
-      const loader = new GLTFLoader();
-      const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
-      const gltf = await new Promise((resolve, reject) => {
-        loader.parse(buf, baseDir, resolve, (e) => reject(e instanceof Error ? e : new Error(String(e))));
-      });
+  // Floor carpet tub & front footwell bulkhead
+  slab(1.62, 0.04, 2.94, 0.03, F.carpet, 0, 0.63, 0.62, flagshipRig);
+  slab(1.56, 0.44, 0.06, 0.03, F.carpet, 0, 0.86, -0.84, flagshipRig);
 
-      const sceneObj = gltf.scene;
-      sceneObj.traverse((obj) => {
-        if (!obj.isMesh) return;
-        obj.castShadow = false;
-        obj.receiveShadow = false;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (!m) continue;
-          const mn = (m.name || '').toLowerCase();
-          if (mn.includes('glossblack')) {
-            m.roughness = 0.14;
-            m.metalness = 0.42;
-            m.envMapIntensity = 1.45;
-          } else if (mn.includes('leather')) {
-            m.roughness = 0.56;
-            m.envMapIntensity = 0.85;
-          } else if (mn.includes('titanium') || mn.includes('gunmetal')) {
-            m.metalness = 0.82;
-            m.roughness = 0.26;
-            m.envMapIntensity = 1.35;
-          } else if (mn.includes('red')) {
-            m.emissiveIntensity = 0.85;
-          } else if (mn.includes('whiteled')) {
-            m.emissiveIntensity = 1.2;
-          }
-        }
-      });
+  // Inner door cards, saddle-tan leather armrests, titanium pulls & speaker grilles
+  for (const s of [-1, 1]) {
+    // Main cabin door trim extending cleanly up to beltline sill (below y=1.45 glass)
+    slab(0.07, 0.76, 2.08, 0.025, F.obsidian, s * 0.80, 1.03, 0.20, flagshipRig);
+    // Warm saddle-tan upper leather door inlay & sculpted padded armrest
+    slab(0.045, 0.20, 1.88, 0.02, F.cognac, s * 0.765, 1.22, 0.20, flagshipRig);
+    slab(0.09, 0.07, 0.56, 0.025, F.cognac, s * 0.74, 1.09, -0.18, flagshipRig);
+    slab(0.09, 0.07, 0.50, 0.025, F.cognac, s * 0.74, 1.09, 0.66, flagshipRig);
+    // Brushed titanium door trim strip & speaker rings
+    add(new THREE.BoxGeometry(0.014, 0.018, 1.76), F.titanium, s * 0.755, 1.32, 0.20, flagshipRig);
+    add(new THREE.BoxGeometry(0.018, 0.018, 0.14), F.titanium, s * 0.75, 1.23, -0.34, flagshipRig);
+    add(new THREE.BoxGeometry(0.018, 0.018, 0.14), F.titanium, s * 0.75, 1.23, 0.52, flagshipRig);
+    // Subtle warm amber ambient LED light piping along door sill
+    add(new THREE.BoxGeometry(0.012, 0.010, 1.70), F.amberGlow, s * 0.752, 1.14, 0.20, flagshipRig);
 
-      suvRig.add(sceneObj);
-      suvRig.updateMatrixWorld(true);
+    // Cargo quarter side trim panels (visible through cargo quarter glass!)
+    slab(0.08, 0.74, 0.86, 0.025, F.alcantara, s * 0.78, 1.04, 1.66, flagshipRig);
+    add(new THREE.BoxGeometry(0.02, 0.04, 0.72), F.titanium, s * 0.74, 1.36, 1.66, flagshipRig);
 
-      // Hide static dials/needles & static map bars so crisp live CanvasTextures take over cleanly
-      const hideNames = new Set(['dial', 'dial.001', 'needle', 'needle.001']);
-      sceneObj.traverse((obj) => {
-        const nm = (obj.name || '').toLowerCase();
-        if (hideNames.has(nm) || nm.startsWith('map_line')) {
-          obj.visible = false;
-        }
-      });
+    // Inner A-pillar, B-pillar & C-pillar Alcantara liners + slim brushed-titanium A-pillar grab handle
+    tube(
+      [
+        [s * 0.78, 1.39, -0.84],
+        [s * 0.75, 1.84, -0.49],
+        [s * 0.74, 1.86, 2.08],
+      ],
+      0.030,
+      F.alcantara,
+      flagshipRig
+    );
+    tube([[s * 0.76, 1.40, 0.16], [s * 0.76, 1.85, 0.16]], 0.034, F.alcantara, flagshipRig);
+    tube([[s * 0.76, 1.40, 1.19], [s * 0.76, 1.85, 1.19]], 0.038, F.alcantara, flagshipRig);
 
-      // Dark backing on cluster & centre_screen bezel panes + overlay live CanvasTextures
-      const clusterNode = sceneObj.getObjectByName('cluster');
-      if (clusterNode && clusterNode.isMesh) {
-        clusterNode.material = new THREE.MeshStandardMaterial({ color: 0x050709, roughness: 0.22, metalness: 0.1 });
-      }
-      const centreNode = sceneObj.getObjectByName('centre_screen');
-      if (centreNode && centreNode.isMesh) {
-        centreNode.material = new THREE.MeshStandardMaterial({ color: 0x060a0d, roughness: 0.18, metalness: 0.12 });
-      }
+    // Signature Defender-style A-pillar off-road grab handle (brushed titanium)
+    tube(
+      [
+        [s * 0.74, 1.42, -0.76],
+        [s * 0.71, 1.54, -0.66],
+        [s * 0.72, 1.67, -0.57],
+      ],
+      0.011,
+      F.titanium,
+      flagshipRig
+    );
+  }
 
-      const suvClusterPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.352, 0.172), panelMat);
-      suvClusterPlane.position.set(-0.45, 1.02, -0.468);
-      suvRig.add(suvClusterPlane);
+  // Charcoal Alcantara headliner & overhead console dome light + frameless rearview mirror
+  slab(1.44, 0.035, 2.58, 0.03, F.alcantara, 0, 1.865, 0.82, flagshipRig);
+  slab(0.24, 0.028, 0.18, 0.015, F.pianoBlack, 0, 1.84, -0.34, flagshipRig);
+  add(new THREE.BoxGeometry(0.16, 0.008, 0.04), F.coolGlow, 0, 1.825, -0.32, flagshipRig);
+  // Rearview mirror & stem
+  add(new THREE.CylinderGeometry(0.012, 0.012, 0.11, 10), F.pianoBlack, 0, 1.80, -0.53, flagshipRig);
+  slab(0.24, 0.062, 0.024, 0.012, F.pianoBlack, 0, 1.74, -0.52, flagshipRig);
+  add(new THREE.PlaneGeometry(0.215, 0.046), M.metal, 0, 1.74, -0.504, flagshipRig);
 
-      const suvGpsPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.30, 0.172), mapMat);
-      suvGpsPlane.position.set(0.08, 1.02, -0.468);
-      suvRig.add(suvGpsPlane);
+  // Luxury Sculpted Multi-Tier Dashboard (recessed cowl so panoramic displays stand proudly ahead)
+  slab(1.56, 0.14, 0.32, 0.04, F.obsidian, 0, 1.24, -0.73, flagshipRig); // upper dash cowl (back edge z = -0.57)
+  slab(1.52, 0.18, 0.24, 0.04, F.cognac, 0, 1.13, -0.62, flagshipRig);   // stitched saddle-tan lower fascia
+  slab(1.50, 0.22, 0.16, 0.03, F.obsidian, 0, 0.94, -0.66, flagshipRig); // knee bolster
+  // Horizontal brushed-titanium architectural dash crossbeam + passenger grab handle bar
+  slab(1.48, 0.034, 0.04, 0.012, F.titanium, 0, 1.225, -0.47, flagshipRig);
+  add(new THREE.BoxGeometry(1.42, 0.009, 0.014), F.amberGlow, 0, 1.202, -0.465, flagshipRig);
+  // Passenger grab bar (right dash)
+  tube(
+    [
+      [0.36, 1.19, -0.49],
+      [0.39, 1.19, -0.42],
+      [0.68, 1.19, -0.42],
+      [0.71, 1.19, -0.49],
+    ],
+    0.014,
+    F.titanium,
+    flagshipRig
+  );
+  // Slim satin air-vent louvers across dash
+  for (const vx of [-0.66, -0.15, 0.24, 0.66]) {
+    slab(0.13, 0.040, 0.024, 0.008, F.pianoBlack, vx, 1.265, -0.475, flagshipRig);
+    add(new THREE.BoxGeometry(0.10, 0.008, 0.016), F.titanium, vx, 1.265, -0.462, flagshipRig);
+  }
 
-      // Group tilted steering wheel nodes around column axis (-0.45, 0.83, -0.27)
-      const suvTilt = new THREE.Group();
-      suvTilt.position.set(-0.45, 0.83, -0.27);
-      suvTilt.rotation.x = -0.32;
-      suvRig.add(suvTilt);
-      suvWheelGroup = new THREE.Group();
-      suvTilt.add(suvWheelGroup);
-      suvRig.updateMatrixWorld(true);
+  // Panoramic Dual Glass Cockpit Displays (Driver Gauge Cluster + Center Off-Road Nav Tablet)
+  // Driver cluster hood & live screen (screen stands +7mm proud of extruded bezel front face!)
+  slab(0.46, 0.028, 0.14, 0.012, F.obsidian, -0.40, 1.465, -0.52, flagshipRig);
+  const flagClusterBezel = slab(0.42, 0.168, 0.024, 0.016, F.pianoBlack, -0.40, 1.375, -0.485, flagshipRig);
+  flagClusterBezel.rotation.x = -0.08;
+  const flagClusterScreen = add(new THREE.PlaneGeometry(0.38, 0.144), panelMat, -0.40, 1.375, -0.454, flagshipRig);
+  flagClusterScreen.rotation.x = -0.08;
 
-      for (const wName of ['wheel_rim', 'hub', 'spoke', 'spoke.001', 'spoke.002', 'marker']) {
-        const wNode = sceneObj.getObjectByName(wName);
-        if (wNode) suvWheelGroup.attach(wNode);
-      }
+  // Floating angled panoramic center touchscreen (uses live mapMat, +6mm proud of bezel front face!)
+  const flagNavMount = new THREE.Group();
+  flagNavMount.position.set(0.06, 1.385, -0.465);
+  flagNavMount.rotation.y = -0.18;
+  flagNavMount.rotation.x = -0.06;
+  flagshipRig.add(flagNavMount);
+  slab(0.36, 0.21, 0.024, 0.014, F.pianoBlack, 0, 0, 0, flagNavMount);
+  add(new THREE.BoxGeometry(0.34, 0.008, 0.014), F.titanium, 0, -0.102, 0.026, flagNavMount);
+  add(new THREE.PlaneGeometry(0.33, 0.184), mapMat, 0, 0.004, 0.030, flagNavMount);
 
-      // Live shifting gear selector
-      const shifterNode = sceneObj.getObjectByName('shifter');
-      if (shifterNode) {
-        suvShifterGroup = new THREE.Group();
-        suvShifterGroup.position.set(-0.04, 0.59, -0.20);
-        suvRig.add(suvShifterGroup);
-        suvRig.updateMatrixWorld(true);
-        suvShifterGroup.attach(shifterNode);
-      }
+  // Forged-Carbon Center Console Tunnel, Rotary Terrain Mode Dial, Cupholders & Padded Armrest
+  slab(0.30, 0.36, 0.96, 0.04, F.obsidian, 0, 0.84, -0.04, flagshipRig);
+  slab(0.26, 0.04, 0.82, 0.025, M.carbon, 0, 1.03, -0.08, flagshipRig);
+  // Dual brushed-titanium console rails
+  for (const sx of [-0.14, 0.14]) {
+    add(new THREE.BoxGeometry(0.018, 0.024, 0.82), F.titanium, sx, 1.045, -0.08, flagshipRig);
+    add(new THREE.BoxGeometry(0.008, 0.008, 0.78), F.amberGlow, sx * 0.94, 1.015, -0.08, flagshipRig);
+  }
+  // Terrain response rotary dial + climate knobs on waterfall console
+  const slopeConsole = slab(0.23, 0.16, 0.03, 0.018, F.pianoBlack, 0, 1.11, -0.45, flagshipRig);
+  slopeConsole.rotation.x = -0.58;
+  const dialTerrain = add(new THREE.CylinderGeometry(0.024, 0.026, 0.024, 18), F.titanium, 0.06, 1.06, -0.27, flagshipRig);
+  add(new THREE.CylinderGeometry(0.016, 0.016, 0.026, 14), F.pianoBlack, 0.06, 1.064, -0.27, flagshipRig);
+  add(new THREE.TorusGeometry(0.024, 0.003, 8, 20), F.amberGlow, 0.06, 1.055, -0.27, flagshipRig).rotation.x = Math.PI / 2;
+  void dialTerrain;
+  // Twin titanium-rimmed cupholders
+  for (const cz of [-0.05, 0.05]) {
+    const ring = add(new THREE.TorusGeometry(0.038, 0.006, 8, 20), F.titanium, 0.02, 1.054, cz, flagshipRig);
+    ring.rotation.x = Math.PI / 2;
+    add(new THREE.CylinderGeometry(0.034, 0.032, 0.02, 16), F.carpet, 0.02, 1.042, cz, flagshipRig);
+  }
+  // Sculpted saddle-tan padded center console armrest lid
+  slab(0.25, 0.09, 0.34, 0.035, F.cognac, 0, 1.09, 0.27, flagshipRig);
 
-      // Windshield wipers near SUV cowl base
-      suvWiperL = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, -0.34, 1.03, -0.78, suvRig);
-      suvWiperR = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, 0.28, 1.03, -0.78, suvRig);
-      suvWiperL.rotation.z = 0.06;
-      suvWiperR.rotation.z = 0.06;
+  // Electronic luxury drive selector (`flagshipShifterGroup`)
+  const flagshipShifterGroup = new THREE.Group();
+  flagshipShifterGroup.position.set(-0.05, 1.045, -0.24);
+  flagshipRig.add(flagshipShifterGroup);
+  add(new THREE.CylinderGeometry(0.012, 0.015, 0.085, 12), F.titanium, 0, 0.045, 0, flagshipShifterGroup);
+  slab(0.062, 0.038, 0.078, 0.014, F.cognac, 0, 0.096, 0, flagshipShifterGroup);
+  add(new THREE.BoxGeometry(0.056, 0.012, 0.05), F.pianoBlack, 0, 1.114 - 1.045, 0.01, flagshipShifterGroup);
 
-      suvRigLoaded = true;
-      applyVehicleCalibration(_activeVeh);
-      return true;
-    } catch (err) {
-      console.warn(`Could not load SUV cockpit ${url}:`, err?.message || err);
-      return false;
+  // Brushed aluminum foot pedals (accelerator, brake, dead pedal)
+  const pedalBrk = add(new THREE.BoxGeometry(0.09, 0.06, 0.014), F.titanium, -0.40, 0.77, -0.68, flagshipRig);
+  pedalBrk.rotation.x = -0.52;
+  const pedalGas = add(new THREE.BoxGeometry(0.048, 0.11, 0.014), F.titanium, -0.30, 0.76, -0.69, flagshipRig);
+  pedalGas.rotation.x = -0.48;
+  const deadPedal = add(new THREE.BoxGeometry(0.065, 0.14, 0.014), F.titanium, -0.55, 0.76, -0.66, flagshipRig);
+  deadPedal.rotation.x = -0.58;
+
+  // Sculpted Luxury Flat-Bottom Sport Steering Wheel & Column (`flagshipWheelGroup`)
+  const flagshipTilt = new THREE.Group();
+  flagshipTilt.position.set(-0.40, 1.24, -0.27);
+  flagshipTilt.rotation.x = -0.26;
+  flagshipRig.add(flagshipTilt);
+
+  const flagshipWheelGroup = new THREE.Group();
+  flagshipTilt.add(flagshipWheelGroup);
+
+  // Upper 285° Saddle-Tan / Obsidian rim + flat bottom rim + metallic trim ring
+  const fwArc = add(new THREE.TorusGeometry(0.148, 0.019, 14, 44, Math.PI * 1.58), F.cognac, 0, 0, 0, flagshipWheelGroup);
+  fwArc.rotation.z = -Math.PI * 0.29;
+  add(new THREE.BoxGeometry(0.20, 0.032, 0.034), F.obsidian, 0, -0.114, 0, flagshipWheelGroup);
+  const fwTopMark = add(new THREE.TorusGeometry(0.148, 0.0205, 10, 8, 0.18), F.amberGlow, 0, 0, 0, flagshipWheelGroup);
+  fwTopMark.rotation.z = Math.PI / 2 - 0.09;
+  // Twin satin titanium Y-spokes + lower forked spoke
+  for (const a of [0.12, Math.PI - 0.12, -Math.PI / 2]) {
+    const sp = add(new THREE.BoxGeometry(0.115, 0.028, 0.014), F.titanium, Math.cos(a) * 0.075, Math.sin(a) * 0.075, -0.004, flagshipWheelGroup);
+    sp.rotation.z = a;
+  }
+  const fHub = add(new THREE.CylinderGeometry(0.052, 0.056, 0.036, 22), F.obsidian, 0, 0, 0.008, flagshipWheelGroup);
+  fHub.rotation.x = Math.PI / 2;
+  const fRing = add(new THREE.TorusGeometry(0.044, 0.005, 8, 22), F.titanium, 0, 0, 0.026, flagshipWheelGroup);
+  void fRing;
+  const fCap = add(new THREE.CylinderGeometry(0.018, 0.018, 0.008, 16), F.cognac, 0, 0, 0.028, flagshipWheelGroup);
+  fCap.rotation.x = Math.PI / 2;
+  // Paddle shifters & column stalks
+  for (const sx of [-0.105, 0.105]) {
+    add(new THREE.BoxGeometry(0.032, 0.095, 0.008), F.titanium, sx, 0.012, -0.030, flagshipWheelGroup);
+    add(new THREE.CylinderGeometry(0.007, 0.008, 0.12, 8), F.pianoBlack, sx * 0.9, 0.01, -0.075, flagshipTilt).rotation.z = Math.PI / 2;
+  }
+  const fCol = add(new THREE.CylinderGeometry(0.038, 0.044, 0.24, 14), F.obsidian, 0, 0, -0.14, flagshipTilt);
+  fCol.rotation.x = Math.PI / 2;
+
+  // Luxury Quilted Two-Tone Front Seats (Saddle-Tan Centers + Obsidian Side Bolsters + Headrests)
+  let flagshipDriverHeadrest = null;
+  function buildLuxurySeat(cx, cz, isDriver) {
+    const seatG = new THREE.Group();
+    seatG.position.set(cx, 0.72, cz);
+    flagshipRig.add(seatG);
+
+    // Seat base frame + quilted Saddle-Tan bottom cushion + Obsidian lateral thigh bolsters
+    slab(0.42, 0.11, 0.48, 0.04, F.cognac, 0, 0.15, 0, seatG);
+    for (const bx of [-0.21, 0.21]) {
+      slab(0.09, 0.14, 0.48, 0.03, F.obsidian, bx, 0.19, 0, seatG);
     }
+    // Backrest group reclined slightly back so headrest & top shoulder frame cleanly in side windows
+    const backG = new THREE.Group();
+    backG.position.set(0, 0.20, 0.20);
+    backG.rotation.x = -0.16;
+    seatG.add(backG);
+
+    slab(0.40, 0.56, 0.11, 0.045, F.obsidian, 0, 0.30, 0.02, backG);
+    slab(0.28, 0.48, 0.05, 0.025, F.cognac, 0, 0.30, -0.03, backG);
+    // Horizontal diamond-quilted bolster ribs + subtle tan stitching bar
+    for (let rib = 0; rib < 4; rib++) {
+      slab(0.24, 0.065, 0.025, 0.012, F.cognacStitch, 0, 0.16 + rib * 0.105, -0.048, backG);
+    }
+    for (const bx of [-0.19, 0.19]) {
+      slab(0.085, 0.52, 0.12, 0.032, F.obsidian, bx, 0.30, -0.01, backG);
+    }
+
+    // Separate headrest group (driver's toggles off in interior cam so it never blocks camera!)
+    const hrG = new THREE.Group();
+    hrG.position.set(0, 0.65, 0.01);
+    backG.add(hrG);
+    for (const px of [-0.065, 0.065]) {
+      add(new THREE.CylinderGeometry(0.010, 0.010, 0.11, 8), F.titanium, px, -0.04, 0, hrG);
+    }
+    slab(0.24, 0.16, 0.10, 0.04, F.cognac, 0, 0.05, -0.01, hrG);
+    slab(0.26, 0.11, 0.08, 0.035, F.obsidian, 0, 0.04, 0.02, hrG);
+    if (isDriver) flagshipDriverHeadrest = backG;
+  }
+  buildLuxurySeat(-0.40, 0.02, true);
+  buildLuxurySeat(0.40, 0.02, false);
+
+  // Rear 2nd-Row Luxury Bench + 3 Sculpted Headrests (framed through Rear Door Glass!)
+  slab(1.36, 0.13, 0.48, 0.045, F.cognac, 0, 0.87, 0.82, flagshipRig);
+  for (const bx of [-0.66, 0.66]) {
+    slab(0.11, 0.16, 0.48, 0.035, F.obsidian, bx, 0.91, 0.82, flagshipRig);
+  }
+  const rearBackG = new THREE.Group();
+  rearBackG.position.set(0, 0.92, 1.04);
+  rearBackG.rotation.x = -0.14;
+  flagshipRig.add(rearBackG);
+  slab(1.38, 0.56, 0.12, 0.045, F.obsidian, 0, 0.28, 0.02, rearBackG);
+  for (const rx of [-0.42, 0.42]) {
+    slab(0.38, 0.48, 0.05, 0.025, F.cognac, rx, 0.28, -0.03, rearBackG);
+  }
+  slab(0.34, 0.44, 0.04, 0.02, F.cognacStitch, 0, 0.28, -0.028, rearBackG); // center fold armrest outline
+  for (const hx of [-0.44, 0.0, 0.44]) {
+    const hScale = hx === 0 ? 0.84 : 1.0;
+    slab(0.24 * hScale, 0.16 * hScale, 0.09, 0.035, F.cognac, hx, 0.66, -0.01, rearBackG);
+    for (const px of [-0.055, 0.055]) {
+      add(new THREE.CylinderGeometry(0.009, 0.009, 0.10, 8), F.titanium, hx + px, 0.57, 0, rearBackG);
+    }
+  }
+
+  // Rear Cargo Floor Deck & Expedition Gear Case (visible through Cargo & Hatch Glass!)
+  slab(1.38, 0.06, 0.88, 0.03, F.carpet, 0, 0.92, 1.66, flagshipRig);
+  slab(0.56, 0.24, 0.42, 0.04, F.packOlive, -0.28, 1.08, 1.68, flagshipRig);
+  add(new THREE.BoxGeometry(0.58, 0.03, 0.04), F.cognac, -0.28, 1.20, 1.54, flagshipRig);
+  add(new THREE.BoxGeometry(0.58, 0.03, 0.04), F.cognac, -0.28, 1.20, 1.82, flagshipRig);
+  slab(0.34, 0.20, 0.36, 0.035, F.cognac, 0.28, 1.06, 1.72, flagshipRig);
+
+  // Subtle sculpted wing mirrors + dual cowl wipers visible in First-Person Interior Mode
+  for (const s of [-1, 1]) {
+    slab(0.15, 0.11, 0.09, 0.03, F.pianoBlack, s * 0.96, 1.38, -0.58, flagshipRig);
+    add(new THREE.PlaneGeometry(0.12, 0.08), M.metal, s * 0.96, 1.38, -0.532, flagshipRig);
+  }
+  const flagshipWiperL = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, -0.32, 1.425, -0.92, flagshipRig);
+  const flagshipWiperR = add(new THREE.BoxGeometry(0.46, 0.012, 0.014), M.rubber, 0.30, 1.425, -0.92, flagshipRig);
+  flagshipWiperL.rotation.z = 0.06;
+  flagshipWiperR.rotation.z = 0.06;
+
+  // Kept API-compatible (built-in flagshipRig is instant & zero-fetch!)
+  async function loadSuvCockpit() {
+    return true;
   }
 
   renderPanel(0, 0.9, '1', 0, 0, 0);
@@ -1040,6 +1212,14 @@ export function createCockpitInterior() {
   let _curKmh = 0;
   let _lastPanelKey = '';
   let _lastGpsKey = '';
+  let _isInteriorView = false;
+
+  function setInteriorView(isInterior) {
+    _isInteriorView = Boolean(isInterior);
+    if (flagshipDriverHeadrest) {
+      flagshipDriverHeadrest.visible = !(_isInteriorView && _activeVeh === 'flagship');
+    }
+  }
 
   function applyVehicleCalibration(vehicleId = 'jeep') {
     _activeVeh = vehicleId;
@@ -1051,11 +1231,12 @@ export function createCockpitInterior() {
     B.paint.color.setHex(cal.paintHex);
     B.cage.color.setHex(cal.cageHex);
 
-    const useSuvGlb = vehicleId === 'flagship' && suvRigLoaded;
+    const useFlagship = vehicleId === 'flagship';
     const useBuggy = vehicleId === 'buggy';
-    procGroup.visible = !useSuvGlb && !useBuggy;
-    suvRig.visible = useSuvGlb;
+    procGroup.visible = !useFlagship && !useBuggy;
+    flagshipRig.visible = useFlagship;
     buggyRig.visible = useBuggy;
+    setInteriorView(_isInteriorView);
   }
 
   function update(dt, steerTarget, vs, inRain = false, telemetry = null) {
@@ -1064,7 +1245,7 @@ export function createCockpitInterior() {
     _smoothSteer += (targetRot - _smoothSteer) * (1 - Math.exp(-safeDt * 18));
     wheelGroup.rotation.z = _smoothSteer;
     buggyWheelGroup.rotation.z = _smoothSteer;
-    if (suvWheelGroup) suvWheelGroup.rotation.z = _smoothSteer;
+    flagshipWheelGroup.rotation.z = _smoothSteer;
 
     const isRev = Boolean(vs && (vs.reversing || vs.gear < 0));
     const g = (vs && vs.gear) || 1;
@@ -1073,23 +1254,21 @@ export function createCockpitInterior() {
     shifterGroup.rotation.x = sxRot;
     shifterGroup.rotation.z = szRot;
     buggyShifterGroup.rotation.x = isRev ? -0.22 : g % 2 === 1 ? 0.18 : -0.18;
-    if (suvShifterGroup) {
-      suvShifterGroup.rotation.x = sxRot * 0.7;
-      suvShifterGroup.rotation.z = szRot * 0.7;
-    }
+    flagshipShifterGroup.rotation.x = sxRot * 0.65;
+    flagshipShifterGroup.rotation.z = szRot * 0.55;
 
     if (inRain) {
       _wiperPhase += safeDt * 3.1;
       const sweep = Math.sin(_wiperPhase) * 0.48 + 0.34;
       wiperL.rotation.z = sweep;
       wiperR.rotation.z = sweep;
-      if (suvWiperL) suvWiperL.rotation.z = sweep;
-      if (suvWiperR) suvWiperR.rotation.z = sweep;
+      flagshipWiperL.rotation.z = sweep;
+      flagshipWiperR.rotation.z = sweep;
     } else {
       wiperL.rotation.z = 0.06;
       wiperR.rotation.z = 0.06;
-      if (suvWiperL) suvWiperL.rotation.z = 0.06;
-      if (suvWiperR) suvWiperR.rotation.z = 0.06;
+      flagshipWiperL.rotation.z = 0.06;
+      flagshipWiperR.rotation.z = 0.06;
     }
 
     const wantKmh = telemetry && Number.isFinite(telemetry.kmh) ? telemetry.kmh : Math.abs((vs && vs.v) || 0) * 3.6;
@@ -1141,7 +1320,8 @@ export function createCockpitInterior() {
     root,
     wheelGroup,
     loadSuvCockpit,
-    isSuvCockpitLoaded: () => suvRigLoaded,
+    isSuvCockpitLoaded: () => true,
+    setInteriorView,
     applyVehicleCalibration,
     getCalibration: () => getCockpitCalibration(_activeVeh),
     getShakeAmount: () => (_curRpmK / 7.2) * 0.0018,

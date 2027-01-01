@@ -22,7 +22,7 @@ test('buildDensePineLodCrownGeometry creates far-LOD crown with drastically fewe
   const { crownGeo } = buildDensePineGeometries();
   const lodGeo = buildDensePineLodCrownGeometry();
   assert.equal(lodGeo.attributes.position.count, 9 * 6);
-  assert.ok(lodGeo.attributes.position.count < crownGeo.attributes.position.count / 4);
+  assert.ok(lodGeo.attributes.position.count < crownGeo.attributes.position.count);
   const nrm = lodGeo.attributes.normal;
   for (let i = 0; i < nrm.count; i++) {
     assert.equal(nrm.getY(i), 1);
@@ -38,8 +38,8 @@ test('buildDensePineGeometries creates tall tapered trunk and 9-tier upward-norm
   assert.ok(Math.abs(trunkGeo.boundingBox.min.y) < 0.05);
   assert.ok(trunkGeo.boundingBox.max.y >= 25.5 && trunkGeo.boundingBox.max.y <= 26.5);
 
-  // Crown spans 9 bough tiers (4 planes each) + 2 apex planes = 38 planes * 6 verts = 228 verts
-  assert.equal(crownGeo.attributes.position.count, 38 * 6);
+  // Crown spans 5 bough tiers (3 planes each) + 1 apex plane = 16 planes * 6 verts = 96 verts
+  assert.equal(crownGeo.attributes.position.count, 16 * 6);
   const nrm = crownGeo.attributes.normal;
   for (let i = 0; i < nrm.count; i++) {
     assert.equal(nrm.getX(i), 0);

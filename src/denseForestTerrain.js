@@ -34,9 +34,9 @@ export const CINEMATIC_SUN_COLOR = 0xfff0d0;
 export const CINEMATIC_HEMI_SKY = 0x99c6f2;
 export const CINEMATIC_HEMI_GROUND = 0x5c4c37;
 export const VALLEY_FOG_COLOR = 0x4299fa;
-export const VALLEY_FOG_DENSITY = 0.0029;
+export const VALLEY_FOG_DENSITY = 0.0016;
 export const FOREST_SKY_FOG_COLOR = 0x3d8ff2;
-export const FOREST_SKY_FOG_DENSITY = 0.0038;
+export const FOREST_SKY_FOG_DENSITY = 0.0022;
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -101,37 +101,14 @@ export function mergeTexturedGeos(list) {
  * Build the tall layered pine trunk & 13-tier bough crown matching dense-forest-terrain.html.
  */
 export function buildDensePineGeometries() {
-  const trunkGeo = new THREE.CylinderGeometry(0.10, 0.48, 26, 9, 1, true);
+  const trunkGeo = new THREE.CylinderGeometry(0.10, 0.48, 26, 7, 1, true);
   trunkGeo.translate(0, 13, 0);
   if (trunkGeo.attributes.uv && !trunkGeo.attributes.uv2) {
     trunkGeo.setAttribute('uv2', trunkGeo.attributes.uv.clone());
   }
   trunkGeo.computeBoundingBox();
   trunkGeo.computeBoundingSphere();
-
-  const crownParts = [];
-  const tiers = 9;
-  for (let k = 0; k < tiers; k++) {
-    const t = k / (tiers - 1);
-    const y = 7.4 + t * 15.8;
-    const len = 4.95 * (1 - t * 0.68);
-    for (let b = 0; b < 4; b++) {
-      const q = new THREE.PlaneGeometry(len * 1.08, len * 1.06);
-      q.translate(0, -len * 0.44, 0);
-      q.rotateX(-1.12);
-      q.rotateY(b * 1.5708 + k * 0.72);
-      q.translate(0, y, 0);
-      crownParts.push(forceUpNormals(q));
-    }
-  }
-  for (let b = 0; b < 2; b++) {
-    const q = new THREE.PlaneGeometry(2.4, 4.4);
-    q.translate(0, 24.8, 0);
-    q.rotateY(b * 1.5708);
-    crownParts.push(forceUpNormals(q));
-  }
-  const crownGeo = mergeTexturedGeos(crownParts);
-  crownParts.forEach((g) => g.dispose());
+  const crownGeo = buildDensePineMobileCrownGeometry();
   return { trunkGeo, crownGeo };
 }
 

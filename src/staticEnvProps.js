@@ -93,12 +93,12 @@ export function createStaticEnvProps(parent, {
   const maxLogs = isLowEnd ? 24 : 44;
 
   const maxCattails = isLowEnd ? 190 : 380;
-  const maxFerns = isLowEnd ? 180 : 360;
+  const maxFerns = isLowEnd ? 85 : 175;
   const maxBroadleaf = isLowEnd ? 110 : 220;
-  const maxFlowers = isLowEnd ? 220 : 460;
+  const maxFlowers = isLowEnd ? 110 : 220;
   const maxRiverCobbles = isLowEnd ? 260 : 520;
   const maxSlateSlabs = isLowEnd ? 95 : 190;
-  const maxGrassTufts = isLowEnd ? 480 : 1100;
+  const maxGrassTufts = isLowEnd ? 180 : 420;
 
   for (let ci = 0; ci < curves.length; ci++) {
     const c = curves[ci];

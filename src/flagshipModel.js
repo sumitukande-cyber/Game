@@ -174,14 +174,15 @@ export function createProceduralFlagshipSuv(scene, spec, { isLowEnd = false, isM
 
   const glassMat = new THREE.MeshPhysicalMaterial({
     name: 'glass',
-    color: 0x0e131b,
-    metalness: 0.04,
-    roughness: 0.06,
+    color: 0x7a92a8,
+    metalness: 0.16,
+    roughness: 0.04,
     transparent: true,
-    opacity: 0.56,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.05,
-    envMapIntensity: 0.85,
+    opacity: 0.24,
+    depthWrite: false,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.04,
+    envMapIntensity: 1.45,
   });
 
   const drlMat = new THREE.MeshStandardMaterial({
@@ -585,7 +586,7 @@ export function createProceduralFlagshipSuv(scene, spec, { isLowEnd = false, isM
   };
 
   const _crackTint = new THREE.Color(0xcfd6de);
-  const _glassBase = new THREE.Color(0x0e131b);
+  const _glassBase = new THREE.Color(0x7a92a8);
 
   const api = {
     id: spec.id,
@@ -616,8 +617,8 @@ export function createProceduralFlagshipSuv(scene, spec, { isLowEnd = false, isM
     reverseLightMat,
     setCrackStage(stage = 0) {
       const s = Math.max(0, Math.min(3, stage | 0));
-      glassMat.opacity = Math.min(0.86, 0.56 + s * 0.10);
-      glassMat.roughness = Math.min(0.68, 0.06 + s * 0.18);
+      glassMat.opacity = Math.min(0.84, 0.24 + s * 0.14);
+      glassMat.roughness = Math.min(0.68, 0.04 + s * 0.18);
       glassMat.color.copy(_glassBase).lerp(_crackTint, s * 0.22);
     },
     setDamageTint(sc = 1) {

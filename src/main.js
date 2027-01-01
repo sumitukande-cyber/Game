@@ -240,7 +240,7 @@ const baseDpr=1;
 // Sunlit alpine atmospheric exponential fog matched 1:1 to clouded sky dome horizon
 const FOG_COLOR=VALLEY_FOG_COLOR,FOG_DENSITY=VALLEY_FOG_DENSITY;
 const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.FogExp2(FOG_COLOR,FOG_DENSITY);
-const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?560:680);
+const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?820:960);
 const ren=new T.WebGLRenderer({
   antialias:!isLowEnd&&!isMobile,
   powerPreference:'high-performance',
@@ -340,7 +340,7 @@ const skyDomeMat=new T.MeshBasicMaterial({
   fog:false,
   depthWrite:false,
 });
-const skyDome=new T.Mesh(new T.SphereGeometry(430,isMobile?24:32,isMobile?14:20),skyDomeMat);
+const skyDome=new T.Mesh(new T.SphereGeometry(760,isMobile?24:32,isMobile?14:20),skyDomeMat);
 skyDome.renderOrder=-1;
 skyDome.frustumCulled=false;
 scene.add(skyDome);
@@ -579,13 +579,20 @@ for(let i=0;i<P.count;i++){
   const micro=fbm2D(x*0.07,z*0.07,{octaves:2,seed:419});
   const rdDist=near(x,z)[0];
   const trail=computeTerrainTrailColor(rdDist,ROAD_HALF_W);
-  // Rich golden-brown dirt track contrasting sharply with lush emerald mossy grass right outside the road edge
+  // Multi-tone lush vegetated ground palette (sunlit alpine meadow, deep emerald fern shade, warm olive moss)
+  const macro=fbm2D(x*0.017+micro*0.14,z*0.017-micro*0.12,{octaves:2,seed:613});
   const meadowMask=nSmooth((rdDist-ROAD_HALF_W+0.05)/2.9)*(1-nSmooth((slope-0.38)/0.28))*nSmooth((h-WATER-0.3)/1.4)*(1-nSmooth((h-14.0)/4.8))*(0.74+micro*0.26);
+  const mWarm=nClamp(macro*0.5+0.5,0,1);
+  const mMoss=nSmooth((micro-0.12)/0.55);
+  const vegR=mix(mix(0.11,0.28,mWarm),0.34,mMoss*0.36);
+  const vegG=mix(mix(0.49,0.72,mWarm),0.64,mMoss*0.30);
+  const vegB=mix(mix(0.10,0.16,mWarm),0.18,mMoss*0.25);
   const trR=mix(trail.r,trail.r*0.92,1-meadowMask),trG=mix(trail.g,trail.g*0.80,1-meadowMask),trB=mix(trail.b,trail.b*0.64,1-meadowMask);
-  const rGrass=mix(trR,0.28,meadowMask*0.86),gGrass=mix(trG,0.68,meadowMask*0.86),bGrass=mix(trB,0.16,meadowMask*0.86);
+  const rGrass=mix(trR,vegR,meadowMask*0.88),gGrass=mix(trG,vegG,meadowMask*0.88),bGrass=mix(trB,vegB,meadowMask*0.88);
   const shoreDark=1-nSmooth((h-WATER-0.1+micro*0.35)/1.5);
   const slopeDark=nSmooth((slope-0.55)/0.38)*0.22;
-  const shade=(1+micro*0.08)*(1-shoreDark*0.24)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
+  const canopyShade=1-nSmooth((0.18-macro)/0.45)*meadowMask*0.19;
+  const shade=(1+micro*0.08)*canopyShade*(1-shoreDark*0.24)*(1-slopeDark*0.85)*(0.18+terrainAO[i]*0.82);
   const snowAlt=nSmooth((h-15.5+micro*1.8)/5.5);
   const snowSlope=1-nSmooth((slope-0.52)/0.30)*0.78;
   const snowVert=snowAlt*snowSlope;
@@ -615,7 +622,7 @@ const landMat=new T.MeshStandardMaterial({
 });
 applyTerrainPbrEnhancement(landMat,WATER,{wetHeight:1.15,breakupStrength:0.06,snowHeight:17.5,snowBand:5.0,compactNoise:isMobile||isLowEnd});
 const valleyTerrain=createChunkedTerrain(scene,tg,landMat,{
-  N,S,tiles:6,receiveShadow:true,maxDist:isLowEnd?330:(isMobile?380:520),
+  N,S,tiles:6,receiveShadow:true,maxDist:isLowEnd?520:(isMobile?640:840),
 });
 
 // Photorealistic real-time flowing GLSL water surface (river currents, lake swirls, shallow caustics, cloud reflections)
@@ -962,7 +969,7 @@ const {trees:T_GLB}=envModels;
 
 // Greatly reduced legacy 5-species accent trees (~10% of old count) so tall dense pines dominate the forest!
 const pineSlots=computeCuratedPlacements({
-  count:Math.round(240*qScale),seed:1409,bounds:[-335,335,-325,325],
+  count:Math.round(110*qScale),seed:1409,bounds:[-335,335,-325,325],
   clusters:[
     {x:-62,z:42,r:56},{x:58,z:-22,r:58},{x:126,z:24,r:54},{x:-110,z:-36,r:56},
     {x:-56,z:192,r:54},{x:72,z:198,r:52},{x:210,z:-28,r:56},{x:-210,z:168,r:56},
@@ -970,21 +977,21 @@ const pineSlots=computeCuratedPlacements({
   clusterShare:0.24,lo:1.05,hi:1.72,aspectSpread:0.12,
 });
 const oakSlots=computeCuratedPlacements({
-  count:Math.round(160*qScale),seed:1523,bounds:[-325,325,-325,315],
+  count:Math.round(70*qScale),seed:1523,bounds:[-325,325,-325,315],
   clusters:[
     {x:-110,z:-120,r:62},{x:115,z:-195,r:64},{x:42,z:-180,r:58},{x:-188,z:-145,r:58},
   ],
   clusterShare:0.24,lo:1.02,hi:1.68,aspectSpread:0.12,
 });
 const birchSlots=computeCuratedPlacements({
-  count:Math.round(150*qScale),seed:1637,bounds:[-325,325,-280,325],
+  count:Math.round(65*qScale),seed:1637,bounds:[-325,325,-280,325],
   clusters:[
     {x:-145,z:172,r:54},{x:-175,z:225,r:52},{x:-72,z:155,r:48},{x:46,z:115,r:46},
   ],
   clusterShare:0.24,lo:1.02,hi:1.65,aspectSpread:0.12,
 });
 const ashSlots=computeCuratedPlacements({
-  count:Math.round(140*qScale),seed:1741,bounds:[-325,325,-325,325],
+  count:Math.round(65*qScale),seed:1741,bounds:[-325,325,-325,325],
   clusters:[
     {x:18,z:82,r:44},{x:-110,z:145,r:48},{x:148,z:118,r:48},{x:-180,z:15,r:48},
   ],
@@ -997,7 +1004,7 @@ scatterStreamedTrees(0,T_GLB.pine,.56,1.05,1.72,null,.14,0,'pine',{slots:pineSlo
 scatterStreamedTrees(0,T_GLB.oak,.62,1.02,1.68,null,.16,0,'broadleaf',{slots:oakSlots,aspectSpread:0.12,autumnChance:0.12,tallMult:1.06,minRoadDist:5.5,gridSize:64});
 scatterStreamedTrees(0,T_GLB.birch,.38,1.02,1.65,null,.14,0,'broadleaf',{slots:birchSlots,aspectSpread:0.12,autumnChance:0.14,tallMult:1.12,minRoadDist:5.2,gridSize:64});
 scatterStreamedTrees(0,T_GLB.ash,.54,1.05,1.70,null,.15,0,'broadleaf',{slots:ashSlots,aspectSpread:0.12,autumnChance:0.08,tallMult:1.10,minRoadDist:5.4,gridSize:64});
-scatterStreamedTrees(Math.round(90*qScale),T_GLB.willow,.56,0.98,1.52,()=>{
+scatterStreamedTrees(Math.round(42*qScale),T_GLB.willow,.56,0.98,1.52,()=>{
   if(willowRng()<0.70){const x=wr(-310,310);return[x,riverZ(x)+(willowRng()<0.5?-1:1)*wr(9.5,24)]}
   const z=wr(-280,280);return[streamX(z)+(willowRng()<0.5?-1:1)*wr(8.5,20),z];
 },.14,0,'broadleaf',{aspectSpread:0.10,autumnChance:0.04,tallMult:1.02,minRoadDist:5.5,gridSize:64,seed:1801});
@@ -1038,18 +1045,18 @@ const valleyDenseSpec=generateDenseForestScatterSpecs({
   roadDistAt:(x,z)=>near(x,z)[0],
   skipPoint:(x,z)=>Math.hypot(x,z-124)<11.5,
   densityScale:isLowEnd?0.72:(isMobile?0.88:1.0),
-  pineStep:isLowEnd?6.2:(isMobile?5.7:5.2),
-  fernSmallStep:isLowEnd?2.8:(isMobile?2.4:1.80),
-  fernTallStep:isLowEnd?4.8:(isMobile?4.3:3.8),
-  rockStep:12.0,
-  logStep:18.0,
-  maxPines:isLowEnd?2800:(isMobile?3600:6000),
-  maxFernsSmall:isLowEnd?4800:(isMobile?7500:22000),
-  maxFernsTall:isLowEnd?1800:(isMobile?2600:5600),
-  maxGrassTufts:isLowEnd?2200:(isMobile?3200:11500),
-  maxRocks:isLowEnd?360:(isMobile?440:540),
-  maxLogs:isLowEnd?160:(isMobile?200:240),
-  roadsideDensity:0.92,
+  pineStep:isLowEnd?8.8:(isMobile?8.0:7.0),
+  fernSmallStep:isLowEnd?4.6:(isMobile?3.9:2.9),
+  fernTallStep:isLowEnd?7.4:(isMobile?6.4:5.2),
+  rockStep:13.0,
+  logStep:19.5,
+  maxPines:isLowEnd?1100:(isMobile?1450:2350),
+  maxFernsSmall:isLowEnd?1400:(isMobile?2200:5400),
+  maxFernsTall:isLowEnd?680:(isMobile?960:1850),
+  maxGrassTufts:isLowEnd?750:(isMobile?1150:2800),
+  maxRocks:isLowEnd?290:(isMobile?360:440),
+  maxLogs:isLowEnd?130:(isMobile?160:195),
+  roadsideDensity:0.58,
   seed:7103,
 });
 // Bake directional tree canopy shadows + contact AO directly into terrain vertex colors (0 ms runtime GPU cost!)
@@ -1057,10 +1064,10 @@ bakeTreeShadowAOIntoGrid(valleyTerrainColArr,{
   N,S,
   trees:[...valleyDenseSpec.pines,...solid.filter(o=>o.type==='pine'||o.type==='broadleaf')],
   sunDir,
-  baseShadowRadius:3.8,
-  shadowStrength:0.32,
-  contactRadius:1.75,
-  contactStrength:0.24,
+  baseShadowRadius:4.3,
+  shadowStrength:0.38,
+  contactRadius:1.9,
+  contactStrength:0.28,
 });
 valleyTerrain.applyBakedColors(valleyTerrainColArr);
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
@@ -1069,11 +1076,11 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   hAt,
   solid,
   chunkSize:72,
-  pineLodDist:isLowEnd?54:(isMobile?72:185),
-  pineDist:isLowEnd?200:(isMobile?245:385),
-  fernSmallDist:isLowEnd?44:(isMobile?56:138),
-  fernTallDist:isLowEnd?62:(isMobile?78:188),
-  grassDist:isLowEnd?36:(isMobile?48:108),
+  pineLodDist:isLowEnd?48:(isMobile?66:145),
+  pineDist:isLowEnd?330:(isMobile?410:560),
+  fernSmallDist:isLowEnd?32:(isMobile?42:84),
+  fernTallDist:isLowEnd?48:(isMobile?62:132),
+  grassDist:isLowEnd?28:(isMobile?36:72),
   propDist:isLowEnd?92:(isMobile?115:195),
   registerSolidLogs:true,
   stoneModels,
@@ -1466,7 +1473,9 @@ function mountCockpitOnActiveCar(){
   }
   cockpitInterior.applyVehicleCalibration(activeVehicleId);
   const showInt=cameraMode==='interior'&&!inLobby&&run&&!wrecked;
-  cockpitInterior.root.visible=showInt;
+  const isFlagshipVisible=activeVehicleId==='flagship';
+  cockpitInterior.root.visible=showInt||isFlagshipVisible;
+  if(cockpitInterior.setInteriorView)cockpitInterior.setInteriorView(showInt);
   Object.values(vehicles).forEach(v=>syncCockpitGlass(v,false));
   syncCockpitGlass(car,showInt);
 }
@@ -1877,7 +1886,9 @@ function syncCameraModeUI(){
   // New 3D cockpit has live built-in canvas dials & GPS screen — keep duplicate 2D SVG cluster hidden
   if(cockpitDashEl)cockpitDashEl.classList.toggle('hidden',true);
   if(typeof cockpitInterior!=='undefined'&&cockpitInterior){
-    cockpitInterior.root.visible=isInt;
+    const isFlagshipVisible=activeVehicleId==='flagship';
+    cockpitInterior.root.visible=isInt||isFlagshipVisible;
+    if(cockpitInterior.setInteriorView)cockpitInterior.setInteriorView(isInt);
     if(car)syncCockpitGlass(car,isInt);
   }
   const wantNear=isInt?0.15:0.5;
@@ -3091,6 +3102,16 @@ function loop(now=performance.now()){
    if(ren.shadowMap.autoUpdate)ren.shadowMap.autoUpdate=false;
    _wasCrashCamActive=false;_prevCamCarValid=false;
    showroom.update(realDt,{isGarage:garageOpen,autoSpin:!lobbyDrag});
+   if(activeVehicleId==='flagship'&&typeof cockpitInterior!=='undefined'&&cockpitInterior){
+     cockpitInterior.root.visible=true;
+     if(cockpitInterior.setInteriorView)cockpitInterior.setInteriorView(false);
+     cockpitInterior.update(realDt,0,vs,false,{
+       kmh:0,rpmK:0.9,gearTxt:'P',
+       odoKm:baseOdometerKm,tripKm:0,
+       nextLabel:'Stage',nextDistM:-1,
+       damage:0,braking:false,
+     });
+   }
    lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-realDt*8));
    const isCompactH=(tall?innerWidth:innerHeight)<480;
    const orbitR=garageOpen?(isCompactH?9.2:8.6):8.4;
@@ -3649,11 +3670,11 @@ function loop(now=performance.now()){
    let camRate=5.8;
 
    const isInteriorNow=cameraMode==='interior'&&!wrecked&&!_crashPose.active;
-   cockpitInterior.root.visible=isInteriorNow;
+   const showFlagshipCabin=activeVehicleId==='flagship';
+   cockpitInterior.root.visible=isInteriorNow||showFlagshipCabin;
+   if(cockpitInterior.setInteriorView)cockpitInterior.setInteriorView(isInteriorNow);
    syncCockpitGlass(car,isInteriorNow);
-   if(isInteriorNow){
-     // Ensure world transform of car.body is strictly up-to-date before anchoring driver eye
-     car.root.updateMatrixWorld(true);
+   if(isInteriorNow||showFlagshipCabin){
      const intKmh=Math.abs(vs.v||0)*3.6;
      const intMaxK=activeVehicleSpecs.maxSpeedKmh||230;
      const intGNum=Math.max(1,Math.abs(vs.gear||1));
@@ -3672,6 +3693,10 @@ function loop(now=performance.now()){
        nextLabel:intIsFinal?'Finish':'Gate',nextDistM:intDistM,
        damage:vs.carDamage||0,braking:Boolean(vs.braking),
      });
+   }
+   if(isInteriorNow){
+     // Ensure world transform of car.body is strictly up-to-date before anchoring driver eye
+     car.root.updateMatrixWorld(true);
      const cal=cockpitInterior.getCalibration();
      // Longitudinal acceleration & lateral cornering G-force head feel + suspension bounce
      const accelG=clamp((vs.v-_prevSpdForG)/Math.max(realDt,0.016),-18,18);
@@ -3805,8 +3830,8 @@ function loop(now=performance.now()){
      const lod=classifyChunkLod({
        cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
        focusX:cam.position.x,focusZ:cam.position.z,
-       nearDist:isLowEnd?36:(isMobile?46:76),
-       midDist:isLowEnd?190:(isMobile?225:395),
+       nearDist:isLowEnd?32:(isMobile?42:68),
+       midDist:isLowEnd?330:(isMobile?410:560),
        prevLod:ch.lod,hysteresis:20,distScale:curVegDistScale,inFrustum:inF,
      });
      const dist=Math.hypot(ch.cx-cam.position.x,ch.cz-cam.position.z);
@@ -3832,7 +3857,7 @@ function loop(now=performance.now()){
      const dx=ch.cx-cam.position.x,dz=ch.cz-cam.position.z;
      ch.mesh.visible=dx*dx+dz*dz<=limit*limit&&_lodFrustum.intersectsSphere(ch.sphere);
    }
-   valleyTerrain.update(cam,_lodFrustum,(isLowEnd?320:(isMobile?360:520))*Math.max(0.85,curVegDistScale));
+   valleyTerrain.update(cam,_lodFrustum,(isLowEnd?520:(isMobile?640:840))*Math.max(0.85,curVegDistScale));
    if(valleyFixedStones&&valleyFixedStones.update)valleyFixedStones.update(cam,_lodFrustum,220*curVegDistScale);
    valleyDenseField.update(cam,_lodFrustum,null,curVegDistScale,vs,curShadowRange);
    valleyProps.update(cam,_lodFrustum,curVegDistScale);

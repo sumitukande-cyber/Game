@@ -449,6 +449,62 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
                 clearcoatRoughness: baseClearcoatRough,
                 reflectivity: isFlagshipGloss ? 0.28 : 1.0,
               });
+          if (isFlagshipGloss) {
+            pMat.side = THREE.DoubleSide;
+            pMat.customProgramCacheKey = () => 'kr-flagship-cabin-cutout-v1';
+            pMat.onBeforeCompile = (shader) => {
+              shader.vertexShader = shader.vertexShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>\nvarying vec3 vFlagshipObjPos;`
+                )
+                .replace(
+                  '#include <begin_vertex>',
+                  `#include <begin_vertex>\nvFlagshipObjPos = position;`
+                );
+              shader.fragmentShader = shader.fragmentShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+varying vec3 vFlagshipObjPos;
+float krSdRoundRect(vec2 pt, vec2 center, vec2 halfExt, float r) {
+  vec2 d = abs(pt - center) - (halfExt - vec2(r));
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}`
+                )
+                .replace(
+                  '#include <clipping_planes_fragment>',
+                  `#include <clipping_planes_fragment>
+{
+  vec3 fp = vFlagshipObjPos;
+  bool cutWin = false;
+  // Front windshield aperture
+  if (fp.x > 0.42 && fp.x < 0.98 && krSdRoundRect(vec2(fp.z, fp.y), vec2(0.0, 1.65), vec2(0.79, 0.218), 0.055) < 0.0) {
+    cutWin = true;
+  }
+  // Rear tailgate aperture
+  else if (fp.x < -2.18 && krSdRoundRect(vec2(fp.z, fp.y), vec2(0.0, 1.67), vec2(0.60, 0.168), 0.048) < 0.0) {
+    cutWin = true;
+  }
+  // Left & Right side greenhouse windows (front door, rear door, cargo quarter)
+  else if (abs(fp.z) > 0.84 && abs(fp.z) < 0.97) {
+    if (fp.x < (0.745 - max(0.0, fp.y - 1.45) * 0.60) && krSdRoundRect(vec2(fp.x, fp.y), vec2(0.32, 1.64), vec2(0.435, 0.174), 0.045) < 0.0) {
+      cutWin = true;
+    } else if (krSdRoundRect(vec2(fp.x, fp.y), vec2(-0.69, 1.64), vec2(0.440, 0.172), 0.050) < 0.0) {
+      cutWin = true;
+    } else if (krSdRoundRect(vec2(fp.x, fp.y), vec2(-1.672, 1.64), vec2(0.382, 0.172), 0.050) < 0.0) {
+      cutWin = true;
+    }
+  }
+  // Internal flat beltline deck & greenhouse bottom cap between lower tub (y=1.40) and upper roof shell (y=1.37)
+  if (!cutWin && fp.y > 1.335 && fp.y < 1.438 && abs(fp.z) < 0.845 && fp.x > -2.14 && fp.x < 0.82) {
+    cutWin = true;
+  }
+  if (cutWin) discard;
+}`
+                );
+            };
+          }
           m.userData.__krPhysicalPaint = pMat;
           paintMats.push(pMat);
           bodyRoughEntries.push({
@@ -503,18 +559,19 @@ function buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso = 2, isLowEnd = fa
         brakeLightMat = m;
       } else if (mn.includes('glass')) {
         const isFlagshipGlass = spec.id === 'flagship';
-        const glassOp = isFlagshipGlass ? 0.86 : 0.44;
-        const glassRough = isFlagshipGlass ? 0.03 : 0.04;
-        if (isFlagshipGlass && m.color) m.color.setHex(0x020202);
+        const glassOp = isFlagshipGlass ? 0.18 : 0.44;
+        const glassRough = isFlagshipGlass ? 0.04 : 0.04;
+        if (isFlagshipGlass && m.color) m.color.setHex(0x24303c);
         m.transparent = true;
         m.opacity = glassOp;
         m.roughness = glassRough;
-        m.metalness = isFlagshipGlass ? 0.0 : 0.18;
-        m.envMapIntensity = isFlagshipGlass ? 0.26 : 1.90;
+        m.metalness = isFlagshipGlass ? 0.08 : 0.18;
+        m.envMapIntensity = isFlagshipGlass ? 0.75 : 1.90;
+        if (isFlagshipGlass) m.depthWrite = false;
         if (!primaryGlassMat) primaryGlassMat = m;
         glassMats.push({
           mat: m,
-          baseColor: m.color ? m.color.clone() : new THREE.Color(isFlagshipGlass ? 0x020202 : 0xffffff),
+          baseColor: m.color ? m.color.clone() : new THREE.Color(isFlagshipGlass ? 0x24303c : 0xffffff),
           baseOpacity: glassOp,
           baseRough: glassRough,
         });

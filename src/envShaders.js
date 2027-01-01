@@ -139,6 +139,13 @@ export function applyTerrainPbrEnhancement(
         // Subtle gravel speckle breakup on dry slopes and verges
         float _gravelSpot = smoothstep(0.56, 0.86, gP1 * 0.55 + gP2 * 0.45) * smoothstep(0.68, 0.42, clamp(vTerrainNrm.y, 0.0, 1.0));
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.06, 1.04, 1.00) * (0.88 + gFine * 0.24), _gravelSpot * 0.45);
+        // Vegetated meadow/moss color modulation + soft shaded undergrowth hollows (zero extra texture taps)
+        float _vegMask = smoothstep(0.005, 0.06, diffuseColor.g - diffuseColor.r) * smoothstep(0.52, 0.84, clamp(vTerrainNrm.y, 0.0, 1.0)) * (1.0 - _wetMask * 0.70);
+        float _vegPatch = clamp(mN1 * 0.55 + mN2 * 0.45, 0.0, 1.0);
+        float _vegShadeHollow = smoothstep(0.50, 0.80, 1.0 - _vegPatch * 0.65 - gP1 * 0.35);
+        vec3 _vegLush = mix(diffuseColor.rgb * vec3(0.84, 1.24, 0.78), diffuseColor.rgb * vec3(0.58, 0.92, 0.62), _vegShadeHollow * 0.68);
+        _vegLush *= (0.94 + gFine * 0.14);
+        diffuseColor.rgb = mix(diffuseColor.rgb, _vegLush, _vegMask * 0.82);
         diffuseColor.rgb *= mix(1.0, 0.58, _wetMask * 0.84);
         // Subtle warm river-sandstone tint on shallow submerged gravel beds
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.07, 1.01, 0.90), _subMask * 0.40);`
