@@ -16,6 +16,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { BufferGeometryUtils } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createProceduralFlagshipSuv } from './flagshipModel.js';
 
 export const VEHICLE_CATALOG = [
   { id: 'jeep', label: 'Classic Jeep', driveLabel: '4×4', kmhLabel: '119', defaultColor: 0xe05a1b },
@@ -72,6 +73,12 @@ async function loadGlb(loader, url, retries = 3) {
         if (res.status === 404) throw err;
         throw err;
       }
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        const err = new Error(`Missing GLB asset (HTML fallback) for ${url}`);
+        err.noRetry = true;
+        throw err;
+      }
       const buf = await res.arrayBuffer();
       validateSelfContainedGlb(buf, url);
       const baseDir = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
@@ -82,7 +89,7 @@ async function loadGlb(loader, url, retries = 3) {
       });
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(`Failed loading ${url}: ${err?.type || err}`);
-      if (err && err.status === 404) break;
+      if (err && (err.status === 404 || err.noRetry)) break;
       if (attempt < retries) {
         await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt)));
       }
@@ -1086,7 +1093,11 @@ export async function loadExtraVehicles(scene, { maxAniso = 2, isLowEnd = false,
         const gltf = await loadGlb(loader, spec.file);
         out[spec.id] = buildGlbVehicleAdapter(scene, spec, gltf, { maxAniso, isLowEnd, isMobile });
       } catch (err) {
-        console.warn(`Could not load vehicle ${spec.file}:`, err?.message || err);
+        if (spec.id === 'flagship') {
+          out[spec.id] = createProceduralFlagshipSuv(scene, spec, { isLowEnd, isMobile });
+        } else {
+          console.warn(`Could not load vehicle ${spec.file}:`, err?.message || err);
+        }
       }
       done++;
       if (onProgress) onProgress(done / glbSpecs.length, `Loading ${spec.label}…`);
