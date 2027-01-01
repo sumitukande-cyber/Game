@@ -14,7 +14,6 @@ bash scripts/generate-playstore-keystore.sh
 
 This creates `kashmir-rally-upload.jks` and prints:
 - Your **SHA-1** and **SHA-256** fingerprints
-- Your **Facebook Android Key Hash**
 - `kashmir-rally-upload.jks.base64.txt` for GitHub Secrets
 
 Back up `kashmir-rally-upload.jks` and its passwords somewhere safe (if you lose it, Play App Signing lets Google reset your upload key). **Delete** `kashmir-rally-upload.jks.base64.txt` after Step 2.
@@ -37,24 +36,11 @@ Download `kashmir-rally-release.aab` from the run artifacts!
 
 ---
 
-## 3. Finish Enabling Google (Gmail) & Facebook Login
-Google Sign-In is already provisioned in Firebase. To complete both providers for web + Android:
-
-### Google Sign-In
+## 3. Finish Enabling Google (Gmail) Login
 1. Open [Firebase Console](https://console.firebase.google.com/project/gen-lang-client-0967962015/authentication/providers).
-2. Confirm **Google** is enabled.
+2. Confirm **Google** is enabled and support email is set to `sannaavtr@gmail.com`.
 3. Under **Project Settings → Your apps → Add Android app**, register `com.kashmirrally.game` and paste the **SHA-1** and **SHA-256** printed by Step 1 (and after uploading to Play Console, also add Play App Signing's SHA-1/SHA-256).
-4. Under **Authentication → Settings → Authorized domains**, make sure your deployed web domain is listed.
-
-### Facebook Login
-1. Go to [Meta for Developers](https://developers.facebook.com/) → Create an App (**Consumer / Gaming**).
-2. Add **Facebook Login** and paste this **Valid OAuth Redirect URI**:
-   ```
-   https://gen-lang-client-0967962015.firebaseapp.com/__/auth/handler
-   ```
-3. Under **Settings → Basic → Android**, add package `com.kashmirrally.game` and paste the **Facebook Android Key Hash** from Step 1.
-4. Copy your **App ID** and **App Secret** into **Firebase Console → Authentication → Sign-in method → Facebook → Enable**.
-5. Switch your Meta app mode from **Development** to **Live** when ready for public players.
+4. Under **Authentication → Settings → Authorized domains**, make sure your deployed web domain and `localhost` are listed.
 
 ---
 

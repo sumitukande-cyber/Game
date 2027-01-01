@@ -2,7 +2,7 @@ const VALID_VEHICLES = ['jeep', 'pickup', 'flagship', 'buggy'];
 const VALID_RIMS = ['stock', 'matte', 'gold', 'crimson'];
 const VALID_SPOILERS = ['none', 'trail', 'rally'];
 const VALID_LIFTS = ['stock', 'trail2', 'exp4'];
-const VALID_PROVIDERS = ['google.com', 'facebook.com', 'other'];
+const VALID_PROVIDERS = ['google.com', 'other'];
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export function isValidFirebaseId(id) {
@@ -26,14 +26,12 @@ export function detectProviderId(user) {
   const providers = Array.isArray(user?.providerData) ? user.providerData : [];
   for (const p of providers) {
     if (p?.providerId === 'google.com') return 'google.com';
-    if (p?.providerId === 'facebook.com') return 'facebook.com';
   }
   return 'other';
 }
 
 export function providerDisplayName(providerId) {
   if (providerId === 'google.com') return 'Google';
-  if (providerId === 'facebook.com') return 'Facebook';
   return 'Account';
 }
 
@@ -195,7 +193,6 @@ export function mergeLocalAndCloudSave(localRaw, cloudRaw) {
     lift: Array.from(new Set([...local.ownedVisuals.lift, ...cloud.ownedVisuals.lift])).slice(0, 8),
   };
 
-  // Prefer cloud equipped visuals when cloud save exists (keeps cross-device look in sync)
   const visuals = {};
   for (const vid of VALID_VEHICLES) {
     visuals[vid] = {
@@ -206,7 +203,6 @@ export function mergeLocalAndCloudSave(localRaw, cloudRaw) {
   }
 
   const claimedMissions = { ...local.claimedMissions, ...cloud.claimedMissions };
-  // Enforce max 60 mission keys
   const trimmedMissions = {};
   for (const [k, v] of Object.entries(claimedMissions)) {
     if (Object.keys(trimmedMissions).length >= 60) break;
@@ -250,30 +246,25 @@ export function mergeLocalAndCloudSave(localRaw, cloudRaw) {
   };
 }
 
-export function formatAuthErrorMessage(err, providerLabel = 'Sign-in') {
+export function formatAuthErrorMessage(err, providerLabel = 'Google') {
   const code = err?.code || '';
   switch (code) {
     case 'auth/popup-closed-by-user':
-      return `${providerLabel} popup was closed before finishing.`;
+      return `${providerLabel} sign-in popup was closed before finishing.`;
     case 'auth/cancelled-popup-request':
       return 'Another sign-in popup is already open.';
     case 'auth/popup-blocked':
       return 'Popup blocked by browser. Allow popups and try again.';
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
-      if (providerLabel === 'Facebook') {
-        return 'Facebook Login needs your Meta App ID & Secret enabled in Firebase Console (Authentication → Sign-in method → Facebook). Google Sign-In works right now.';
-      }
-      return `${providerLabel} is not enabled yet in Firebase Console.`;
-    case 'auth/account-exists-with-different-credential':
-      return 'An account already exists with this email using a different sign-in provider. Please use that provider.';
+      return 'Google Sign-In is not enabled yet in Firebase Console (Authentication → Sign-in method → Google).';
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized in Firebase Console (Authentication → Settings → Authorized domains).';
     case 'auth/network-request-failed':
-      return 'Network error. Check your internet connection and retry.';
+      return 'Network or Google login frame blocked. Check your internet connection, allow popups/third-party frames, and try again in Chrome.';
     case 'auth/requires-recent-login':
       return 'Please sign in again briefly to confirm account deletion.';
     default:
-      return err?.message || `${providerLabel} failed. Please try again.`;
+      return err?.message || `${providerLabel} sign-in failed. Please try again.`;
   }
 }

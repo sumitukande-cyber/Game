@@ -179,7 +179,6 @@ import {
   subscribeAuth,
   getCurrentUser,
   signInWithGoogle,
-  signInWithFacebook,
   signOutPlayer,
   loadCloudSave,
   saveCloudProgressNow,
@@ -2604,7 +2603,7 @@ const selectVehicle=(id,playSfx=true)=>{
   if(garageOpen)renderGarage();
 };
 
-// ── Player Account (Google/Facebook) & Cloud Save Sync ──
+// ── Player Account (Google Sign-In) & Cloud Save Sync ──
 const accountBtnEl=$('accountBtn');
 const accountBtnAvatarEl=$('accountBtnAvatar');
 const accountBtnLabelEl=$('accountBtnLabel');
@@ -2613,7 +2612,6 @@ const accountCloseBtnEl=$('accountCloseBtn');
 const accountSignedOutEl=$('accountSignedOutView');
 const accountSignedInEl=$('accountSignedInView');
 const googleSignInBtnEl=$('googleSignInBtn');
-const facebookSignInBtnEl=$('facebookSignInBtn');
 const accountAvatarEl=$('accountAvatar');
 const accountInitialEl=$('accountInitial');
 const accountNameEl=$('accountName');
@@ -2706,34 +2704,44 @@ function renderAccountUI(user){
   setCloudSyncStatus(cloudSyncStatus);
 }
 
+let _syncInFlight=null;
+let _syncInFlightUid='';
 async function syncUserOnLogin(user){
   if(!user||!user.uid)return;
+  if(_syncInFlight&&_syncInFlightUid===user.uid)return _syncInFlight;
+  _syncInFlightUid=user.uid;
   setCloudSyncStatus('syncing');
-  try{
-    const cloudData=await loadCloudSave(user.uid);
-    const merged=mergeLocalAndCloudSave(getLocalSaveSnapshot(),cloudData);
-    replaceGarageState(garageState,merged.garageState);
-    levelProgress=replaceLevelProgress(merged.levelProgress);
-    if(merged.odometerKm>baseOdometerKm){
-      baseOdometerKm=merged.odometerKm;
-      lastSavedOdoKm=baseOdometerKm;
-      try{localStorage.setItem('kr_odometer_km',baseOdometerKm.toFixed(3))}catch(_){}
+  _syncInFlight=(async()=>{
+    try{
+      const cloudData=await loadCloudSave(user.uid);
+      const merged=mergeLocalAndCloudSave(getLocalSaveSnapshot(),cloudData);
+      replaceGarageState(garageState,merged.garageState);
+      levelProgress=replaceLevelProgress(merged.levelProgress);
+      if(merged.odometerKm>baseOdometerKm){
+        baseOdometerKm=merged.odometerKm;
+        lastSavedOdoKm=baseOdometerKm;
+        try{localStorage.setItem('kr_odometer_km',baseOdometerKm.toFixed(3))}catch(_){}
+      }
+      syncVehicleSpecsToQueries();
+      syncWalletDisplays();
+      renderLevelGrid();
+      syncLobbyVehicleUI();
+      updateLobbyInfo();
+      if(garageOpen)renderGarage();
+      if(merged.activeVehicleId!==activeVehicleId&&isVehicleOwned(garageState,merged.activeVehicleId)){
+        selectVehicle(merged.activeVehicleId,false);
+      }
+      await saveCloudProgressNow(user.uid,getLocalSaveSnapshot(),true);
+      setCloudSyncStatus('synced');
+    }catch(err){
+      console.warn('Cloud sync deferred:',err);
+      setCloudSyncStatus('error');
+    }finally{
+      _syncInFlight=null;
+      _syncInFlightUid='';
     }
-    syncVehicleSpecsToQueries();
-    syncWalletDisplays();
-    renderLevelGrid();
-    syncLobbyVehicleUI();
-    updateLobbyInfo();
-    if(garageOpen)renderGarage();
-    if(merged.activeVehicleId!==activeVehicleId&&isVehicleOwned(garageState,merged.activeVehicleId)){
-      selectVehicle(merged.activeVehicleId,false);
-    }
-    await saveCloudProgressNow(user.uid,getLocalSaveSnapshot(),true);
-    setCloudSyncStatus('synced');
-  }catch(err){
-    console.warn('Cloud sync deferred:',err);
-    setCloudSyncStatus('error');
-  }
+  })();
+  return _syncInFlight;
 }
 
 function openAccountModal(){
@@ -2750,24 +2758,21 @@ if(accountBtnEl)accountBtnEl.onclick=e=>{e.stopPropagation();audio.unlock();audi
 if(accountCloseBtnEl)accountCloseBtnEl.onclick=e=>{e.stopPropagation();closeAccountModal();};
 if(accountBackdropEl)accountBackdropEl.addEventListener('click',e=>{if(e.target===accountBackdropEl)closeAccountModal();});
 
-async function handleProviderSignIn(fn,label){
+async function handleGoogleSignIn(){
   if(googleSignInBtnEl)googleSignInBtnEl.disabled=true;
-  if(facebookSignInBtnEl)facebookSignInBtnEl.disabled=true;
-  setAccountMsg(`Connecting to ${label}…`,'info');
+  setAccountMsg('Connecting to Google…','info');
   try{
-    const user=await fn();
+    const user=await signInWithGoogle();
     renderAccountUI(user);
     await syncUserOnLogin(user);
-    setAccountMsg(`Signed in with ${label}. Progress synced to cloud!`,'ok');
+    setAccountMsg('Signed in with Google. Progress synced to cloud!','ok');
   }catch(err){
-    setAccountMsg(formatAuthErrorMessage(err,label),'err');
+    setAccountMsg(formatAuthErrorMessage(err,'Google'),'err');
   }finally{
     if(googleSignInBtnEl)googleSignInBtnEl.disabled=false;
-    if(facebookSignInBtnEl)facebookSignInBtnEl.disabled=false;
   }
 }
-if(googleSignInBtnEl)googleSignInBtnEl.onclick=e=>{e.stopPropagation();handleProviderSignIn(signInWithGoogle,'Google');};
-if(facebookSignInBtnEl)facebookSignInBtnEl.onclick=e=>{e.stopPropagation();handleProviderSignIn(signInWithFacebook,'Facebook');};
+if(googleSignInBtnEl)googleSignInBtnEl.onclick=e=>{e.stopPropagation();handleGoogleSignIn();};
 
 if(accountSyncBtnEl){
   accountSyncBtnEl.onclick=async e=>{

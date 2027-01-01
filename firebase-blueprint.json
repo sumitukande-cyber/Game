@@ -31,7 +31,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["google.com", "facebook.com", "other"],
+          "enum": ["google.com", "other"],
           "maxLength": 32,
           "description": "Primary sign-in provider identifier."
         },

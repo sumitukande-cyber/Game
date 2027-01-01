@@ -50,11 +50,6 @@ echo "=== Step 2/3: Copy These Fingerprints ==="
 echo "--- Firebase Android App (SHA-1 & SHA-256) ---"
 keytool -list -v -keystore "$KEYSTORE_FILE" -alias "$KEY_ALIAS" -storepass:env KR_KS_PASS | grep -E "SHA1:|SHA256:" || true
 
-if command -v openssl >/dev/null 2>&1; then
-  echo "--- Facebook Android Key Hash ---"
-  keytool -exportcert -alias "$KEY_ALIAS" -keystore "$KEYSTORE_FILE" -storepass:env KR_KS_PASS 2>/dev/null | openssl sha1 -binary | openssl base64
-fi
-
 B64_FILE="${KEYSTORE_FILE}.base64.txt"
 if base64 -w 0 "$KEYSTORE_FILE" >/dev/null 2>&1; then
   base64 -w 0 "$KEYSTORE_FILE" > "$B64_FILE"

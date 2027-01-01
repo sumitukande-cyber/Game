@@ -1273,11 +1273,6 @@ body.is-android #accountCard{
   color:#1f2329;
   border:1px solid rgba(255,255,255,0.9);
 }
-#facebookSignInBtn{
-  background:#1877f2;
-  color:#fff;
-  border:1px solid #358bf6;
-}
 #accountMsg{
   margin-top:11px;
   padding:8px 10px;

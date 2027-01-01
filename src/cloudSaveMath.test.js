@@ -89,8 +89,9 @@ test('mergeLocalAndCloudSave preserves highest progress and fastest times', () =
   assert.deepEqual(merged.levelProgress['2'], { stars: 3, bestTime: 61 });
 });
 
-test('formatAuthErrorMessage gives clear guidance for Facebook not enabled yet', () => {
-  const msg = formatAuthErrorMessage({ code: 'auth/operation-not-allowed' }, 'Facebook');
-  assert.match(msg, /Meta App ID/i);
-  assert.match(msg, /Firebase Console/i);
+test('formatAuthErrorMessage gives clear guidance for Google authorized domain and setup errors', () => {
+  const domainMsg = formatAuthErrorMessage({ code: 'auth/unauthorized-domain' }, 'Google');
+  assert.match(domainMsg, /Authorized domains/i);
+  const disabledMsg = formatAuthErrorMessage({ code: 'auth/operation-not-allowed' }, 'Google');
+  assert.match(disabledMsg, /Google Sign-In/i);
 });

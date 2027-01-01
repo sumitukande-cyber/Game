@@ -4,11 +4,13 @@ import {
   signOut,
   reauthenticateWithPopup,
   deleteUser,
+  browserPopupRedirectResolver,
 } from 'firebase/auth';
 import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   serverTimestamp,
 } from 'firebase/firestore';
@@ -16,14 +18,12 @@ import {
   auth,
   db,
   googleProvider,
-  facebookProvider,
   OperationType,
   handleFirestoreError,
 } from './firebase.js';
 import {
   sanitizeProfilePayload,
   sanitizeSavePayload,
-  detectProviderId,
 } from './cloudSaveMath.js';
 
 let _saveTimer = null;
@@ -38,13 +38,7 @@ export function getCurrentUser() {
 }
 
 export async function signInWithGoogle() {
-  const cred = await signInWithPopup(auth, googleProvider);
-  await upsertUserProfile(cred.user);
-  return cred.user;
-}
-
-export async function signInWithFacebook() {
-  const cred = await signInWithPopup(auth, facebookProvider);
+  const cred = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
   await upsertUserProfile(cred.user);
   return cred.user;
 }
@@ -66,17 +60,13 @@ export async function upsertUserProfile(user) {
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      await setDoc(
-        ref,
-        {
-          displayName: profile.displayName,
-          email: profile.email,
-          photoURL: profile.photoURL,
-          provider: profile.provider,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      await updateDoc(ref, {
+        displayName: profile.displayName,
+        email: profile.email,
+        photoURL: profile.photoURL,
+        provider: profile.provider,
+        updatedAt: serverTimestamp(),
+      });
     } else {
       await setDoc(ref, {
         ...profile,
@@ -109,18 +99,16 @@ export async function saveCloudProgressNow(uid, rawData, force = false) {
 
   const path = `saves/${uid}`;
   const ref = doc(db, 'saves', uid);
+  let op = OperationType.CREATE;
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
+      op = OperationType.UPDATE;
       const { ownerId: _ignoreOwner, ...mutableFields } = clean;
-      await setDoc(
-        ref,
-        {
-          ...mutableFields,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      await updateDoc(ref, {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
     } else {
       await setDoc(ref, {
         ...clean,
@@ -131,7 +119,7 @@ export async function saveCloudProgressNow(uid, rawData, force = false) {
     _lastSavedSig = sig;
     return true;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, op, path);
   }
 }
 
@@ -155,7 +143,6 @@ export async function deletePlayerAccountAndData(user) {
   if (!user?.uid) throw new Error('No signed-in account found.');
   const uid = user.uid;
 
-  // Delete Firestore data first while auth session is still active
   try {
     await deleteDoc(doc(db, 'saves', uid));
   } catch (error) {
@@ -177,9 +164,7 @@ export async function deletePlayerAccountAndData(user) {
     await deleteUser(user);
   } catch (err) {
     if (err?.code === 'auth/requires-recent-login') {
-      const providerId = detectProviderId(user);
-      const provider = providerId === 'facebook.com' ? facebookProvider : googleProvider;
-      await reauthenticateWithPopup(user, provider);
+      await reauthenticateWithPopup(user, googleProvider, browserPopupRedirectResolver);
       await deleteUser(user);
       return true;
     }

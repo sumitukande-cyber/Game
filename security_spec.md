@@ -6,7 +6,7 @@
 3. **Immutable Identity & Creation Timestamps**: `uid` / `ownerId` and `createdAt` cannot change after creation; `createdAt` must equal `request.time` on create; `updatedAt` must equal `request.time` on create and update.
 4. **Strict Key Allowlists**: Both `create` and `update` reject undeclared shadow fields via `hasOnly(...)` and `affectedKeys().hasOnly(...)`.
 5. **Bounded Types & Sizes**: All strings, numbers, arrays, and maps enforce strict type checks and hard upper bounds (e.g., `displayName <= 80`, `email <= 160`, `photoURL <= 512` HTTPS-only, `wallet` integer `0..100000000`, `odometerKm` number `0..10000000`, `ownedVehicles.size() <= 4` subset of known vehicles, `claimedMissions.size() <= 60`, `levelProgress.size() <= 30`).
-6. **Provider Compatibility**: Supports both Google (`google.com`) and Facebook (`facebook.com`) authenticated accounts (Facebook users may omit `email` or have `email_verified == false`), while always requiring `request.auth != null && request.auth.uid == userId`.
+6. **Provider Compatibility**: Supports Google (`google.com`) authenticated accounts, always requiring `request.auth != null && request.auth.uid == userId`.
 
 ## 2. Adversarial "Dirty Dozen" Payloads (Expected: `PERMISSION_DENIED`)
 1. Unauthenticated read of `/users/alice`: rejected by `isSignedIn()`.
