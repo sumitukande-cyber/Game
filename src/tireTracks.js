@@ -210,9 +210,10 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
 
       const prev = prevState[key];
       let stepDist = 0;
+      const minStep = isSkid ? 0.34 : 0.28;
       if (prev.valid) {
         stepDist = Math.hypot(wx - prev.cx, wz - prev.cz);
-        if (stepDist < 0.28) continue;
+        if (stepDist < minStep) continue;
         if (stepDist > 4.5) {
           // Reset cleanly on teleport/reset
           prev.valid = false;
@@ -220,7 +221,7 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
         }
       }
 
-      const wy = query.groundAt(wx, wz);
+      const wy = fastGroundAt(wx, wz);
       const isSnow = query.snowAt(wx, wz, wy);
       const surfName = vs.surface || (isSnow ? 'snow' : query.onRoadAt(wx, wz) ? 'road' : 'grass');
       const isMud = surfName === 'mud';

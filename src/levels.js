@@ -595,8 +595,8 @@ export function getLevelsForMap(mapId) {
   return LEVELS.filter((l) => (l.map || 'valley') === mapId);
 }
 
-// Temporarily unlock all maps, levels (1–20), and vehicles for testing
-export const TESTING_UNLOCK_ALL = true;
+// Strict sequential campaign & vehicle unlock progression
+export const TESTING_UNLOCK_ALL = false;
 
 export function isMapUnlocked(mapId, progress = {}) {
   if (TESTING_UNLOCK_ALL) return true;
@@ -718,25 +718,4 @@ export function saveLevelProgress(levelId, stars, timeUsed) {
   } catch {
     return {};
   }
-}
-
-export function replaceLevelProgress(nextData) {
-  const clean = {};
-  if (nextData && typeof nextData === 'object') {
-    for (const [k, v] of Object.entries(nextData)) {
-      if (!/^\d{1,3}$/.test(String(k)) || !v || typeof v !== 'object') continue;
-      clean[k] = {
-        stars: Math.max(0, Math.min(3, Math.floor(Number(v.stars) || 0))),
-        bestTime: Math.max(0, Number(v.bestTime) || 0),
-      };
-    }
-  }
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
-    }
-  } catch {
-    // Ignore storage quota errors safely
-  }
-  return clean;
 }

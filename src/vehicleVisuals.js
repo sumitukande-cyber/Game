@@ -33,9 +33,11 @@ function createSpoilerGroup(vehicleId, styleId, bodyScale = 1.0) {
       ? { y: 2.26, z: 0.78, w: 1.62 }
       : vehicleId === 'flagship'
         ? { y: 1.91, z: 2.12, w: 1.64 }
-        : vehicleId === 'buggy'
-          ? { y: 2.08, z: 1.18, w: 1.72 }
-          : { y: 2.34, z: 1.46, w: 1.56 };
+        : vehicleId === 'overlander'
+          ? { y: 1.96, z: 2.04, w: 1.66 }
+          : vehicleId === 'buggy'
+            ? { y: 2.08, z: 1.18, w: 1.72 }
+            : { y: 2.34, z: 1.46, w: 1.56 };
 
   group.position.set(0, cfg.y * bodyScale, cfg.z * bodyScale);
   group.scale.setScalar(bodyScale);
@@ -123,9 +125,14 @@ export function applyVehicleVisualTuning(car, vehicleId, visuals) {
 
   // 2. Wheel Rim PBR material tint/finish
   if (visuals.rims) {
+    const isCustomDarkStock = visuals.rims.id === 'stock' && car.defaultRimColor !== undefined;
+    const rimColorHex = isCustomDarkStock ? car.defaultRimColor : visuals.rims.color;
     const rimMats = collectRimMaterials(car);
     for (const m of rimMats) {
-      if (m.color) m.color.setHex(visuals.rims.color);
+      if (m.color) m.color.setHex(rimColorHex);
+      if (m.userData && m.userData.__isWheelRim && m.emissive) {
+        m.emissive.setHex(rimColorHex).multiplyScalar(isCustomDarkStock ? 0.30 : 0.58);
+      }
       if (typeof m.metalness === 'number') m.metalness = visuals.rims.metalness;
       if (typeof m.roughness === 'number') m.roughness = visuals.rims.roughness;
       m.needsUpdate = true;

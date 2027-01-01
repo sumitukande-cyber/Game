@@ -1246,11 +1246,12 @@ function stepSub(s, input, query, dt) {
   const vehPowerMult = query.powerMult !== undefined ? clamp(query.powerMult, 0.6, 2.5) : 1.0;
   const vehMassKg = query.massKg !== undefined ? clamp(query.massKg, 1100, 4200) : 1850;
   const massRatio = clamp(vehMassKg / 1850, 0.75, 1.85);
-  const massWeightMult = 1 + (massRatio - 1) * 0.42;
+  const massWeightMult = clamp(1 + (massRatio - 1) * 0.85, 0.74, 1.80);
   const effMass = VEHICLE_MASS * massWeightMult;
-  const effInertiaX = INERTIA_X * massWeightMult;
-  const effInertiaY = INERTIA_Y * (1 + (massRatio - 1) * 0.25);
-  const effInertiaZ = INERTIA_Z * massWeightMult;
+  const effInertiaX = INERTIA_X * clamp(1 + (massRatio - 1) * 1.15, 0.68, 2.25);
+  const effInertiaY = INERTIA_Y * clamp(1 + (massRatio - 1) * 1.65, 0.60, 2.80);
+  const effInertiaZ = INERTIA_Z * clamp(1 + (massRatio - 1) * 1.15, 0.68, 2.25);
+  const yawInertiaRatio = effInertiaY / INERTIA_Y;
   const effSpringK = SPRING_K * massWeightMult;
   const effBumpK = BUMP_K * massWeightMult;
   const effDamperBump = DAMPER_BUMP * massWeightMult;
@@ -1279,16 +1280,18 @@ function stepSub(s, input, query, dt) {
   const absTarget = Math.abs(targetClamped);
   const shapedTarget = Math.sign(targetClamped) * (0.44 * absTarget + 0.56 * Math.pow(absTarget, 1.55));
   const wantSteer = (shapedTarget * MAX_STEER_RAD) / (1 + speed * STEER_SPEED_ATTEN);
-  const steerSlew = Math.abs(wantSteer) >= Math.abs(s.steerRad)
+  const inertiaSteerScale = 1 / Math.pow(yawInertiaRatio, 0.35);
+  const steerSlew = (Math.abs(wantSteer) >= Math.abs(s.steerRad)
     ? STEER_SLEW_RATE / (1 + speed * 0.012)
-    : STEER_SLEW_RATE * 1.35;
+    : STEER_SLEW_RATE * 1.35) * inertiaSteerScale;
   s.steerRad += (wantSteer - s.steerRad) * Math.min(1, steerSlew * dt);
   s.wheelSteerRad = -s.steerRad; // rotate around +Y so left input turns front wheels toward -X
   s.st = clamp(s.steerRad / MAX_STEER_RAD, -1, 1);
 
-  // Smooth progressive throttle spool: brisk 1st-gear bite, progressive upper-gear build-up
+  // Smooth progressive throttle spool: weighted momentum build-up scaled by vehicle mass (lighter revs brisker)
   if (gas && s.hitStun <= 0) {
-    s.throttleSmooth = Math.min(1.0, (s.throttleSmooth || 0) + dt * 3.0);
+    const spoolRate = 1.45 / Math.pow(massWeightMult, 0.42);
+    s.throttleSmooth = Math.min(1.0, (s.throttleSmooth || 0) + dt * spoolRate);
   } else {
     s.throttleSmooth = Math.max(0.0, (s.throttleSmooth || 0) - dt * 8.5);
   }
@@ -1367,13 +1370,14 @@ function stepSub(s, input, query, dt) {
   s.slopeSin = sinFwd;
   const cliffDriveFactor = sinFwd > 0.58 ? clamp(1 - (sinFwd - 0.58) / 0.14, 0.04, 1.0) : 1.0;
   const lagMult = s.waterEntryLag > 0 ? 1.0 - clamp(s.waterEntryLag * 0.85, 0, 0.78) : 1.0;
-  // Progressive multi-gear torque curve: strong 4x4 low-end launch & hill climb, gradual speed build through higher gears
-  const throttleRamp = 0.78 + 0.22 * (s.throttleSmooth || 0);
-  const gearProgress = clamp((Math.abs(fwdSpeed) - 7.5) / Math.max(8, vehMaxSpeedMs - 7.5), 0, 1);
-  const torqueCurve = 0.96 - 0.58 * Math.pow(gearProgress, 0.78);
-  const lowEndTorqueBoost = 1 + Math.max(0, vehPowerMult - 1.25) * 0.45 * (1 - gearProgress);
-  const hillAssist = sinFwd > 0.12 ? 1.0 + clamp(sinFwd * 0.95, 0, 0.52) : 1.0;
-  const engineForceWheel = 10400 * massWeightMult * lowEndTorqueBoost * throttleRamp * torqueCurve * hillAssist * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
+  // Progressive multi-gear torque curve: realistic weighted build-up through gears without canceling vehicle mass
+  const throttleRamp = 0.50 + 0.50 * (s.throttleSmooth || 0);
+  const gearProgress = clamp((Math.abs(fwdSpeed) - 4.5) / Math.max(8, vehMaxSpeedMs - 4.5), 0, 1);
+  const torqueCurve = 1.00 - 0.42 * Math.pow(gearProgress, 0.90);
+  const lowEndTorqueBoost = 1 + Math.max(0, vehPowerMult - 1.25) * (massRatio > 1.1 ? 1.05 : 0.12) * (1 - gearProgress * 0.65);
+  const hillAssist = sinFwd > 0.12 ? 1.0 + clamp(sinFwd * 1.95, 0, 1.15) : 1.0;
+  const engineMassFactor = Math.pow(massWeightMult, 0.20);
+  const engineForceWheel = 7600 * engineMassFactor * lowEndTorqueBoost * throttleRamp * torqueCurve * hillAssist * vehPowerMult * waterInfo.engineMult * cliffDriveFactor * lagMult;
 
   // === Reference Code 1 four-wheel spring-damper suspension loop ===
   const eps = 0.26;
@@ -1590,9 +1594,11 @@ function stepSub(s, input, query, dt) {
       const spdNorm = clamp(Math.abs(fwdSpeed) / 10.5, 0.0, 1.0);
       const steerDirSign = fwdSpeed >= -0.4 ? 1 : -1;
       const movingOrGas = Math.abs(fwdSpeed) > 0.35 || !!gas;
-      const targetYawVel = -steerRatio * steerDirSign * (1.76 * spdNorm + (movingOrGas ? 0.24 : 0)) / (1 + Math.abs(fwdSpeed) * 0.011);
-      const yawAssistTorque = (targetYawVel - s.angVel.y) * effInertiaY * 5.8 * steerDemand;
-      _tLocal.y += clamp(yawAssistTorque, -24000 * massWeightMult, 24000 * massWeightMult);
+      const targetYawVel = -steerRatio * steerDirSign * (1.76 * spdNorm + (movingOrGas ? 0.24 : 0)) / ((1 + Math.abs(fwdSpeed) * 0.011) * Math.pow(yawInertiaRatio, 0.34));
+      const yawRespGain = 5.8 / Math.pow(yawInertiaRatio, 0.92);
+      const yawTorqueCap = 24000 * Math.pow(yawInertiaRatio, 0.04);
+      const yawAssistTorque = (targetYawVel - s.angVel.y) * effInertiaY * yawRespGain * steerDemand;
+      _tLocal.y += clamp(yawAssistTorque, -yawTorqueCap, yawTorqueCap);
     }
     // Gentle pitch/roll damping keeps fast high-speed turns silky and level
     _tLocal.x -= s.angVel.x * effInertiaX * 1.4;

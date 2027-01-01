@@ -191,8 +191,8 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
   // Rear wheels always lead the roostertail; include fronts during strong slip, mud, snow, or splashing
   const includeFront = slip > 0.26 || surface === 'mud' || surface === 'snow' || inWater;
   const wheels = p.wheels;
-  const maxDust = Math.max(1, Math.round(7 * qMult));
-  const maxClods = Math.max(2, Math.round(12 * qMult));
+  const maxDust = Math.max(1, Math.round(5 * qMult));
+  const maxClods = Math.max(2, Math.round(8 * qMult));
 
   const dustRate = prof.dustRate * intensity * qMult;
   const clodRate = prof.clodRate * intensity * qMult;
@@ -222,7 +222,7 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
     const wIdx = state.wheelToggle++;
     const w = pickWheel(wIdx);
     const sideBias = (wIdx % 2 === 0 ? -1 : 1);
-    const gy = groundAt ? groundAt(w.x, w.z) : (w.y || 0);
+    const gy = Number.isFinite(w.y) ? w.y : (groundAt ? groundAt(w.x, w.z) : 0);
     const latOff = (randFn() - 0.5) * 0.42 + sideBias * 0.08;
     const sx = w.x + backX * (0.34 + randFn() * 0.24) + rx * latOff;
     const sz = w.z + backZ * (0.34 + randFn() * 0.24) + rz * latOff;
@@ -269,7 +269,7 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
     const wIdx = state.wheelToggle++;
     const w = pickWheel(wIdx);
     const sideBias = (wIdx % 2 === 0 ? -1 : 1);
-    const gy = groundAt ? groundAt(w.x, w.z) : (w.y || 0);
+    const gy = Number.isFinite(w.y) ? w.y : (groundAt ? groundAt(w.x, w.z) : 0);
     const latOff = (randFn() - 0.5) * 0.54 + sideBias * 0.12;
     const sx = w.x + backX * (0.48 + randFn() * 0.36) + rx * latOff;
     const sz = w.z + backZ * (0.48 + randFn() * 0.36) + rz * latOff;

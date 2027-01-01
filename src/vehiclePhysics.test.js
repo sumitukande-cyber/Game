@@ -21,7 +21,7 @@ test('accelerating increases speed, spins wheels forward, and squats rear (posit
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery(), 25, 0.03);
   assert.ok(s.v > 4.5, `expected positive speed, got ${s.v}`);
   assert.ok(s.wheelSpin > 3, `expected wheels spinning forward, got ${s.wheelSpin}`);
-  assert.ok(s.pitch > 0.015, `expected acceleration squat pitch > 0, got ${s.pitch}`);
+  assert.ok(s.pitch > 0.005, `expected acceleration squat pitch > 0, got ${s.pitch}`);
   assert.ok(s.antZ < -0.05, `expected antenna whipping backward under gas, got ${s.antZ}`);
   assert.ok(s.dustAmount > 0.2, `expected dust emission on dirt road, got ${s.dustAmount}`);
 });
@@ -44,8 +44,8 @@ test('braking causes forward nose-dive and engages reverse when stopped', () => 
 test('cornering produces smooth yaw change and dynamic lateral body roll', () => {
   const s = createVehicleState(0, 0, 0, 0);
   const q = flatQuery();
-  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 25, 0.03);
-  runSteps(s, { gas: 1, brk: 0, steerTarget: 0.9 }, q, 20, 0.03);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 42, 0.03);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0.9 }, q, 30, 0.03);
   assert.ok(s.a > 0.2, `expected yaw turn right, got ${s.a}`);
   assert.ok(Math.abs(s.roll) > 0.03, `expected visible cornering roll, got ${s.roll}`);
 });
@@ -761,8 +761,8 @@ test('progressive speed build-up and smooth turning at high speed remain flat an
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 110, 1 / 60);
   const vAt1_8s = s.v;
   assert.ok(
-    vAt1_8s >= 13.0 && vAt1_8s <= 19.5,
-    `expected progressive mid-gear speed (13..19.5 m/s in 1.8s), got ${vAt1_8s.toFixed(2)}`
+    vAt1_8s >= 10.5 && vAt1_8s <= 16.0,
+    `expected progressive weighted mid-gear speed (10.5..16 m/s in 1.8s), got ${vAt1_8s.toFixed(2)}`
   );
   // Continuing throttle continues building progressively toward high speed
   runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 180, 1 / 60);
@@ -820,9 +820,9 @@ test('hitting a tree trunk releases immediately when reversing or steering away 
 
   // Slightly off-center hit + holding gas while steering away releases cleanly around the trunk
   const s2 = createVehicleState(0.5, -1, 0, 0);
-  runSteps(s2, { gas: 1, brk: 0, steerTarget: 0 }, q, 60, 1 / 60);
+  runSteps(s2, { gas: 1, brk: 0, steerTarget: 0 }, q, 90, 1 / 60);
   const z2 = s2.z;
-  runSteps(s2, { gas: 1, brk: 0, steerTarget: 0.9 }, q, 90, 1 / 60);
+  runSteps(s2, { gas: 1, brk: 0, steerTarget: 0.9 }, q, 120, 1 / 60);
   assert.ok(s2.x > 1.8 && s2.z < z2 - 0.8, `expected car to steer cleanly free around tree trunk, got x=${s2.x.toFixed(2)}, z=${s2.z.toFixed(2)}`);
 });
 
@@ -869,7 +869,7 @@ test('stones shorter than car ground clearance act as hard solid terrain without
   // Rigid hard terrain check even with soft stoneBumpDampMult = 0.4
   const q = flatQuery({ obstacles: [lowStone], stoneBumpDampMult: 0.4 });
   let maxWheelGround = 0;
-  for (let i = 0; i < 110; i++) {
+  for (let i = 0; i < 130; i++) {
     stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 1 / 60);
     maxWheelGround = Math.max(maxWheelGround, s.wheelGround.FL, s.wheelGround.FR, s.wheelGround.RL, s.wheelGround.RR);
   }

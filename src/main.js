@@ -128,7 +128,6 @@ import {
   formatTime,
   loadLevelProgress,
   saveLevelProgress,
-  replaceLevelProgress,
 } from './levels.js';
 import { createDenseForestMap } from './denseForestMap.js';
 import {
@@ -141,7 +140,6 @@ import { resolvePedalKind, resolvePedalInputs } from './pedalInput.js';
 import { LARGE_ROCK_MIN_RADIUS } from './materialPhysics.js';
 import {
   loadGarageState,
-  replaceGarageState,
   isVehicleOwned,
   getVehicleVisuals,
   resolveVehicleSpecs,
@@ -161,23 +159,6 @@ import {
   MAX_UPGRADE_LEVEL,
 } from './garage.js';
 import { applyVehicleVisualTuning } from './vehicleVisuals.js';
-import {
-  subscribeAuth,
-  getCurrentUser,
-  signInWithGoogle,
-  signOutPlayer,
-  loadCloudSave,
-  saveCloudProgressNow,
-  scheduleCloudSave,
-  deletePlayerAccountAndData,
-} from './cloudAuth.js';
-import {
-  mergeLocalAndCloudSave,
-  isSafeHttpsUrl,
-  detectProviderId,
-  providerDisplayName,
-  formatAuthErrorMessage,
-} from './cloudSaveMath.js';
 import { createAdManager } from './adManager.js';
 
 const T=THREE,$=id=>document.getElementById(id);
@@ -1718,6 +1699,8 @@ let run=false,drag=null,gas=0,brk=0,L=0,R=0,msg=0,camPos=new T.Vector3(0,12,145)
 const _want=new T.Vector3();
 const _lookTarget=new T.Vector3();
 const _chasePose={camX:0,camY:0,camZ:0,lookX:0,lookY:0,lookZ:0,fov:55};
+let _driftCamDirX=0,_driftCamDirZ=-1,_driftCamDirValid=false;
+let _visBodyRoll=0,_visBodyPitch=0,_visDriftFactor=0;
 const _crashPose={camX:0,camY:0,camZ:0,lookX:0,lookY:0,lookZ:0,fov:55,active:false,blend:0};
 let wrecked=false,wreckTimer=0,hitVigAmt=0,carWetness=0,carMud=0.16,_lastCarWet=-1,_lastCarMud=-1;
 let inLobby=true,lobbyAngle=0.55,lobbyTargetAngle=0.55,lobbyPitch=0.22,lobbyDrag=null;
@@ -1927,7 +1910,8 @@ function renderGarage(){
   if(garagePlayBtn)garagePlayBtn.textContent=owned?'Race':`Unlock · ${formatCoins(base.unlockPrice||BUGGY_UNLOCK_PRICE)}`;
   if(garageLockBannerEl)garageLockBannerEl.classList.toggle('hidden',owned);
   if(garageLockTextEl&&!owned){
-    garageLockTextEl.textContent=`High-Power ${base.driveLabel} ${base.label} — ${base.baseSpeedKmh} km/h stock (up to ${base.maxSpeedKmh} km/h), ${base.powerMult.toFixed(2)}× power, lighter ${base.massKg} kg chassis.`;
+    const chassisNote=base.id==='overlander'?`tall-clearance ${base.massKg} kg expedition SUV`:base.id==='flagship'?`reinforced ${base.massKg} kg SUV chassis`:base.id==='pickup'?`tough ${base.massKg} kg 4×4 frame`:`lighter ${base.massKg} kg chassis`;
+    garageLockTextEl.textContent=`${base.driveLabel} ${base.label} — ${base.baseSpeedKmh} km/h stock (up to ${base.maxSpeedKmh} km/h), ${base.powerMult.toFixed(2)}× power, ${chassisNote}.`;
   }
   if(garageUnlockBtn&&!owned){
     const canAffordUnlock=garageState.wallet>=base.unlockPrice;
@@ -1957,7 +1941,7 @@ function renderGarage(){
       row.className='upgRow';
       let statSummary=def.shortDesc;
       if(key==='engine'){
-        const speedArr=activeVehicleId==='buggy'?def.speedStepsBuggy:(activeVehicleId==='flagship'?def.speedStepsFlagship:def.speedStepsStandard);
+        const speedArr=activeVehicleId==='buggy'?def.speedStepsBuggy:(activeVehicleId==='overlander'?def.speedStepsOverlander:(activeVehicleId==='flagship'?def.speedStepsFlagship:def.speedStepsStandard));
         const nextKmh=isMax?specs.maxSpeedKmh:speedArr[curLv+1];
         statSummary=isMax?`Top speed maxed at ${specs.maxSpeedKmh} km/h`:`${specs.maxSpeedKmh} → ${nextKmh} km/h & stronger torque`;
       }else if(key==='armor'){
@@ -1983,7 +1967,7 @@ function renderGarage(){
           audio.unlock();
           audio.playSwitchClick();
           triggerBtnShake(btn);
-          setGarageMsg(`Unlock ${base.label} (${formatCoins(base.unlockPrice)}) first, or switch to Jeep/Pickup.`,true);
+          setGarageMsg(`Unlock ${base.label} (${formatCoins(base.unlockPrice)}) first, or switch to Classic Jeep.`,true);
         };
       }else if(isMax){
         btn.textContent='MAX';
@@ -2002,7 +1986,6 @@ function renderGarage(){
             syncLobbyVehicleUI();
             updateLobbyInfo();
             renderGarage();
-            queueCloudSync();
             setGarageMsg(`${def.label} upgraded to LV ${res.newLevel}!`);
           }else if(res.reason==='funds'){
             audio.playSwitchClick();
@@ -2043,7 +2026,7 @@ function renderGarage(){
           if(!owned){
             audio.playSwitchClick();
             triggerBtnShake(btn);
-            setGarageMsg(`Unlock ${base.label} (${formatCoins(base.unlockPrice)}) first, or switch to Jeep/Pickup.`,true);
+            setGarageMsg(`Unlock ${base.label} (${formatCoins(base.unlockPrice)}) first, or switch to Classic Jeep.`,true);
             return;
           }
           const res=purchaseOrEquipVisual(garageState,activeVehicleId,slot,opt.id);
@@ -2052,7 +2035,6 @@ function renderGarage(){
             applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
             syncVehicleSpecsToQueries();
             renderGarage();
-            queueCloudSync();
             setGarageMsg(res.bought?`Installed ${opt.label}!`:`Equipped ${opt.label}.`);
           }else if(res.reason==='funds'){
             audio.playSwitchClick();
@@ -2098,7 +2080,6 @@ if(garagePlayBtn){
         syncLobbyVehicleUI();
         updateLobbyInfo();
         renderGarage();
-        queueCloudSync();
         setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
       }else if(res.reason==='funds'){
         triggerBtnShake(garagePlayBtn);
@@ -2121,7 +2102,6 @@ if(garageUnlockBtn){
       syncLobbyVehicleUI();
       updateLobbyInfo();
       renderGarage();
-      queueCloudSync();
       setGarageMsg(`${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'Vehicle'} unlocked! Ready to race.`);
     }else if(res.reason==='funds'){
       audio.playSwitchClick();
@@ -2278,7 +2258,7 @@ function reset(){
   wrecked=false;wreckTimer=0;hitVigAmt=0;_lastCarWet=-1;_lastCarMud=-1;
   resetCrashDirector(crashDirector,{reducedMotion:prefersReducedMotion});
   _prevCrashMode=CRASH_MODES.NONE;
-  _wasCrashCamActive=false;_prevCamCarValid=false;
+  _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;_visBodyRoll=0;_visBodyPitch=0;_visDriftFactor=0;
   syncCinemaUi();
   cpIndex=0;cpVisited.clear();levelTimeLeft=currentLevel.timeLimit;levelComplete=false;timeUp=false;
   missionState=createMissionState(currentLevel);
@@ -2335,7 +2315,7 @@ function recoverVehicle(){
   msg=2;$('dist').textContent='Recovered to road';
   camPos.set(vs.x-Math.sin(heading)*10,vs.y+5,vs.z+Math.cos(heading)*10);
   _lookTarget.set(vs.x+Math.sin(heading)*5.2,vs.y+1.55,vs.z-Math.cos(heading)*5.2);
-  _wasCrashCamActive=false;_prevCamCarValid=false;
+  _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;_visBodyRoll=0;_visBodyPitch=0;_visDriftFactor=0;
   drawMap(true,performance.now());
 }
 function resetLobbyCarPose(){
@@ -2388,7 +2368,8 @@ function startLevel(id,opts={}){
   if(!isVehicleOwned(garageState,activeVehicleId)){
     openLobby();
     setGarageOpen(true);
-    setGarageMsg(`Unlock ${(VEHICLE_BASE_SPECS[activeVehicleId]||{}).label||'this car'} (${formatCoins(BUGGY_UNLOCK_PRICE)}) or switch to Jeep/Pickup.`,true);
+    const lockedSpec=VEHICLE_BASE_SPECS[activeVehicleId]||VEHICLE_BASE_SPECS.jeep;
+    setGarageMsg(`Unlock ${lockedSpec.label||'this car'} (${formatCoins(lockedSpec.unlockPrice||BUGGY_UNLOCK_PRICE)}) or switch to Classic Jeep.`,true);
     return;
   }
   const targetId=(opts.forceUnlock||isLevelUnlocked(id,levelProgress))?id:getHighestUnlockedLevel(levelProgress);
@@ -2508,8 +2489,13 @@ const syncLobbyVehicleUI=()=>{
     const locked=!isVehicleOwned(garageState,vid);
     b.classList.toggle('active',isAct);
     b.classList.toggle('locked',locked);
-    if(vid==='buggy'){
-      b.textContent=locked?`Buggy · 18.5k`:'Buggy';
+    const vehShort={jeep:'Jeep',pickup:'Pickup',flagship:'Flagship',buggy:'Buggy',overlander:'Overlander'}[vid]||vid;
+    const specForBtn=VEHICLE_BASE_SPECS[vid];
+    if(locked&&specForBtn&&specForBtn.unlockPrice>0){
+      const kLabel=(specForBtn.unlockPrice/1000).toFixed(specForBtn.unlockPrice%1000===0?0:1)+'k';
+      b.textContent=`${vehShort} · ${kLabel}`;
+    }else{
+      b.textContent=vehShort;
     }
   });
   const drvEl=$('lobbyDriveVal'),kmhEl=$('lobbyKmhVal');
@@ -2543,7 +2529,6 @@ const selectVehicle=(id,playSfx=true)=>{
   syncVehicleSpecsToQueries();
   if(isVehicleOwned(garageState,id)){
     try{localStorage.setItem('kr_vehicle',id)}catch(_){}
-    queueCloudSync();
   }
   if(playSfx){audio.unlock();audio.playSwitchClick();}
   syncLobbyVehicleUI();
@@ -2551,251 +2536,6 @@ const selectVehicle=(id,playSfx=true)=>{
   if(garageOpen)renderGarage();
 };
 
-// ── Player Account (Google Sign-In) & Cloud Save Sync ──
-const accountBtnEl=$('accountBtn');
-const accountBtnAvatarEl=$('accountBtnAvatar');
-const accountBtnLabelEl=$('accountBtnLabel');
-const accountBackdropEl=$('accountBackdrop');
-const accountCloseBtnEl=$('accountCloseBtn');
-const accountSignedOutEl=$('accountSignedOutView');
-const accountSignedInEl=$('accountSignedInView');
-const googleSignInBtnEl=$('googleSignInBtn');
-const accountAvatarEl=$('accountAvatar');
-const accountInitialEl=$('accountInitial');
-const accountNameEl=$('accountName');
-const accountEmailEl=$('accountEmail');
-const accountProviderLineEl=$('accountProviderLine');
-const accountSyncBtnEl=$('accountSyncBtn');
-const accountSignOutBtnEl=$('accountSignOutBtn');
-const accountDeleteBtnEl=$('accountDeleteBtn');
-const accountDeleteConfirmEl=$('accountDeleteConfirm');
-const accountDeleteCancelBtnEl=$('accountDeleteCancelBtn');
-const accountDeleteYesBtnEl=$('accountDeleteYesBtn');
-const accountMsgEl=$('accountMsg');
-let activeCloudUser=null;
-let cloudSyncStatus='idle';
-
-function getLocalSaveSnapshot(){
-  const curOdo=(typeof baseOdometerKm==='number'?baseOdometerKm:0)+((vs&&vs.odometerM>0)?vs.odometerM/1000:0);
-  return {
-    garageState,
-    activeVehicleId,
-    odometerKm:curOdo,
-    levelProgress,
-  };
-}
-
-function setAccountMsg(text,tone='info'){
-  if(!accountMsgEl)return;
-  if(!text){
-    accountMsgEl.textContent='';
-    accountMsgEl.className='hidden';
-    return;
-  }
-  accountMsgEl.textContent=text;
-  accountMsgEl.className=tone==='err'?'err':tone==='ok'?'ok':'';
-}
-
-function setCloudSyncStatus(status){
-  cloudSyncStatus=status;
-  if(accountBtnEl){
-    accountBtnEl.classList.toggle('sync-error',status==='error');
-  }
-  if(accountProviderLineEl&&activeCloudUser){
-    const prov=providerDisplayName(detectProviderId(activeCloudUser));
-    const tag=status==='syncing'?'SYNCING…':status==='error'?'OFFLINE · SAVED LOCALLY':'CLOUD SYNCED';
-    accountProviderLineEl.textContent=`${prov} · ${tag}`;
-  }
-}
-
-function queueCloudSync(){
-  if(!activeCloudUser||!activeCloudUser.uid)return;
-  scheduleCloudSave(()=>activeCloudUser&&activeCloudUser.uid,getLocalSaveSnapshot,setCloudSyncStatus,1500);
-}
-
-function renderAccountUI(user){
-  activeCloudUser=user||null;
-  if(accountBtnEl)accountBtnEl.classList.toggle('signed-in',Boolean(user));
-  if(!user){
-    if(accountBtnLabelEl)accountBtnLabelEl.textContent='Sign In';
-    if(accountBtnAvatarEl){accountBtnAvatarEl.style.display='none';accountBtnAvatarEl.removeAttribute('src');}
-    if(accountSignedOutEl)accountSignedOutEl.classList.remove('hidden');
-    if(accountSignedInEl)accountSignedInEl.classList.add('hidden');
-    if(accountDeleteConfirmEl)accountDeleteConfirmEl.classList.add('hidden');
-    return;
-  }
-  const safeName=String(user.displayName||user.email||'Driver').trim();
-  const shortName=safeName.split(/\s+/)[0].slice(0,12)||'Driver';
-  if(accountBtnLabelEl)accountBtnLabelEl.textContent=shortName;
-  const safePhoto=isSafeHttpsUrl(user.photoURL)?user.photoURL:'';
-  if(accountBtnAvatarEl){
-    if(safePhoto){accountBtnAvatarEl.src=safePhoto;accountBtnAvatarEl.style.display='block';}
-    else{accountBtnAvatarEl.style.display='none';accountBtnAvatarEl.removeAttribute('src');}
-  }
-  if(accountAvatarEl&&accountInitialEl){
-    if(safePhoto){
-      accountAvatarEl.src=safePhoto;
-      accountAvatarEl.style.display='block';
-      accountInitialEl.style.display='none';
-    }else{
-      accountAvatarEl.style.display='none';
-      accountAvatarEl.removeAttribute('src');
-      accountInitialEl.style.display='flex';
-      accountInitialEl.textContent=(safeName[0]||'D').toUpperCase();
-    }
-  }
-  if(accountNameEl)accountNameEl.textContent=safeName;
-  if(accountEmailEl)accountEmailEl.textContent=user.email||'No email shared';
-  if(accountSignedOutEl)accountSignedOutEl.classList.add('hidden');
-  if(accountSignedInEl)accountSignedInEl.classList.remove('hidden');
-  if(accountDeleteConfirmEl)accountDeleteConfirmEl.classList.add('hidden');
-  setCloudSyncStatus(cloudSyncStatus);
-}
-
-let _syncInFlight=null;
-let _syncInFlightUid='';
-async function syncUserOnLogin(user){
-  if(!user||!user.uid)return;
-  if(_syncInFlight&&_syncInFlightUid===user.uid)return _syncInFlight;
-  _syncInFlightUid=user.uid;
-  setCloudSyncStatus('syncing');
-  _syncInFlight=(async()=>{
-    try{
-      const cloudData=await loadCloudSave(user.uid);
-      const merged=mergeLocalAndCloudSave(getLocalSaveSnapshot(),cloudData);
-      replaceGarageState(garageState,merged.garageState);
-      levelProgress=replaceLevelProgress(merged.levelProgress);
-      if(merged.odometerKm>baseOdometerKm){
-        baseOdometerKm=merged.odometerKm;
-        lastSavedOdoKm=baseOdometerKm;
-        try{localStorage.setItem('kr_odometer_km',baseOdometerKm.toFixed(3))}catch(_){}
-      }
-      syncVehicleSpecsToQueries();
-      syncWalletDisplays();
-      renderLevelGrid();
-      syncLobbyVehicleUI();
-      updateLobbyInfo();
-      if(garageOpen)renderGarage();
-      if(merged.activeVehicleId!==activeVehicleId&&isVehicleOwned(garageState,merged.activeVehicleId)){
-        selectVehicle(merged.activeVehicleId,false);
-      }
-      await saveCloudProgressNow(user.uid,getLocalSaveSnapshot(),true);
-      setCloudSyncStatus('synced');
-    }catch(err){
-      console.warn('Cloud sync deferred:',err);
-      setCloudSyncStatus('error');
-    }finally{
-      _syncInFlight=null;
-      _syncInFlightUid='';
-    }
-  })();
-  return _syncInFlight;
-}
-
-function openAccountModal(){
-  if(!accountBackdropEl)return;
-  setAccountMsg('');
-  accountBackdropEl.classList.remove('hidden');
-}
-function closeAccountModal(){
-  if(!accountBackdropEl)return;
-  accountBackdropEl.classList.add('hidden');
-  if(accountDeleteConfirmEl)accountDeleteConfirmEl.classList.add('hidden');
-}
-if(accountBtnEl)accountBtnEl.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();openAccountModal();};
-if(accountCloseBtnEl)accountCloseBtnEl.onclick=e=>{e.stopPropagation();closeAccountModal();};
-if(accountBackdropEl)accountBackdropEl.addEventListener('click',e=>{if(e.target===accountBackdropEl)closeAccountModal();});
-
-async function handleGoogleSignIn(){
-  if(googleSignInBtnEl)googleSignInBtnEl.disabled=true;
-  setAccountMsg('Connecting to Google…','info');
-  try{
-    const user=await signInWithGoogle();
-    renderAccountUI(user);
-    await syncUserOnLogin(user);
-    setAccountMsg('Signed in with Google. Progress synced to cloud!','ok');
-  }catch(err){
-    setAccountMsg(formatAuthErrorMessage(err,'Google'),'err');
-  }finally{
-    if(googleSignInBtnEl)googleSignInBtnEl.disabled=false;
-  }
-}
-if(googleSignInBtnEl)googleSignInBtnEl.onclick=e=>{e.stopPropagation();handleGoogleSignIn();};
-
-if(accountSyncBtnEl){
-  accountSyncBtnEl.onclick=async e=>{
-    e.stopPropagation();
-    const user=getCurrentUser();
-    if(!user)return;
-    accountSyncBtnEl.disabled=true;
-    setAccountMsg('Syncing save data…','info');
-    try{
-      await syncUserOnLogin(user);
-      setAccountMsg('Cloud save is up to date!','ok');
-    }catch(err){
-      setAccountMsg(formatAuthErrorMessage(err,'Cloud sync'),'err');
-    }finally{
-      accountSyncBtnEl.disabled=false;
-    }
-  };
-}
-if(accountSignOutBtnEl){
-  accountSignOutBtnEl.onclick=async e=>{
-    e.stopPropagation();
-    try{
-      await signOutPlayer();
-      setAccountMsg('Signed out. Local progress stays on this device.','ok');
-    }catch(err){
-      setAccountMsg(formatAuthErrorMessage(err,'Sign out'),'err');
-    }
-  };
-}
-if(accountDeleteBtnEl&&accountDeleteConfirmEl){
-  accountDeleteBtnEl.onclick=e=>{e.stopPropagation();accountDeleteConfirmEl.classList.remove('hidden');};
-}
-if(accountDeleteCancelBtnEl&&accountDeleteConfirmEl){
-  accountDeleteCancelBtnEl.onclick=e=>{e.stopPropagation();accountDeleteConfirmEl.classList.add('hidden');};
-}
-if(accountDeleteYesBtnEl){
-  accountDeleteYesBtnEl.onclick=async e=>{
-    e.stopPropagation();
-    const user=getCurrentUser();
-    if(!user)return;
-    accountDeleteYesBtnEl.disabled=true;
-    setAccountMsg('Deleting account and cloud data…','info');
-    try{
-      await deletePlayerAccountAndData(user);
-      try{
-        localStorage.removeItem('kashmir_rally_garage_v1');
-        localStorage.removeItem('kashmir_rally_progress_v1');
-        localStorage.removeItem('kr_odometer_km');
-        localStorage.removeItem('kr_vehicle');
-      }catch(_){}
-      replaceGarageState(garageState,null);
-      levelProgress=replaceLevelProgress({});
-      baseOdometerKm=0;
-      lastSavedOdoKm=0;
-      syncVehicleSpecsToQueries();
-      syncWalletDisplays();
-      renderLevelGrid();
-      syncLobbyVehicleUI();
-      updateLobbyInfo();
-      if(garageOpen)renderGarage();
-      setAccountMsg('Your account and all saved data have been permanently deleted.','ok');
-    }catch(err){
-      setAccountMsg(formatAuthErrorMessage(err,'Account deletion'),'err');
-    }finally{
-      accountDeleteYesBtnEl.disabled=false;
-    }
-  };
-}
-
-subscribeAuth(user=>{
-  renderAccountUI(user);
-  if(user&&user.uid){
-    syncUserOnLogin(user);
-  }
-});
 document.querySelectorAll('.vehBtn').forEach(btn=>{
   btn.addEventListener('click',e=>{
     e.stopPropagation();
@@ -3037,7 +2777,7 @@ function loop(now=performance.now()){
  // Dedicated 3D Showroom & Garage studio render loop (zero race-world CPU/GPU load!)
  if(inLobby){
    if(ren.shadowMap.autoUpdate)ren.shadowMap.autoUpdate=false;
-   _wasCrashCamActive=false;_prevCamCarValid=false;
+   _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;_visBodyRoll=0;_visBodyPitch=0;_visDriftFactor=0;
    showroom.update(realDt,{isGarage:garageOpen,autoSpin:!lobbyDrag});
    if(activeVehicleId==='flagship'&&typeof cockpitInterior!=='undefined'&&cockpitInterior){
      cockpitInterior.root.visible=true;
@@ -3200,7 +2940,6 @@ function loop(now=performance.now()){
        const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
        const payout=awardStagePayout(garageState,currentLevel,missionState,true);
        levelProgress=saveLevelProgress(currentLevel.id,stars,timeUsed);
-       queueCloudSync();
        const unlockedForestNow=wasForestLocked&&isMapUnlocked('forest',levelProgress);
        audio.playLevelCompleteFanfare(unlockedForestNow);
        if(unlockedForestNow)selectedMapTab='forest';
@@ -3400,7 +3139,18 @@ function loop(now=performance.now()){
  car.root.position.set(vs.pos.x,vs.pos.y,vs.pos.z);
  car.root.quaternion.set(vs.quat.x,vs.quat.y,vs.quat.z,vs.quat.w);
  car.body.position.y=car.bodyRestY-COM_LOCAL_Y+(car.liftOffsetY||0)-dv.chassisDropY;
- car.body.rotation.set(-dv.dmg*0.055,0,dv.side*dv.dmg*0.11);
+ {
+   const vMassRatio=clamp((activeVehicleSpecs.massKg||1850)/1850,0.75,1.85);
+   const leanScale=0.80+(vMassRatio-0.75)*0.48;
+   const airDamp=vs.airborne?0.12:1.0;
+   const wantVisRoll=clamp(-(vs.latAccel||0)*0.0044-(vs.slipAngle||0)*0.115,-0.12,0.12)*leanScale*airDamp;
+   const wantVisPitch=clamp((vs.longAccel||0)*0.0036,-0.065,0.065)*leanScale*airDamp;
+   const bodyDampRate=clamp(9.2/Math.pow(vMassRatio,0.45),5.2,11.2);
+   const bodyLerp=1-Math.exp(-realDt*bodyDampRate);
+   _visBodyRoll+=(wantVisRoll-_visBodyRoll)*bodyLerp;
+   _visBodyPitch+=(wantVisPitch-_visBodyPitch)*bodyLerp;
+ }
+ car.body.rotation.set(-dv.dmg*0.055+_visBodyPitch,0,dv.side*dv.dmg*0.11+_visBodyRoll);
  car.body.scale.set(1+dv.dmg*0.025,1-dv.dmg*0.045,dv.chassisSquashZ);
  car.hoodPivot.rotation.set(dv.hoodPop,dv.hoodTwist*0.5,dv.hoodTwist);
  const fbpRest=car.frontBumperRestPos||{x:0,y:0.66,z:-1.78};
@@ -3546,7 +3296,7 @@ function loop(now=performance.now()){
      const wz=vs.z+rz*wxBase-fz*wzBase;
      _roadWheels[wi].x=wx;
      _roadWheels[wi].z=wz;
-     _roadWheels[wi].y=activeHAt(wx,wz);
+     _roadWheels[wi].y=activeGnd(wx,wz);
    }
    emitRoadParticles(roadParticleState,simDt,{
      active:true,
@@ -3566,13 +3316,13 @@ function loop(now=performance.now()){
      qualityMult:_roadQualityMult[qualityPreset]||1.0,
    },roadParticles.spawn);
  }
- roadParticles.update(simDt,activeHAt);
+ roadParticles.update(simDt,activeGnd);
 
 
 
  // Live 3D Lobby orbit camera OR Chase Cam / CrashDirector Cinematic Camera with multi-point terrain clearance
  if(inLobby){
-   _wasCrashCamActive=false;_prevCamCarValid=false;
+   _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;_visDriftFactor=0;
    if(!lobbyDrag)lobbyTargetAngle+=realDt*0.22;
    lobbyAngle+=(lobbyTargetAngle-lobbyAngle)*(1-Math.exp(-realDt*7));
    const orbitR=garageOpen?7.4:8.4;
@@ -3586,18 +3336,49 @@ function loop(now=performance.now()){
    if(Math.abs(cam.fov-50)>0.1){cam.fov+=(50-cam.fov)*(1-Math.exp(-realDt*4));cam.updateProjectionMatrix()}
  }else{
    _smoothCamSpd+=(Math.abs(vs.v)-_smoothCamSpd)*(1-Math.exp(-realDt*3.5));
-   const chaseWantFov=55+Math.min(7.5,_smoothCamSpd*0.22);
-   const pullback=9.8+Math.min(2.2,_smoothCamSpd*0.065)+(vs.airborne?1.0:0);
-   _chasePose.camX=vs.x-fx*pullback;
-   _chasePose.camY=vs.y+4.65+vs.sus*0.32+(vs.airborne?0.55:0);
-   _chasePose.camZ=vs.z-fz*pullback;
+   // Velocity-blended drift camera: tracks travel direction during sideways slides so drift tail-out motion reads clearly
+   const velHoriz=Math.hypot(vs.vx||0,vs.vz||0);
+   const absSlip=Math.abs(vs.slipAngle||0);
+   const driftTarget=(!vs.airborne&&!vs.reversing&&velHoriz>4.5)
+     ?clamp((absSlip-0.06)/0.28,0,1)
+     :0;
+   _visDriftFactor+=(driftTarget-_visDriftFactor)*(1-Math.exp(-realDt*(driftTarget>_visDriftFactor?7.0:4.0)));
+   let wantDirX=fx,wantDirZ=fz;
+   if(!vs.airborne&&!vs.reversing&&velHoriz>4.0){
+     const vxN=(vs.vx||0)/velHoriz,vzN=(vs.vz||0)/velHoriz;
+     const align=vxN*fx+vzN*fz;
+     if(align>0.15){
+       const velBlend=clamp(0.18+_visDriftFactor*0.46,0,0.64);
+       wantDirX=mix(fx,vxN,velBlend);
+       wantDirZ=mix(fz,vzN,velBlend);
+       const wdLen=Math.hypot(wantDirX,wantDirZ)||1;
+       wantDirX/=wdLen;wantDirZ/=wdLen;
+     }
+   }
+   if(!_driftCamDirValid){
+     _driftCamDirX=wantDirX;_driftCamDirZ=wantDirZ;_driftCamDirValid=true;
+   }else{
+     const dirRate=clamp(7.4-_visDriftFactor*2.8,4.0,7.8);
+     const dirLerp=1-Math.exp(-realDt*dirRate);
+     _driftCamDirX+=(wantDirX-_driftCamDirX)*dirLerp;
+     _driftCamDirZ+=(wantDirZ-_driftCamDirZ)*dirLerp;
+     const dLen=Math.hypot(_driftCamDirX,_driftCamDirZ)||1;
+     _driftCamDirX/=dLen;_driftCamDirZ/=dLen;
+   }
+   const chaseWantFov=55+Math.min(7.5,_smoothCamSpd*0.22)+_visDriftFactor*2.0;
+   const pullback=9.8+Math.min(2.2,_smoothCamSpd*0.065)+(vs.airborne?1.0:0)+_visDriftFactor*0.75;
+   _chasePose.camX=vs.x-_driftCamDirX*pullback;
+   _chasePose.camY=vs.y+4.65+vs.sus*0.32+(vs.airborne?0.55:0)+_visDriftFactor*0.22;
+   _chasePose.camZ=vs.z-_driftCamDirZ*pullback;
    // Multi-point ray clearance keeps chase camera from EVER clipping through hills/crests
    const midG1=activeHAt(mix(vs.x,_chasePose.camX,0.4),mix(vs.z,_chasePose.camZ,0.4))+2.0;
    const midG2=activeHAt(mix(vs.x,_chasePose.camX,0.75),mix(vs.z,_chasePose.camZ,0.75))+2.2;
    _chasePose.camY=Math.max(_chasePose.camY,activeHAt(_chasePose.camX,_chasePose.camZ)+2.45,midG1,midG2);
-   _chasePose.lookX=vs.x+fx*5.2;
+   const lookDirX=mix(fx,_driftCamDirX,0.55);
+   const lookDirZ=mix(fz,_driftCamDirZ,0.55);
+   _chasePose.lookX=vs.x+lookDirX*5.2;
    _chasePose.lookY=vs.y+1.55+vs.sus*0.45;
-   _chasePose.lookZ=vs.z+fz*5.2;
+   _chasePose.lookZ=vs.z+lookDirZ*5.2;
    _chasePose.fov=chaseWantFov;
 
    computeCrashCameraPose(crashDirector,vs,_chasePose,_crashPose);
@@ -3736,10 +3517,11 @@ function loop(now=performance.now()){
      if(Math.abs(cam.fov-camFov)>0.18){cam.fov=camFov;cam.updateProjectionMatrix()}
 
      _want.set(targetCamX,targetCamY,targetCamZ);
-     camPos.lerp(_want,1-Math.exp(-cDt*(_crashPose.active?18.0:10.5)));
+     const camPosLerpRate=_crashPose.active?18.0:(9.4-_visDriftFactor*1.8);
+     camPos.lerp(_want,1-Math.exp(-cDt*camPosLerpRate));
      camPos.y=Math.max(camPos.y,activeHAt(camPos.x,camPos.z)+(_crashPose.active?1.25:1.85));
 
-     const lookLerp=1-Math.exp(-cDt*(_crashPose.active?24.0:14.0));
+     const lookLerp=1-Math.exp(-cDt*(_crashPose.active?24.0:(13.5-_visDriftFactor*2.0)));
      _lookTarget.x+=(targetLookX-_lookTarget.x)*lookLerp;
      _lookTarget.y+=(targetLookY-_lookTarget.y)*lookLerp;
      _lookTarget.z+=(targetLookZ-_lookTarget.z)*lookLerp;

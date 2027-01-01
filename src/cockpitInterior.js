@@ -52,6 +52,15 @@ const VEHICLE_COCKPIT_CAL = {
     paintHex: 0x1e4ea8,
     cageHex: 0x262a30,
   },
+  overlander: {
+    // Tall luxury expedition SUV cockpit aligned behind Overlander boxy windscreen
+    localEye: { x: -0.38, y: 1.32, z: 0.86 },
+    pitchOffset: -0.15,
+    offset: { x: 0, y: 0.34, z: -0.32 },
+    scale: 1.06,
+    paintHex: 0x1b4332,
+    cageHex: 0x1c2026,
+  },
 };
 
 function getCockpitCalibration(vehicleId = 'jeep') {

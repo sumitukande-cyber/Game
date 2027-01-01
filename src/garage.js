@@ -5,8 +5,11 @@
 
 import { TESTING_UNLOCK_ALL } from './levels.js';
 
-const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v1';
+const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v2';
+export const PICKUP_UNLOCK_PRICE = 3800;
+export const FLAGSHIP_UNLOCK_PRICE = 11500;
 export const BUGGY_UNLOCK_PRICE = 18500;
+export const OVERLANDER_UNLOCK_PRICE = 28000;
 export const MAX_UPGRADE_LEVEL = 5;
 const REPLAY_PAYOUT_RATIO = 0.10;
 const MISSED_MISSION_PAYOUT_RATIO = 0.10;
@@ -37,8 +40,8 @@ export const VEHICLE_BASE_SPECS = {
     massKg: 1960,
     gripMult: 1.02,
     armorMult: 0.94, // heavier frame slightly tougher
-    unlockPrice: 0,
-    ownedByDefault: true,
+    unlockPrice: PICKUP_UNLOCK_PRICE,
+    ownedByDefault: false,
     defaultColor: 0x2f5a38,
   },
   flagship: {
@@ -51,8 +54,8 @@ export const VEHICLE_BASE_SPECS = {
     massKg: 2950,
     gripMult: 1.12,
     armorMult: 0.78, // heavy 20%-larger reinforced flagship chassis resists rock impacts
-    unlockPrice: 0,
-    ownedByDefault: true,
+    unlockPrice: FLAGSHIP_UNLOCK_PRICE,
+    ownedByDefault: false,
     defaultColor: 0x020202,
   },
   buggy: {
@@ -69,6 +72,20 @@ export const VEHICLE_BASE_SPECS = {
     ownedByDefault: false,
     defaultColor: 0x1e4ea8,
   },
+  overlander: {
+    id: 'overlander',
+    label: 'Forest Overlander',
+    driveLabel: '4×4',
+    baseSpeedKmh: 152,
+    maxSpeedKmh: MAX_UPGRADED_SPEED_KMH,
+    powerMult: 1.56,
+    massKg: 2780,
+    gripMult: 1.18,
+    armorMult: 0.74, // rugged expedition cladding & protective bumpers resist heavy impacts
+    unlockPrice: OVERLANDER_UNLOCK_PRICE,
+    ownedByDefault: false,
+    defaultColor: 0x1b4332,
+  },
 };
 
 export const UPGRADE_DEFS = {
@@ -80,6 +97,7 @@ export const UPGRADE_DEFS = {
     torqueMults: [1.00, 1.12, 1.25, 1.38, 1.52, 1.68],
     speedStepsStandard: [119, 141, 163, 185, 208, 230],
     speedStepsFlagship: [134, 153, 172, 191, 210, 230],
+    speedStepsOverlander: [152, 168, 184, 200, 215, 230],
     speedStepsBuggy: [160, 174, 188, 202, 216, 230],
   },
   armor: {
@@ -136,13 +154,14 @@ function clampInt(v, min, max) {
 export function createDefaultGarageState() {
   return {
     wallet: 0,
-    ownedVehicles: ['jeep', 'pickup', 'flagship'],
+    ownedVehicles: ['jeep'],
     claimedMissions: {},
     upgrades: {
       jeep: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       pickup: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       flagship: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       buggy: { engine: 0, armor: 0, suspension: 0, tires: 0 },
+      overlander: { engine: 0, armor: 0, suspension: 0, tires: 0 },
     },
     ownedVisuals: {
       rims: ['stock'],
@@ -154,6 +173,7 @@ export function createDefaultGarageState() {
       pickup: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       flagship: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       buggy: { rims: 'stock', spoiler: 'none', lift: 'stock' },
+      overlander: { rims: 'stock', spoiler: 'none', lift: 'stock' },
     },
   };
 }
@@ -164,7 +184,7 @@ export function sanitizeGarageState(raw) {
 
   base.wallet = Math.max(0, Math.floor(Number(raw.wallet) || 0));
 
-  const owned = new Set(['jeep', 'pickup', 'flagship']);
+  const owned = new Set(['jeep']);
   if (Array.isArray(raw.ownedVehicles)) {
     for (const id of raw.ownedVehicles) {
       if (VEHICLE_BASE_SPECS[id]) owned.add(id);
@@ -228,18 +248,6 @@ function saveGarageState(state) {
   }
 }
 
-export function replaceGarageState(target, raw) {
-  const next = sanitizeGarageState(raw);
-  target.wallet = next.wallet;
-  target.ownedVehicles = next.ownedVehicles;
-  target.claimedMissions = next.claimedMissions;
-  target.upgrades = next.upgrades;
-  target.ownedVisuals = next.ownedVisuals;
-  target.visuals = next.visuals;
-  saveGarageState(target);
-  return target;
-}
-
 export function isVehicleOwned(state, vehicleId) {
   if (!VEHICLE_BASE_SPECS[vehicleId]) return false;
   if (TESTING_UNLOCK_ALL) return true;
@@ -269,9 +277,11 @@ export function resolveVehicleSpecs(vehicleId, state) {
   const speedTable =
     base.id === 'buggy'
       ? UPGRADE_DEFS.engine.speedStepsBuggy
-      : base.id === 'flagship'
-        ? UPGRADE_DEFS.engine.speedStepsFlagship
-        : UPGRADE_DEFS.engine.speedStepsStandard;
+      : base.id === 'overlander'
+        ? UPGRADE_DEFS.engine.speedStepsOverlander
+        : base.id === 'flagship'
+          ? UPGRADE_DEFS.engine.speedStepsFlagship
+          : UPGRADE_DEFS.engine.speedStepsStandard;
   const maxSpeedKmh = speedTable[engLv];
   const maxSpeedMs = maxSpeedKmh / 3.6;
 

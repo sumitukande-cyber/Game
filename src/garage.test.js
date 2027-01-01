@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PICKUP_UNLOCK_PRICE,
+  FLAGSHIP_UNLOCK_PRICE,
   BUGGY_UNLOCK_PRICE,
+  OVERLANDER_UNLOCK_PRICE,
   MAX_UPGRADE_LEVEL,
   MAX_UPGRADED_SPEED_KMH,
   createDefaultGarageState,
@@ -16,19 +19,24 @@ import {
   evaluateMissionStatus,
   awardStagePayout,
 } from './garage.js';
-import { LEVELS, TESTING_UNLOCK_ALL } from './levels.js';
+import { LEVELS } from './levels.js';
 
-test('default garage starts with 0 CR, Jeep/Pickup/Flagship owned, and Buggy locked at 18,500 CR', () => {
+test('default garage starts with 0 CR, only Classic Jeep owned, and Pickup/Flagship/Buggy/Overlander locked with proper prices', () => {
   const s = createDefaultGarageState();
   assert.equal(s.wallet, 0);
   assert.equal(isVehicleOwned(s, 'jeep'), true);
-  assert.equal(isVehicleOwned(s, 'pickup'), true);
-  assert.equal(isVehicleOwned(s, 'flagship'), true);
-  assert.equal(isVehicleOwned(s, 'buggy'), TESTING_UNLOCK_ALL ? true : false);
+  assert.equal(isVehicleOwned(s, 'pickup'), false);
+  assert.equal(isVehicleOwned(s, 'flagship'), false);
+  assert.equal(isVehicleOwned(s, 'buggy'), false);
+  assert.equal(isVehicleOwned(s, 'overlander'), false);
+  assert.equal(PICKUP_UNLOCK_PRICE, 3800);
+  assert.equal(FLAGSHIP_UNLOCK_PRICE, 11500);
   assert.equal(BUGGY_UNLOCK_PRICE, 18500);
+  assert.equal(OVERLANDER_UNLOCK_PRICE, 28000);
+  assert.ok(OVERLANDER_UNLOCK_PRICE > BUGGY_UNLOCK_PRICE, 'Forest Overlander must be the highest-priced vehicle');
 });
 
-test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protects locked Buggy', () => {
+test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protects locked vehicles', () => {
   const bad = sanitizeGarageState({
     wallet: -500,
     ownedVehicles: ['invalid_car'],
@@ -38,9 +46,10 @@ test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protect
   });
   assert.equal(bad.wallet, 0);
   assert.equal(isVehicleOwned(bad, 'jeep'), true);
-  assert.equal(isVehicleOwned(bad, 'pickup'), true);
-  assert.equal(isVehicleOwned(bad, 'flagship'), true);
-  assert.equal(isVehicleOwned(bad, 'buggy'), TESTING_UNLOCK_ALL ? true : false);
+  assert.equal(isVehicleOwned(bad, 'pickup'), false);
+  assert.equal(isVehicleOwned(bad, 'flagship'), false);
+  assert.equal(isVehicleOwned(bad, 'buggy'), false);
+  assert.equal(isVehicleOwned(bad, 'overlander'), false);
   assert.equal(bad.upgrades.jeep.engine, MAX_UPGRADE_LEVEL);
   assert.equal(bad.upgrades.jeep.armor, 0);
   assert.equal(bad.upgrades.jeep.suspension, 2);
@@ -51,14 +60,18 @@ test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protect
   assert.equal(bad.visuals.jeep.lift, 'stock');
 });
 
-test('Jeep/Pickup scale from 119 → 230 km/h, Flagship from 134 → 230 km/h, and Buggy starts at 160 → 230 km/h', () => {
+test('Jeep/Pickup scale from 119 → 230 km/h, Flagship 134 → 230, Overlander 152 → 230, and Buggy 160 → 230 km/h', () => {
   const s = createDefaultGarageState();
   const jeep0 = resolveVehicleSpecs('jeep', s);
   const pickup0 = resolveVehicleSpecs('pickup', s);
   const flagship0 = resolveVehicleSpecs('flagship', s);
   const buggy0 = resolveVehicleSpecs('buggy', s);
+  const over0 = resolveVehicleSpecs('overlander', s);
   assert.equal(jeep0.maxSpeedKmh, 119);
   assert.equal(flagship0.maxSpeedKmh, 134);
+  assert.equal(over0.maxSpeedKmh, 152);
+  assert.ok(over0.massKg >= 2700 && over0.powerMult > flagship0.powerMult, 'Overlander has heavy high-torque SUV drivetrain');
+  assert.ok(over0.gripMult >= 1.15 && over0.armorDamageMult <= flagship0.armorDamageMult, 'Overlander has top trail grip and rugged armor');
   assert.ok(flagship0.massKg >= 2800 && flagship0.massKg > pickup0.massKg, 'flagship must be the heaviest muscular SUV');
   assert.ok(flagship0.powerMult >= 1.45 && flagship0.powerMult > jeep0.powerMult, 'flagship must deliver high V8 torque');
   assert.ok(flagship0.armorDamageMult < jeep0.armorDamageMult, 'flagship reinforced chassis reduces impact damage');
@@ -69,26 +82,38 @@ test('Jeep/Pickup scale from 119 → 230 km/h, Flagship from 134 → 230 km/h, a
   s.upgrades.jeep.engine = MAX_UPGRADE_LEVEL;
   s.upgrades.flagship.engine = MAX_UPGRADE_LEVEL;
   s.upgrades.buggy.engine = MAX_UPGRADE_LEVEL;
+  s.upgrades.overlander.engine = MAX_UPGRADE_LEVEL;
   assert.equal(resolveVehicleSpecs('jeep', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
   assert.equal(resolveVehicleSpecs('flagship', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
   assert.equal(resolveVehicleSpecs('buggy', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
+  assert.equal(resolveVehicleSpecs('overlander', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
 });
 
-test('Buggy purchase, upgrades, and visual tuning enforce wallet funds strictly', () => {
+test('Vehicle purchases, upgrades, and visual tuning enforce wallet funds strictly', () => {
   const s = createDefaultGarageState();
-  if (!TESTING_UNLOCK_ALL) {
-    assert.equal(purchaseVehicle(s, 'buggy').ok, false);
-    assert.equal(purchaseUpgrade(s, 'buggy', 'engine').ok, false);
+  assert.equal(purchaseVehicle(s, 'pickup').ok, false);
+  assert.equal(purchaseVehicle(s, 'flagship').ok, false);
+  assert.equal(purchaseVehicle(s, 'buggy').ok, false);
+  assert.equal(purchaseVehicle(s, 'overlander').ok, false);
+  assert.equal(purchaseUpgrade(s, 'pickup', 'engine').ok, false);
+  assert.equal(purchaseUpgrade(s, 'flagship', 'engine').ok, false);
+  assert.equal(purchaseUpgrade(s, 'buggy', 'engine').ok, false);
+  assert.equal(purchaseUpgrade(s, 'overlander', 'engine').ok, false);
 
-    s.wallet = 25000;
-    const buyBuggy = purchaseVehicle(s, 'buggy');
-    assert.equal(buyBuggy.ok, true);
-    assert.equal(isVehicleOwned(s, 'buggy'), true);
-    assert.equal(s.wallet, 25000 - BUGGY_UNLOCK_PRICE);
-  } else {
-    s.wallet = 25000;
-    assert.equal(isVehicleOwned(s, 'buggy'), true);
-  }
+  s.wallet = PICKUP_UNLOCK_PRICE + FLAGSHIP_UNLOCK_PRICE + BUGGY_UNLOCK_PRICE + OVERLANDER_UNLOCK_PRICE + 5000;
+  const buyPickup = purchaseVehicle(s, 'pickup');
+  assert.equal(buyPickup.ok, true);
+  assert.equal(isVehicleOwned(s, 'pickup'), true);
+  const buyFlagship = purchaseVehicle(s, 'flagship');
+  assert.equal(buyFlagship.ok, true);
+  assert.equal(isVehicleOwned(s, 'flagship'), true);
+  const buyBuggy = purchaseVehicle(s, 'buggy');
+  assert.equal(buyBuggy.ok, true);
+  assert.equal(isVehicleOwned(s, 'buggy'), true);
+  const buyOverlander = purchaseVehicle(s, 'overlander');
+  assert.equal(buyOverlander.ok, true);
+  assert.equal(isVehicleOwned(s, 'overlander'), true);
+  assert.equal(s.wallet, 5000);
 
   const upg = purchaseUpgrade(s, 'jeep', 'engine');
   assert.equal(upg.ok, true);
