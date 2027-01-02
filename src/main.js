@@ -117,6 +117,7 @@ import {
 import {
   LEVELS,
   LEVEL_TIERS,
+  ACTS,
   MAPS,
   getLevelById,
   getLevelsForMap,
@@ -129,7 +130,17 @@ import {
   formatTime,
   loadLevelProgress,
   saveLevelProgress,
+  loadRevealedTwists,
+  saveRevealedTwist,
 } from './levels.js';
+import {
+  createStageDirectorState,
+  onCheckpointReached,
+  restoreSectorCheckpoint,
+  stepStageDirector,
+  getActiveTwistSummary,
+} from './stageDirector.js';
+import { createAnomalyFX } from './anomalyFX.js';
 import { createDenseForestMap } from './denseForestMap.js';
 import {
   createRng,
@@ -305,11 +316,11 @@ const gpuScaler=createGpuScalerState({
   maxTier:isMobile?1:(isLowEnd?1:2),
 });
 const QUALITY_PRESETS={
-  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:14,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:1.0},
-  medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:720,vegScale:1.0},
-  high:{label:'GFX: HIGH',shadows:true,shadowRes:1024,shadowRange:22,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?720:1080,vegScale:1.0},
+  lite:{label:'MAP PACK: LITE',shadows:false,shadowRes:256,shadowRange:10,shadowStep:2,postBypass:true,bloom:false,blurSamples:2,maxHeight:360,vegScale:0.4},
+  medium:{label:'MAP PACK: MED',shadows:false,shadowRes:512,shadowRange:14,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:540,vegScale:0.7},
+  high:{label:'MAP PACK: HIGH',shadows:true,shadowRes:1024,shadowRange:22,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:720,vegScale:1.0},
 };
-let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
+let qualityPreset=isLowEnd?'lite':(isMobile?'lite':'medium');
 try{
   const savedQ=localStorage.getItem('kr_quality');
   if(savedQ&&QUALITY_PRESETS[savedQ])qualityPreset=savedQ;
@@ -1446,7 +1457,7 @@ roadParticles.setDrawingHeight(ren.domElement.height||curTargetHeight||720);
 const roadParticleState=createRoadParticleEmitterState();
 const _roadWheels=[{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0},{x:0,y:0,z:0}];
 const _roadWheelKeys=['FL','FR','RL','RR'];
-const _roadQualityMult={low:0.50,medium:isMobile?0.68:0.95,high:isMobile?0.90:1.30};
+const _roadQualityMult={lite:0.50,low:0.50,medium:isMobile?0.68:0.95,high:isMobile?0.90:1.30};
 const audio=createAudioEngine();
 const ads=createAdManager({
   onPauseAudio:()=>audio.setPaused(true),
@@ -1469,7 +1480,7 @@ if(qualityBtnEl){
     e.stopPropagation();
     audio.unlock();
     audio.playSwitchClick();
-    const order=['low','medium','high'];
+    const order=['lite','medium','high'];
     const next=order[(order.indexOf(qualityPreset)+1)%order.length];
     applyQualityPreset(next,true);
   };
@@ -1582,7 +1593,7 @@ const activeMapCoord=(px,pz)=>activeMapId==='forest'?forestMap.mapCoord(px,pz):m
 const updateBeacon=()=>{
   const cp=currentLevel&&currentLevel.checkpoints[cpIndex];
   if(!cp||levelComplete){cpBeaconGroup.visible=false;return}
-  cpBeaconGroup.visible=true;
+  cpBeaconGroup.visible=!(typeof stageDir!=='undefined'&&stageDir&&stageDir.modifiers&&stageDir.modifiers.beaconHidden);
   cpBeaconGroup.position.set(cp.x,activeGnd(cp.x,cp.z),cp.z);
   const isFinal=cpIndex===currentLevel.checkpoints.length-1;
   cpPillarMat.color.setHex(isFinal?0x35d07f:0xf2b92e);
@@ -1691,6 +1702,21 @@ function drawMap(force=false,nowMs=0){
         dot(c.x,c.z,i===cps.length-1?'#35d07f':'#ffcf33',3.8);
       }else dot(c.x,c.z,'#e0a020aa',2.6);
     });
+  }
+  // Draw active anomaly crystals & portals so players can spot them along the route
+  if(typeof stageDir!=='undefined'&&stageDir){
+    const cs=stageDir.crystals;
+    if(cs){
+      for(let ci=0;ci<cs.length;ci++){
+        if(!cs[ci].collected)dot(cs[ci].x,cs[ci].z,'#2df5a8',2.3);
+      }
+    }
+    const ps=stageDir.portals;
+    if(ps){
+      for(let pi=0;pi<ps.length;pi++){
+        if(!ps[pi].used)dot(ps[pi].x,ps[pi].z,'#28dcff',3.2);
+      }
+    }
   }
   dot(vs.x,vs.z,'#e05a1b',4);
   mg.strokeStyle='#e05a1b';mg.lineWidth=2;mg.beginPath();
@@ -1828,6 +1854,148 @@ function toggleCameraMode(){
 const lobbyTierTag=$('lobbyTierTag'),lobbyStageName=$('lobbyStageName'),lobbyPlayBtn=$('lobbyPlayBtn'),lobbyLevelsBtn=$('lobbyLevelsBtn'),lobbyProgressVal=$('lobbyProgressVal');
 const dmgBarEl=$('dmgBar'),hitVigEl=$('hitVig'),overEl=$('over'),overTitle=$('t'),overMsg=$('m'),goBtn=$('go'),replayBtn=$('replayBtn'),allLvBtn=$('allLvBtn'),toLobbyBtn=$('toLobbyBtn'),lvlGridEl=$('lvlGrid'),timerEl=$('timer');
 const cinemaBarsEl=$('cinemaBars'),wreckBarEl=$('wreckBar'),wreckTitleEl=$('wreckTitle'),wreckMetaEl=$('wreckMeta'),wreckRestartBtn=$('wreckRestartBtn'),wreckStagesBtn=$('wreckStagesBtn');
+const radioBarEl=$('radioBar'),radioTextEl=$('radioText'),twistBannerEl=$('twistBanner'),twistStatusEl=$('twistStatus'),stormFlashEl=$('stormFlash');
+const sectorBtn=$('sectorBtn'),wreckSectorBtn=$('wreckSectorBtn');
+const anomalyFX=createAnomalyFX(T,scene);
+let revealedTwists=loadRevealedTwists();
+let stageDir=createStageDirectorState(currentLevel);
+let _lastRadioSeq=-1,_lastRadioVis=false,_lastBannerSeq=-1,_lastBannerVis=false,_lastTwistStatusTxt='',_lastTwistStatusAcc='';
+let _stormFlashAmt=0,_baseSunIntCached=1.14,_baseHemiIntCached=0.44;
+if(radioBarEl)radioBarEl.addEventListener('click',e=>{e.stopPropagation();if(stageDir&&stageDir.radio)stageDir.radio.ttl=0;radioBarEl.classList.add('hidden');_lastRadioVis=false;});
+function setAccentClass(el,accent){
+  if(!el)return;
+  el.classList.remove('accent-amber','accent-cyan','accent-emerald','accent-violet','accent-red');
+  el.classList.add('accent-'+(accent||'amber'));
+}
+function clearTwistModifiersOnQuery(q){
+  if(!q)return;
+  q.gravityScale=1.0;
+  q.speedBoostMult=1.0;
+  q.windForceX=0;
+  q.windForceZ=0;
+  q.steerInvert=false;
+  const prof=getLevelDifficultyProfile(currentLevel);
+  q.gripScale=prof.gripScale;
+  q.mudDrag=prof.mudDrag;
+}
+function syncStageDirectorDom(){
+  if(!stageDir)return;
+  const activeRace=run&&!inLobby&&!wrecked&&!levelComplete&&!timeUp;
+  if(radioBarEl&&radioTextEl){
+    const showR=activeRace&&stageDir.radio.ttl>0&&Boolean(stageDir.radio.text);
+    if(stageDir.radio.seq!==_lastRadioSeq){
+      _lastRadioSeq=stageDir.radio.seq;
+      radioTextEl.textContent=stageDir.radio.text||'';
+      setAccentClass(radioBarEl,stageDir.radio.accent);
+    }
+    if(showR!==_lastRadioVis){
+      _lastRadioVis=showR;
+      radioBarEl.classList.toggle('hidden',!showR);
+    }
+  }
+  if(twistBannerEl){
+    const showB=activeRace&&stageDir.banner.ttl>0&&Boolean(stageDir.banner.text);
+    if(stageDir.banner.seq!==_lastBannerSeq){
+      _lastBannerSeq=stageDir.banner.seq;
+      twistBannerEl.textContent=stageDir.banner.text||'';
+      setAccentClass(twistBannerEl,stageDir.banner.accent);
+    }
+    if(showB!==_lastBannerVis){
+      _lastBannerVis=showB;
+      twistBannerEl.classList.toggle('hidden',!showB);
+    }
+  }
+  if(twistStatusEl){
+    const sum=getActiveTwistSummary(stageDir);
+    const showS=activeRace&&Boolean(sum.label);
+    twistStatusEl.classList.toggle('hidden',!showS);
+    if(sum.label!==_lastTwistStatusTxt){
+      _lastTwistStatusTxt=sum.label;
+      twistStatusEl.textContent=sum.label;
+    }
+    if(sum.accent!==_lastTwistStatusAcc){
+      _lastTwistStatusAcc=sum.accent;
+      setAccentClass(twistStatusEl,sum.accent);
+    }
+  }
+}
+function syncSectorButtons(){
+  const canSector=Boolean(stageDir&&!stageDir.hardcore&&stageDir.sectorSave);
+  if(sectorBtn)sectorBtn.style.display=canSector?'inline-block':'none';
+  if(wreckSectorBtn)wreckSectorBtn.style.display=canSector?'inline-block':'none';
+  return canSector;
+}
+function dispatchStageSfx(sfxList){
+  if(!sfxList||!sfxList.length)return;
+  for(let i=0;i<sfxList.length;i++){
+    const ev=sfxList[i];
+    if(ev==='anomalyFlip')audio.playAnomalyFlip();
+    else if(ev==='anomalyDrop')audio.playAnomalyDrop();
+    else if(ev==='crystal')audio.playCrystalPickup();
+    else if(ev==='speedRing')audio.playSpeedRing();
+    else if(ev==='warp')audio.playWarpWhoosh();
+    else if(ev==='mirage')audio.playMirageGlitch();
+    else if(ev==='scrambleWarn')audio.playScrambleWarn();
+    else if(ev==='scrambleHit')audio.playAnomalyDrop();
+    else if(ev==='sectorSave')audio.playSectorSave();
+    else if(ev==='boulderHit'){audio.playBoulderImpact();camShake=Math.max(camShake,0.55);_stormFlashAmt=Math.max(_stormFlashAmt,0.75);}
+    else if(ev==='thunder')audio.playThunder();
+  }
+}
+function executeWarp(warp){
+  if(!warp)return;
+  const ry=activeGnd(warp.toX,warp.toZ);
+  const h=warp.toHeading||0;
+  const fxW=Math.sin(h),fzW=-Math.cos(h);
+  const spdExit=warp.boostExit||18;
+  vs.x=warp.toX;vs.z=warp.toZ;vs.y=ry+0.55;vs.a=h;
+  vs.pos.x=warp.toX;vs.pos.y=vs.y+COM_LOCAL_Y;vs.pos.z=warp.toZ;
+  vs.vel.x=fxW*spdExit;vs.vel.y=1.2;vs.vel.z=fzW*spdExit;
+  vs.quat.x=0;vs.quat.y=Math.sin(-h*0.5);vs.quat.z=0;vs.quat.w=Math.cos(-h*0.5);
+  vs.angVel.x=0;vs.angVel.y=0;vs.angVel.z=0;
+  vs.vx=vs.vel.x;vs.vz=vs.vel.z;vs.vy=1.2;vs.v=spdExit;
+  vs.roll=0;vs.pitch=0;vs.rollVel=0;vs.pitchVel=0;vs.flipped=false;vs.flipRestTimer=0;
+  camPos.set(vs.x-fxW*10.5,vs.y+5.2,vs.z-fzW*10.5);
+  _lookTarget.set(vs.x+fxW*5.2,vs.y+1.55,vs.z+fzW*5.2);
+  _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;
+  _stormFlashAmt=1.0;
+  camShake=Math.max(camShake,0.35);
+  waterFX.reset();navArrow.reset();
+  drawMap(true,performance.now());
+}
+function respawnAtSector(){
+  const saved=restoreSectorCheckpoint(stageDir);
+  if(!saved)return;
+  const ry=activeGnd(saved.x,saved.z);
+  const h=saved.heading||0;
+  const fxS=Math.sin(h),fzS=-Math.cos(h);
+  Object.assign(vs,createVehicleState(saved.x,saved.z,ry,h));
+  vs.y=ry+0.48;vs.pos.y=vs.y+COM_LOCAL_Y;
+  cpIndex=saved.cpIndex+1;
+  cpVisited.clear();
+  for(let i=0;i<=saved.cpIndex;i++)cpVisited.add(i);
+  levelTimeLeft=Math.max(saved.timeLeft,48);
+  wrecked=false;timeUp=false;levelComplete=false;
+  hitVigAmt=0;_stormFlashAmt=0.55;
+  clearDetachedParts();
+  updateDamageHud(0);
+  resetCrashDirector(crashDirector,{reducedMotion:prefersReducedMotion});
+  _prevCrashMode=CRASH_MODES.NONE;
+  _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;_visBodyRoll=0;_visBodyPitch=0;_visDriftFactor=0;
+  if(overEl)overEl.style.display='none';
+  setRaceUiVisible(true);
+  document.body.dataset.state='playing';
+  run=true;
+  audio.setEngineOn(true,{playSound:true});
+  audio.playSectorSave();
+  camPos.set(saved.x-fxS*10.5,vs.y+5.2,saved.z-fzS*10.5);
+  _lookTarget.set(saved.x+fxS*5.2,vs.y+1.55,saved.z+fzS*5.2);
+  updateBeacon();
+  syncCinemaUi();
+  syncSectorButtons();
+  updateHudLevelText();
+  drawMap(true,performance.now());
+}
 function syncCinemaUi(){
   const flags=getCrashUiFlags(crashDirector);
   if(cinemaBarsEl)cinemaBarsEl.classList.toggle('active',flags.showLetterbox);
@@ -1835,8 +2003,10 @@ function syncCinemaUi(){
   if(flags.showWreckActions&&!_wasWreckReveal){
     _wasWreckReveal=true;
     const cps=currentLevel?currentLevel.checkpoints:[];
-    if(wreckTitleEl)wreckTitleEl.textContent='VEHICLE WRECKED';
-    if(wreckMetaEl)wreckMetaEl.textContent=`Stage ${currentLevel.id} · ${Math.min(cpIndex,cps.length)}/${cps.length} Checkpoints · Peak ${crashDirector.peakSpeedKmh} km/h`;
+    const isHc=Boolean(currentLevel&&currentLevel.hardcore);
+    if(wreckTitleEl)wreckTitleEl.textContent=isHc?'HARDCORE OUT':'GAADI CRASH HO GAYI';
+    if(wreckMetaEl)wreckMetaEl.textContent=`Stage ${currentLevel.id} · ${Math.min(cpIndex,cps.length)}/${cps.length} CP · Peak ${crashDirector.peakSpeedKmh} km/h${isHc?' · Pura Restart':''}`;
+    syncSectorButtons();
   }else if(!flags.showWreckActions){
     _wasWreckReveal=false;
   }
@@ -2127,6 +2297,10 @@ document.querySelectorAll('.garTab').forEach(btn=>{
 function setRaceUiVisible(visible){
   if(hudEl)hudEl.classList.toggle('hidden',!visible);
   if(missionHudEl)missionHudEl.classList.toggle('hidden',!visible);
+  if(!visible&&twistStatusEl)twistStatusEl.classList.add('hidden');
+  if(!visible&&radioBarEl){radioBarEl.classList.add('hidden');_lastRadioVis=false;}
+  if(!visible&&twistBannerEl){twistBannerEl.classList.add('hidden');_lastBannerVis=false;}
+  if(!visible&&stormFlashEl)stormFlashEl.style.opacity='0';
   if(gasBtn)gasBtn.style.display=visible?'':'none';
   if(brkBtn)brkBtn.style.display=visible?'':'none';
   if(mapEl)mapEl.style.display=visible?'':'none';
@@ -2140,11 +2314,11 @@ function updateLobbyInfo(){
   const tier=LEVEL_TIERS[currentLevel.tier];
   const owned=isVehicleOwned(garageState,activeVehicleId);
   const spec=VEHICLE_BASE_SPECS[activeVehicleId]||VEHICLE_BASE_SPECS.jeep;
-  if(lobbyTierTag){lobbyTierTag.textContent=tier.label;lobbyTierTag.style.background=tier.color}
+  if(lobbyTierTag){lobbyTierTag.textContent=tier.label;lobbyTierTag.style.background='transparent';lobbyTierTag.style.color=tier.color;}
   if(lobbyVehBadgeEl)lobbyVehBadgeEl.textContent=spec.label||'Classic Jeep';
-  if(lobbyStageName)lobbyStageName.textContent=`Stage ${currentLevel.id} · ${currentLevel.name} · ${currentLevel.courseStyle||''}`;
+  if(lobbyStageName)lobbyStageName.textContent=`Stage ${currentLevel.id} · ${currentLevel.name}`;
   if(lobbyPlayBtn){
-    lobbyPlayBtn.textContent=owned?`Play Stage ${currentLevel.id}`:`Unlock · ${formatCoins(spec.unlockPrice||BUGGY_UNLOCK_PRICE)}`;
+    lobbyPlayBtn.textContent=owned?`Khelo · Stage ${currentLevel.id}`:`Unlock · ${formatCoins(spec.unlockPrice||BUGGY_UNLOCK_PRICE)}`;
   }
   if(lobbyProgressVal)lobbyProgressVal.textContent=`${getHighestUnlockedLevel(levelProgress)}/${LEVELS.length}`;
   syncWalletDisplays();
@@ -2171,7 +2345,7 @@ function updateMapTabs(){
     btn.setAttribute('aria-selected',mId===selectedMapTab?'true':'false');
     btn.disabled=!unlocked;
     if(mId==='forest'){
-      btn.textContent=unlocked?'Dense Forest (11–20)':'🔒 Dense Forest (11–20) · Beat Lv 10';
+      btn.textContent=unlocked?'Dense Forest (11–20)':'🔒 Dense Forest (11–20) · Lv 10 Jeeto';
     }else{
       btn.textContent='Himalayan Valley (1–10)';
     }
@@ -2214,7 +2388,13 @@ function renderLevelGrid(){
     const mName=lv.mission?lv.mission.name:'Stage Challenge';
     const mDesc=lv.mission?lv.mission.desc:'';
     const mLine=claimed?`✓ ${mName}`:`${mName}${mDesc?' · '+mDesc:''}`;
-    btn.innerHTML=`<div class="lvlTop"><span class="lvlNum">${unlocked?lv.id:'🔒 '+lv.id}</span><span class="lvlTier" style="background:${tier.color}">${tier.label}</span></div><div class="lvlName">${lv.name}</div><div class="lvlStyle">${lv.courseStyle||''}</div><div class="lvlMission${claimed?' claimed':''}">${mLine}</div><div class="lvlFoot"><span class="lvlStars">${starTxt}</span><span class="lvlBounty">${unlocked?formatCoins(lv.bounty||0):`Beat Lv ${lv.id-1}`}</span></div>`;
+    const twistSeen=Boolean(revealedTwists&&revealedTwists[String(lv.id)])||Boolean(rec&&rec.stars>0);
+    const actObj=Array.isArray(ACTS)?ACTS.find(a=>a.id===lv.act):null;
+    const actMeta=actObj?actObj.title.split('·')[0].trim():`Act ${lv.act||1}`;
+    const estTxt=formatTime(lv.targetPlaySec||lv.timeLimit||150);
+    const ruleTag=lv.hardcore?'<span class="lvlHardcoreTag">Hardcore</span>':'<span class="lvlSectorTag">Save</span>';
+    const twistLine=twistSeen?`<div class="lvlTwistMeta">${lv.twistTitle||lv.twistBadge||''}</div>`:`<div class="lvlTwistMeta mystery">Raaz: Chhupa Hai</div>`;
+    btn.innerHTML=`<div class="lvlTop"><span class="lvlNum">${unlocked?String(lv.id).padStart(2,'0'):'🔒 '+lv.id}</span><span class="lvlTier" style="color:${tier.color}">${tier.label}</span></div><div class="lvlName">${lv.name}</div><div class="lvlRuleLine"><span>${actMeta}</span><span>·</span><span>~${estTxt}</span><span>·</span>${ruleTag}</div>${twistLine}<div class="lvlMission${claimed?' claimed':''}">${mLine}</div><div class="lvlFoot"><span class="lvlStars">${starTxt}</span><span class="lvlBounty">${unlocked?formatCoins(lv.bounty||0):`Lv ${lv.id-1} Jeeto`}</span></div>`;
     btn.onclick=e=>{
       e.stopPropagation();
       if(!isLevelUnlocked(lv.id,levelProgress))return;
@@ -2269,6 +2449,16 @@ function reset(){
   missionRecoveredFlag=false;
   prevAirborneForMission=false;
   _lastMissionName=_lastMissionProg=_lastMissionCls='';
+  stageDir=createStageDirectorState(currentLevel);
+  _lastRadioSeq=-1;_lastRadioVis=false;_lastBannerSeq=-1;_lastBannerVis=false;_lastTwistStatusTxt='';_lastTwistStatusAcc='';
+  _stormFlashAmt=0;
+  _baseSunIntCached=activeMapId==='forest'?1.02:1.14;
+  _baseHemiIntCached=activeMapId==='forest'?0.42:0.44;
+  clearTwistModifiersOnQuery(physQuery);
+  clearTwistModifiersOnQuery(forestMap.physQuery);
+  anomalyFX.configure(stageDir,activeGnd);
+  anomalyFX.setVisible(!inLobby);
+  syncSectorButtons();
   syncVehicleSpecsToQueries();
   applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
   updateMissionHud();
@@ -2277,6 +2467,7 @@ function reset(){
   if(brkBtn)brkBtn.classList.remove('on');
   updateBeacon();
   if(hitVigEl)hitVigEl.style.opacity='0';
+  if(stormFlashEl)stormFlashEl.style.opacity='0';
   clearDetachedParts();
   updateDamageHud(0);
   // Restore every multi-part destructible cottage & temple
@@ -2364,6 +2555,7 @@ function openLobby(){
   updateLobbyInfo();
   if(overEl)overEl.style.display='none';
   if(lobbyEl)lobbyEl.classList.remove('hidden');
+  anomalyFX.setVisible(false);
   setRaceUiVisible(false);
   ads.hideMenuBanner();
   syncCinemaUi();
@@ -2401,8 +2593,11 @@ function startLevel(id,opts={}){
   if(mapTabsEl)mapTabsEl.style.display='flex';
   if(replayBtn)replayBtn.style.display='none';
   if(allLvBtn)allLvBtn.style.display='none';
+  if(sectorBtn)sectorBtn.style.display='none';
+  if(wreckSectorBtn)wreckSectorBtn.style.display='none';
+  anomalyFX.setVisible(true);
   msg=2.8;
-  $('dist').textContent=`Lv ${currentLevel.id}: ${currentLevel.name} · ${currentLevel.courseStyle||''}`;
+  $('dist').textContent=`Lv ${currentLevel.id} · ${currentLevel.name}`;
   updateLobbyInfo();
 }
 function openLevelMenu(){
@@ -2423,10 +2618,11 @@ function openLevelMenu(){
   const mInfo=MAPS[selectedMapTab];
   overTitle.textContent=`${mInfo.name.toUpperCase()} (${mInfo.levelRange})`;
   const unlockedMax=getHighestUnlockedLevel(levelProgress);
-  overMsg.textContent=`Unlocked: ${unlockedMax}/${LEVELS.length} · Beat Level 10 (3:20) to unlock Dense Forest (11–20).`;
-  goBtn.textContent=`Play Level ${currentLevel.id}`;
+  overMsg.textContent=`Khule hain: ${unlockedMax}/${LEVELS.length} · Lv 1–14 Save Point · Lv 15–20 Hardcore (No Save)`;
+  goBtn.textContent=`Khelo · Level ${currentLevel.id}`;
   if(replayBtn)replayBtn.style.display='none';
   if(allLvBtn)allLvBtn.style.display='none';
+  if(sectorBtn)sectorBtn.style.display='none';
   resetCrashDirector(crashDirector,{reducedMotion:prefersReducedMotion});
   _prevCrashMode=CRASH_MODES.NONE;
   syncCinemaUi();
@@ -2473,6 +2669,8 @@ if(replayBtn)replayBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.play
 if(allLvBtn)allLvBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>openLevelMenu());};
 if(wreckRestartBtn)wreckRestartBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>startLevel(currentLevel.id));};
 if(wreckStagesBtn)wreckStagesBtn.onclick=e=>{e.stopPropagation();audio.unlock();audio.playSwitchClick();void ads.maybeShowInterstitial(()=>openLevelMenu());};
+if(sectorBtn)sectorBtn.onclick=e=>{e.stopPropagation();audio.unlock();respawnAtSector();};
+if(wreckSectorBtn)wreckSectorBtn.onclick=e=>{e.stopPropagation();audio.unlock();respawnAtSector();};
 
 // First-play ambient unlock: first tap/click/key anywhere wakes up peaceful birds, breeze & soft idle purr!
 let lastCountdownSec=-1;
@@ -2819,7 +3017,22 @@ function loop(now=performance.now()){
  const steerTarget=run&&!wrecked?(drag!==null?drag:R-L):0;
  msg-=realDt;
  if(run&&!wrecked&&!levelComplete&&!timeUp){
-   levelTimeLeft=Math.max(0,levelTimeLeft-simDt);
+   const tw=stepStageDirector(stageDir,simDt,{
+     x:vs.x,
+     z:vs.z,
+     speedKmh:Math.abs(vs.v||0)*3.6,
+     airborne:Boolean(vs.airborne),
+   },Math.random);
+   dispatchStageSfx(tw.sfxEvents);
+   if(stageDir.pendingTimeBonus>0)levelTimeLeft+=stageDir.pendingTimeBonus;
+   if(stageDir.pendingStormDamage>0){
+     vs.carDamage=Math.min(1.0,(vs.carDamage||0)+stageDir.pendingStormDamage);
+     updateDamageHud(vs.carDamage);
+     hitVigAmt=Math.max(hitVigAmt,stageDir.stormTouching?0.68:0.42);
+   }
+   if(stageDir.pendingWarp)executeWarp(stageDir.pendingWarp);
+
+   levelTimeLeft=Math.max(0,levelTimeLeft-simDt*(tw.clockScale||1.0));
    const secLeft=Math.ceil(levelTimeLeft);
    if(secLeft<=10&&secLeft>0&&secLeft!==lastCountdownSec){
      lastCountdownSec=secLeft;
@@ -2836,17 +3049,29 @@ function loop(now=performance.now()){
      audio.playGameOverCue('timeUp');
      if(lvlGridEl)lvlGridEl.style.display='none';
      if(mapTabsEl)mapTabsEl.style.display='none';
-     overTitle.textContent='TIME UP';
-     overMsg.textContent=`Stage ${currentLevel.id} (${currentLevel.name}) · Reached ${cpIndex}/${currentLevel.checkpoints.length} checkpoints · Payout 0 CR`;
+     const hasSector=syncSectorButtons();
+     overTitle.textContent=currentLevel.hardcore?'HARDCORE OUT · TIME KHATAM':'TIME KHATAM!';
+     overMsg.textContent=`Stage ${currentLevel.id} (${currentLevel.name}) · ${cpIndex}/${currentLevel.checkpoints.length} checkpoints · ${currentLevel.hardcore?'Pura stage dobara shuru hoga':(hasSector?'Last Save se start karo ya dobara khelo':'Payout 0 CR')}`;
      syncWalletDisplays();
-     goBtn.textContent=`Retry Level ${currentLevel.id}`;
+     goBtn.textContent=`Phir Se · Level ${currentLevel.id}`;
      if(replayBtn)replayBtn.style.display='none';
      if(allLvBtn)allLvBtn.style.display='inline-block';
      overEl.style.display='flex';
      ads.recordRaceEnded();
      ads.showMenuBanner();
    }
-   if(!timeUp)stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),simDt);
+   if(!timeUp){
+     const pq=activePhysQuery();
+     const baseProf=getLevelDifficultyProfile(currentLevel);
+     pq.gravityScale=tw.gravityScale;
+     pq.windForceX=tw.windX;
+     pq.windForceZ=tw.windZ;
+     pq.steerInvert=tw.steerInvert;
+     pq.gripScale=tw.gripOverride!==null?tw.gripOverride:baseProf.gripScale;
+     pq.mudDrag=baseProf.mudDrag*tw.mudDragMult;
+     pq.speedBoostMult=tw.speedBoostMult;
+     stepVehiclePhysics(vs,{gas,brk,steerTarget},pq,simDt);
+   }
    // Keep the sun shadow box centred on the car
    if(sun.castShadow){
      ren.shadowMap.autoUpdate=true;
@@ -2867,10 +3092,22 @@ function loop(now=performance.now()){
      rockHitNow,
      jumpLandedNow,
      recoveredNow:recNow,
+     crystalsCollected:stageDir.crystalsCollected,
+     decoyHits:stageDir.decoyHits,
+     boulderHits:stageDir.boulderHits,
+     stormTouched:stageDir.stormTouchedEver,
      carDamage:vs.carDamage||0,
      timeLeft:levelTimeLeft,
    },simDt);
    updateMissionHud();
+   anomalyFX.update(simDt,stageDir.elapsedSec,stageDir,vs.x,vs.z,activeGnd);
+   if(cpBeaconGroup&&currentLevel.checkpoints[cpIndex])cpBeaconGroup.visible=!stageDir.modifiers.beaconHidden;
+   syncStageDirectorDom();
+   if(stormFlashEl){
+     _stormFlashAmt=Math.max(0,_stormFlashAmt-realDt*2.2);
+     const wantFlash=Math.max(_stormFlashAmt,stageDir.stormTouching?0.42+0.18*Math.sin(stageDir.elapsedSec*10):0);
+     stormFlashEl.style.opacity=wantFlash>0.02?wantFlash.toFixed(2):'0';
+   }
    if((vs.stoneBumpImpact||0)>0.18&&now-lastStoneBumpSfxAt>240){lastStoneBumpSfxAt=now;camShake=Math.max(camShake,Math.min(0.08,(vs.stoneBumpImpact||0)*0.14));audio.playStoneClatter(clamp((vs.stoneBumpImpact||0)*0.55,0.14,0.34));}
    if(vs.landingImpact>0.05){
      camShake=Math.max(camShake,vs.landingImpact*0.32);
@@ -2933,8 +3170,14 @@ function loop(now=performance.now()){
    // Active level checkpoint progression (strict duplicate-trigger guard via cpVisited Set)
    const activeCp=currentLevel.checkpoints[cpIndex];
    if(activeCp&&!cpVisited.has(cpIndex)&&Math.hypot(activeCp.x-vs.x,activeCp.z-vs.z)<12.5){
-     cpVisited.add(cpIndex);
+     const hitCpIdx=cpIndex;
+     cpVisited.add(hitCpIdx);
      audio.playFlagChime();
+     const cpRes=onCheckpointReached(stageDir,currentLevel,hitCpIdx,{x:vs.x,z:vs.z,heading:vs.a,carDamage:vs.carDamage||0},levelTimeLeft);
+     if(cpRes.triggered.length>0||stageDir.twistRevealedThisRun){
+       revealedTwists=saveRevealedTwist(currentLevel.id);
+     }
+     dispatchStageSfx(stageDir.lastSfxEvents);
      cpIndex++;
      updateBeacon();
      if(cpIndex>=currentLevel.checkpoints.length){
@@ -2951,6 +3194,7 @@ function loop(now=performance.now()){
        const stars=computeStars(currentLevel,levelTimeLeft,vs.carDamage||0);
        const payout=awardStagePayout(garageState,currentLevel,missionState,true);
        levelProgress=saveLevelProgress(currentLevel.id,stars,timeUsed);
+       revealedTwists=saveRevealedTwist(currentLevel.id);
        const unlockedForestNow=wasForestLocked&&isMapUnlocked('forest',levelProgress);
        audio.playLevelCompleteFanfare(unlockedForestNow);
        if(unlockedForestNow)selectedMapTab='forest';
@@ -2958,20 +3202,22 @@ function loop(now=performance.now()){
        updateLobbyInfo();
        syncWalletDisplays();
        const mTag=payout.mode==='clean-first'
-         ?`Challenge Cleared! +${formatCoins(payout.earned)}`
+         ?`Challenge Poora! +${formatCoins(payout.earned)}`
          :payout.mode==='replay'
-           ?`Replay Cleared · +${formatCoins(payout.earned)} (10%)`
-           :`Challenge Missed · +${formatCoins(payout.earned)} stipend`;
+           ?`Replay Jeeta · +${formatCoins(payout.earned)} (10%)`
+           :`Challenge Miss · +${formatCoins(payout.earned)}`;
+       const teaser=currentLevel.nextTeaser?` · Agla: "${currentLevel.nextTeaser}"`:'';
        if(lvlGridEl)lvlGridEl.style.display='none';
        if(mapTabsEl)mapTabsEl.style.display='none';
+       if(sectorBtn)sectorBtn.style.display='none';
        if(unlockedForestNow){
-         overTitle.textContent='NEW MAP UNLOCKED: DENSE FOREST!';
-         overMsg.textContent=`Level 10 Cleared in ${formatTime(timeUsed)} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · ${mTag} · Dense Forest (11–20) open!`;
-         goBtn.textContent='Enter Dense Forest (Lv 11)';
+         overTitle.textContent='NAYA MAP KHUL GAYA: DENSE FOREST!';
+         overMsg.textContent=`Level 10 Clear (${formatTime(timeUsed)}) · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · ${mTag}${teaser}`;
+         goBtn.textContent='Dense Forest Khelo (Lv 11)';
        }else{
-         overTitle.textContent=currentLevel.id===LEVELS.length?'CHAMPIONSHIP COMPLETE!':`LEVEL ${currentLevel.id} COMPLETE!`;
-         overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · ${formatTime(timeUsed)} · Integrity ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}% · ${mTag}`;
-         goBtn.textContent=currentLevel.id<LEVELS.length?`Next: Level ${currentLevel.id+1}`:'Play Level 1 Again';
+         overTitle.textContent=currentLevel.id===LEVELS.length?'CHAMPIONSHIP JEET LIYA!':`LEVEL ${currentLevel.id} COMPLETE!`;
+         overMsg.textContent=`${currentLevel.name} · ${'★'.repeat(stars)}${'☆'.repeat(3-stars)} · ${formatTime(timeUsed)} · Health ${Math.round(Math.max(0,1-(vs.carDamage||0))*100)}% · ${mTag}${teaser}`;
+         goBtn.textContent=currentLevel.id<LEVELS.length?`Agla: Level ${currentLevel.id+1}`:'Level 1 Phir Khelo';
        }
        if(replayBtn)replayBtn.style.display='inline-block';
        if(allLvBtn)allLvBtn.style.display='inline-block';
@@ -3624,9 +3870,16 @@ function loop(now=performance.now()){
    altitude:vs.y,riverDist:nearestRiverDist,waterfallDist:curWaterfallDist,
    rainLevel:isForestNow?0.52:0,
  });
- // Steady misty exponential fog depth synced across terrain, trees, water & tracks
- const targetFogDensity=(isForestNow?forestMap.fogDensity:FOG_DENSITY)/Math.max(0.84,(currentLevel.fogScale||1.0)*Math.max(0.85,curVegDistScale));
+ // Steady misty exponential fog depth + eclipse/lightning mood synced across terrain, trees, water & tracks
+ const twistFogMult=(stageDir&&stageDir.modifiers)?(stageDir.modifiers.fogMult||1.0):1.0;
+ const twistEclipse=(stageDir&&stageDir.modifiers)?(stageDir.modifiers.eclipseAmt||0):0;
+ const twistLightning=(stageDir&&stageDir.modifiers)?(stageDir.modifiers.lightningFlash||0):0;
+ const targetFogDensity=((isForestNow?forestMap.fogDensity:FOG_DENSITY)*twistFogMult)/Math.max(0.84,(currentLevel.fogScale||1.0)*Math.max(0.85,curVegDistScale));
  scene.fog.density+=(targetFogDensity-scene.fog.density)*(1-Math.exp(-realDt*2.5));
+ const wantSunInt=Math.min(1.65,_baseSunIntCached*(1-twistEclipse*0.84)+twistLightning*1.25);
+ const wantHemiInt=Math.min(1.15,_baseHemiIntCached*(1-twistEclipse*0.72)+twistLightning*0.55);
+ sun.intensity+=(wantSunInt-sun.intensity)*(1-Math.exp(-realDt*(twistLightning>0.1?14:3.2)));
+ hemiLight.intensity+=(wantHemiInt-hemiLight.intensity)*(1-Math.exp(-realDt*(twistLightning>0.1?14:3.2)));
  tracks.mesh.material.uniforms.uFogColor.value.copy(scene.fog.color);
  tracks.mesh.material.uniforms.uFogDensity.value=scene.fog.density;
  if(isForestNow){
@@ -3640,7 +3893,7 @@ function loop(now=performance.now()){
  // ── Phase 6: Adaptive GPU Scaler & Low-Frequency HUD Updates ──
  const turnRate=((vs.a-prevYaw)/Math.max(realDt,0.008));
  prevYaw=vs.a;
- if(!isSoftwareGl&&qualityPreset!=='low'&&run&&!inLobby){
+ if(!isSoftwareGl&&qualityPreset!=='lite'&&run&&!inLobby){
    const gRes=stepGpuScaler(gpuScaler,rawMs,{targetFrameMs,workMs:prevFrameWorkMs});
    const curBypass=post&&post.isBypassed?post.isBypassed():false;
    if(optVigEl){

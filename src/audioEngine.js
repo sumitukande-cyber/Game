@@ -995,6 +995,62 @@ export function createAudioEngine() {
     playNoiseBurst(noiseBrown, 3.6, 130, 36, 0.22, 0.7, 'lowpass');
   }
 
+  function playAnomalyFlip() {
+    if (!ready()) return;
+    playTonePunch(210, 560, 0.26, 0.085, 'triangle');
+    playTonePunch(315, 840, 0.32, 0.055, 'sine', 0.07);
+  }
+
+  function playAnomalyDrop() {
+    if (!ready()) return;
+    playTonePunch(240, 64, 0.55, 0.14, 'sawtooth');
+    playNoiseBurst(noiseBrown, 0.65, 220, 55, 0.16, 0.8, 'lowpass');
+  }
+
+  function playCrystalPickup() {
+    if (!ready()) return;
+    playTonePunch(659.25, 880, 0.16, 0.075, 'sine');
+    playTonePunch(987.77, 1318.5, 0.24, 0.068, 'triangle', 0.05);
+  }
+
+  function playSpeedRing() {
+    if (!ready()) return;
+    playNoiseBurst(noisePink, 0.28, 600, 2600, 0.09, 1.4, 'bandpass');
+    playTonePunch(280, 920, 0.26, 0.08, 'sawtooth');
+  }
+
+  function playWarpWhoosh() {
+    if (!ready()) return;
+    playNoiseBurst(noisePink, 0.48, 220, 3200, 0.16, 1.2, 'bandpass');
+    playTonePunch(160, 1180, 0.38, 0.09, 'sine');
+    playTonePunch(880, 220, 0.34, 0.07, 'triangle', 0.16);
+  }
+
+  function playMirageGlitch() {
+    if (!ready()) return;
+    playTonePunch(520, 190, 0.11, 0.07, 'square');
+    playTonePunch(390, 130, 0.14, 0.065, 'sawtooth', 0.08);
+  }
+
+  function playScrambleWarn() {
+    if (!ready()) return;
+    playTonePunch(780, 740, 0.09, 0.055, 'square');
+    playTonePunch(780, 740, 0.09, 0.055, 'square', 0.14);
+  }
+
+  function playSectorSave() {
+    if (!ready()) return;
+    playTonePunch(440, 440, 0.12, 0.06, 'triangle');
+    playTonePunch(554.37, 554.37, 0.14, 0.06, 'triangle', 0.08);
+    playTonePunch(659.25, 659.25, 0.26, 0.075, 'triangle', 0.16);
+  }
+
+  function playBoulderImpact() {
+    if (!ready()) return;
+    playNoiseBurst(noiseBrown, 0.42, 180, 48, 0.24, 0.65, 'lowpass');
+    playTonePunch(110, 34, 0.28, 0.18, 'triangle');
+  }
+
   function update(dt, state = {}) {
     if (crashCooldown > 0) crashCooldown -= dt;
     if (landCooldown > 0) landCooldown -= dt;
@@ -1153,5 +1209,14 @@ export function createAudioEngine() {
     playCheckpointHorn,
     playHorn,
     playThunder,
+    playAnomalyFlip,
+    playAnomalyDrop,
+    playCrystalPickup,
+    playSpeedRing,
+    playWarpWhoosh,
+    playMirageGlitch,
+    playScrambleWarn,
+    playSectorSave,
+    playBoulderImpact,
   };
 }

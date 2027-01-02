@@ -1242,8 +1242,13 @@ function stepSub(s, input, query, dt) {
   const wasAirborne = s.airborne;
 
   // Dynamic vehicle specs & garage upgrades
-  const vehMaxSpeedMs = query.maxSpeedMs !== undefined ? clamp(query.maxSpeedMs, MAX_SPEED_MS, 240 / 3.6) : MAX_SPEED_MS;
-  const vehPowerMult = query.powerMult !== undefined ? clamp(query.powerMult, 0.6, 2.5) : 1.0;
+  const twistSpeedBoost = query.speedBoostMult !== undefined ? clamp(query.speedBoostMult, 0.6, 1.8) : 1.0;
+  const twistGravScale = query.gravityScale !== undefined ? clamp(query.gravityScale, 0.35, 2.2) : 1.0;
+  const twistWindX = query.windForceX || 0;
+  const twistWindZ = query.windForceZ || 0;
+  const twistSteerInvert = Boolean(query.steerInvert);
+  const vehMaxSpeedMs = (query.maxSpeedMs !== undefined ? clamp(query.maxSpeedMs, MAX_SPEED_MS, 240 / 3.6) : MAX_SPEED_MS) * twistSpeedBoost;
+  const vehPowerMult = (query.powerMult !== undefined ? clamp(query.powerMult, 0.6, 2.5) : 1.0) * (twistSpeedBoost > 1.0 ? 1 + (twistSpeedBoost - 1) * 0.65 : 1.0);
   const vehMassKg = query.massKg !== undefined ? clamp(query.massKg, 1100, 4200) : 1850;
   const massRatio = clamp(vehMassKg / 1850, 0.75, 1.85);
   const massWeightMult = clamp(1 + (massRatio - 1) * 0.85, 0.74, 1.80);
@@ -1262,8 +1267,8 @@ function stepSub(s, input, query, dt) {
   const vehArmorMult = query.armorDamageMult !== undefined ? clamp(query.armorDamageMult, 0.25, 1.5) : 1.0;
   const vehStoneDamp = query.stoneBumpDampMult !== undefined ? clamp(query.stoneBumpDampMult, 0.35, 1.2) : 1.0;
   const vehGears = query.gearThresholds || GEAR_THRESHOLDS;
-  const stageGripScale = clamp(query.gripScale !== undefined ? query.gripScale : 1.0, 0.65, 1.15);
-  const stageMudDrag = clamp((query.mudDrag !== undefined ? query.mudDrag : 1.0) * vehMudDragMult, 0.65, 1.80);
+  const stageGripScale = clamp(query.gripScale !== undefined ? query.gripScale : 1.0, 0.52, 1.25);
+  const stageMudDrag = clamp((query.mudDrag !== undefined ? query.mudDrag : 1.0) * vehMudDragMult, 0.55, 1.95);
   const dMultGlobal = query.damageMult !== undefined ? query.damageMult : 1.0;
 
   // Basis vectors in world space (-Z forward, +Y up, +X right)
@@ -1276,7 +1281,8 @@ function stepSub(s, input, query, dt) {
 
   // Smooth variable steering: progressive precision curve near center, full lock at edges, speed-adaptive slew
   const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
-  const targetClamped = clamp(steerTarget, -1, 1);
+  const rawTarget = twistSteerInvert ? -steerTarget : steerTarget;
+  const targetClamped = clamp(rawTarget, -1, 1);
   const absTarget = Math.abs(targetClamped);
   const shapedTarget = Math.sign(targetClamped) * (0.44 * absTarget + 0.56 * Math.pow(absTarget, 1.55));
   const wantSteer = (shapedTarget * MAX_STEER_RAD) / (1 + speed * STEER_SPEED_ATTEN);
@@ -1318,10 +1324,10 @@ function stepSub(s, input, query, dt) {
         ? 0.55
         : 0;
 
-  // Reset forces & torques (heavy gravity + speed-based aerodynamic downforce)
+  // Reset forces & torques (gravity scale + crosswind gale + speed-based aerodynamic downforce)
   const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
-  const downforceN = effMass * Math.min(DOWNFORCE_MAX_G, DOWNFORCE_COEFF * horizSpeed * horizSpeed);
-  vSet(_F, 0, -PHYS_G * effMass - downforceN, 0);
+  const downforceN = effMass * Math.min(DOWNFORCE_MAX_G, DOWNFORCE_COEFF * horizSpeed * horizSpeed) * (twistGravScale < 0.8 ? twistGravScale : 1.0);
+  vSet(_F, twistWindX * effMass, -PHYS_G * twistGravScale * effMass - downforceN, twistWindZ * effMass);
   vSet(_T, 0, 0, 0);
 
   const mounts = query.wheelMounts || s.mounts || DEFAULT_WHEEL_MOUNTS;
@@ -1637,8 +1643,8 @@ function stepSub(s, input, query, dt) {
     }
   }
 
-  // Smooth ground-hugging crest clamp: suppresses upward spring catapult on undulations when grounded
-  if (!wasAirborne && touching >= 2 && s.vel.y > 0) {
+  // Smooth ground-hugging crest clamp: suppresses upward spring catapult on undulations when grounded (relaxed in low gravity)
+  if (!wasAirborne && touching >= 2 && s.vel.y > 0 && twistGravScale >= 0.8) {
     const slopeFollowVy = Math.max(0, fwdSpeed * Math.max(0, sinFwd));
     const maxUpKick = slopeFollowVy + 0.85;
     if (s.vel.y > maxUpKick) {

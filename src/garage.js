@@ -385,6 +385,10 @@ export function createMissionState(level) {
     recoveries: 0,
     jumpsLanded: 0,
     mudStalls: 0,
+    crystalsCollected: 0,
+    decoyHits: 0,
+    boulderHits: 0,
+    stormTouched: false,
     launchedOnce: false,
     mudStallCooldown: 0,
     damagePct: 0,
@@ -402,6 +406,16 @@ export function stepMissionState(ms, snap, dt) {
   if (snap.rockHitNow) ms.rockHits += 1;
   if (snap.jumpLandedNow) ms.jumpsLanded += 1;
   if (snap.recoveredNow) ms.recoveries += 1;
+  if (snap.crystalsCollected !== undefined) {
+    ms.crystalsCollected = Math.max(ms.crystalsCollected, Math.floor(Number(snap.crystalsCollected) || 0));
+  }
+  if (snap.decoyHits !== undefined) {
+    ms.decoyHits = Math.max(ms.decoyHits, Math.floor(Number(snap.decoyHits) || 0));
+  }
+  if (snap.boulderHits !== undefined) {
+    ms.boulderHits = Math.max(ms.boulderHits, Math.floor(Number(snap.boulderHits) || 0));
+  }
+  if (snap.stormTouched) ms.stormTouched = true;
 
   if (ms.mudStallCooldown > 0) ms.mudStallCooldown = Math.max(0, ms.mudStallCooldown - dt);
   if (ms.launchedOnce && snap.inMud && speedKmh < 2.0 && snap.gas && ms.mudStallCooldown <= 0) {
@@ -430,6 +444,10 @@ export function evaluateMissionStatus(level, ms) {
   const jumps = ms.jumpsLanded;
   const stalls = ms.mudStalls;
   const tLeft = Math.ceil(ms.timeLeft);
+  const crystals = ms.crystalsCollected || 0;
+  const decoys = ms.decoyHits || 0;
+  const boulders = ms.boulderHits || 0;
+  const stormTouched = Boolean(ms.stormTouched);
 
   let ok = true;
   let failedEarly = false;
@@ -479,6 +497,29 @@ export function evaluateMissionStatus(level, ms) {
     const subOk = tLeft >= m.minTimeLeft;
     ok = ok && subOk;
     parts.push(`Left ${tLeft}/${m.minTimeLeft}s`);
+  }
+  if (m.minCrystals !== undefined) {
+    const subOk = crystals >= m.minCrystals;
+    ok = ok && subOk;
+    parts.push(`Crystals ${crystals}/${m.minCrystals}`);
+  }
+  if (m.maxDecoyHits !== undefined) {
+    const subOk = decoys <= m.maxDecoyHits;
+    ok = ok && subOk;
+    if (!subOk) failedEarly = true;
+    parts.push(`Decoys ${decoys}/${m.maxDecoyHits}`);
+  }
+  if (m.maxBoulderHits !== undefined) {
+    const subOk = boulders <= m.maxBoulderHits;
+    ok = ok && subOk;
+    if (!subOk) failedEarly = true;
+    parts.push(`Boulders ${boulders}/${m.maxBoulderHits}`);
+  }
+  if (m.noStormTouch) {
+    const subOk = !stormTouched;
+    ok = ok && subOk;
+    if (!subOk) failedEarly = true;
+    parts.push(stormTouched ? 'Storm HIT' : 'Storm Clear');
   }
 
   return { passed: ok, failedEarly, text: parts.join(' · ') };

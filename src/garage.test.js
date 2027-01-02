@@ -147,6 +147,7 @@ test('strict payout pays 100% on first clean mission pass, 10% on missed or repl
   assert.equal(missedPayout.earned, Math.round(lv.bounty * 0.10));
 
   const cleanRun = createMissionState(lv);
+  cleanRun.crystalsCollected = (lv.mission && lv.mission.minCrystals) || 0;
   const firstClean = awardStagePayout(s, lv, cleanRun, true);
   assert.equal(firstClean.mode, 'clean-first');
   assert.equal(firstClean.earned, lv.bounty);
