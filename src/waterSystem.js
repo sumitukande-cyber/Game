@@ -501,8 +501,9 @@ export function createReactiveWater(
     }
   `;
 
-  const geo = new THREE.PlaneGeometry(size, size, segments, segments);
-  geo.rotateX(-Math.PI / 2);
+  const waterGroup = new THREE.Group();
+  waterGroup.name = 'reactive_water_tiles';
+  waterGroup.position.y = waterLevel;
 
   const mat = new THREE.ShaderMaterial({
     uniforms,
@@ -512,8 +513,49 @@ export function createReactiveWater(
     depthWrite: false,
   });
 
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.y = waterLevel;
+  const gridN = 6;
+  const tileSize = size / gridN;
+  const tileSegs = Math.max(4, Math.ceil(segments / gridN));
+  const sharedTileGeo = new THREE.PlaneGeometry(tileSize, tileSize, tileSegs, tileSegs);
+  sharedTileGeo.rotateX(-Math.PI / 2);
+  sharedTileGeo.computeBoundingBox();
+  sharedTileGeo.computeBoundingSphere();
+
+  let activeTileCount = 0;
+  for (let gz = 0; gz < gridN; gz++) {
+    const cz = (gz + 0.5 - gridN * 0.5) * tileSize;
+    for (let gx = 0; gx < gridN; gx++) {
+      const cx = (gx + 0.5 - gridN * 0.5) * tileSize;
+      // CPU pre-filter: sample 7x7 grid across tile; skip completely dry mountain tiles!
+      let hasWater = false;
+      for (let sz = 0; sz <= 6 && !hasWater; sz++) {
+        const wz = cz + (sz / 6 - 0.5) * tileSize;
+        for (let sx = 0; sx <= 6; sx++) {
+          const wx = cx + (sx / 6 - 0.5) * tileSize;
+          if (heightAt(wx, wz) < waterLevel + 0.45) {
+            hasWater = true;
+            break;
+          }
+        }
+      }
+      if (!hasWater) continue;
+      const tileMesh = new THREE.Mesh(sharedTileGeo, mat);
+      tileMesh.position.set(cx, 0, cz);
+      tileMesh.matrixAutoUpdate = false;
+      tileMesh.updateMatrix();
+      tileMesh.frustumCulled = true;
+      waterGroup.add(tileMesh);
+      activeTileCount++;
+    }
+  }
+  if (activeTileCount === 0) {
+    const fallbackGeo = new THREE.PlaneGeometry(size, size, Math.max(8, Math.round(segments * 0.5)), Math.max(8, Math.round(segments * 0.5)));
+    fallbackGeo.rotateX(-Math.PI / 2);
+    const fallbackMesh = new THREE.Mesh(fallbackGeo, mat);
+    fallbackMesh.frustumCulled = true;
+    waterGroup.add(fallbackMesh);
+  }
+  const mesh = waterGroup;
   scene.add(mesh);
 
   function update(

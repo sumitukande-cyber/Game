@@ -1725,9 +1725,9 @@ export function buildOrganicPineCrownGeo() {
   return geo;
 }
 
-/** Matching 3-tier scalloped far-LOD pine tree merged with tapered trunk. */
+/** Matching 3-tier scalloped far-LOD pine tree merged with tapered trunk (ultra-low poly, opaque). */
 export function buildOrganicFarPineGeo() {
-  const trunk = new THREE.CylinderGeometry(0.20, 0.62, 10.0, 5).translate(0, 5.0, 0).toNonIndexed();
+  const trunk = new THREE.CylinderGeometry(0.20, 0.62, 10.0, 4).translate(0, 5.0, 0).toNonIndexed();
   const tp = trunk.attributes.position;
   const tCol = new Float32Array(tp.count * 3);
   const tb = new THREE.Color(0x322217);
@@ -1746,9 +1746,9 @@ export function buildOrganicFarPineGeo() {
   const cBody = new THREE.Color(0x285b2e);
   const cTip = new THREE.Color(0x52863b);
   const cApex = new THREE.Color(0x689846);
-  appendOrganicScallopedPineTier(pos, col, { yBase: 3.2, radius: 4.3, height: 6.2, lobes: 7, droop: 0.78, phase: 0.0, cUnder, cInner, cBody, cTip, cApex });
-  appendOrganicScallopedPineTier(pos, col, { yBase: 7.4, radius: 3.2, height: 6.0, lobes: 7, droop: 0.60, phase: 0.6, cUnder, cInner, cBody, cTip, cApex });
-  appendOrganicScallopedPineTier(pos, col, { yBase: 11.4, radius: 2.0, height: 6.6, lobes: 6, droop: 0.40, phase: 1.2, cUnder, cInner, cBody, cTip, cApex });
+  appendOrganicScallopedPineTier(pos, col, { yBase: 3.2, radius: 4.3, height: 6.2, lobes: 6, droop: 0.78, phase: 0.0, cUnder, cInner, cBody, cTip, cApex });
+  appendOrganicScallopedPineTier(pos, col, { yBase: 7.4, radius: 3.2, height: 6.0, lobes: 6, droop: 0.60, phase: 0.6, cUnder, cInner, cBody, cTip, cApex });
+  appendOrganicScallopedPineTier(pos, col, { yBase: 11.4, radius: 2.0, height: 6.6, lobes: 5, droop: 0.40, phase: 1.2, cUnder, cInner, cBody, cTip, cApex });
   const crown = new THREE.BufferGeometry();
   crown.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   crown.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -1962,10 +1962,10 @@ function bakeGradientVertexColors(geo, bottomHex, midHex, topHex, {
 }
 
   const trunkGeo = buildOrganicPineTrunkGeo();
-  const crownGeo = buildTexturedPineCrownGeo(isMobile ? 9 : 13);
+  const crownGeo = buildTexturedPineCrownGeo(isMobile ? 6 : 8);
   const farPineGeo = buildOrganicFarPineGeo();
-  const fernGeo = buildArchingFernGeo({ scale: 1.0, frondCount: 7 });
-  const grassGeo = buildGrassClumpGeo({ scale: 1.0, bladeCount: 9 });
+  const fernGeo = buildArchingFernGeo({ scale: 1.0, frondCount: 5 });
+  const grassGeo = buildGrassClumpGeo({ scale: 1.0, bladeCount: 6 });
   const shrubGeo = buildOrganicShrubGeo({ scale: 1.0 });
 
   const logGeo = new THREE.CylinderGeometry(0.32, 0.38, 4.8, 6);
@@ -2221,8 +2221,10 @@ function bakeGradientVertexColors(geo, bottomHex, midHex, topHex, {
     const focZ = predFocus ? predFocus.z : camZ;
     const shX = shadowPos ? shadowPos.x : camX;
     const shZ = shadowPos ? shadowPos.z : camZ;
+    const halfChunk = chunkSize * 0.5;
     const shLimit = shadowRange + chunkSize * 0.72;
     const scale = Math.max(0.55, distScale);
+    const pineLodScale = Math.max(0.76, scale);
     const hystBase = isMobile ? 14 : 20;
     const minHystBase = isMobile ? 10 : 16;
 
@@ -2239,15 +2241,29 @@ function bakeGradientVertexColors(geo, bottomHex, midHex, topHex, {
         }
         continue;
       }
-      const dCam = Math.hypot(ch.cx - camX, ch.cz - camZ);
-      const d = predFocus ? Math.min(dCam, Math.hypot(ch.cx - focX, ch.cz - focZ) + 28) : dCam;
+      // Measure distance to nearest edge of the chunk AABB so near trees in large chunks never drop to far LOD early
+      const edgeCam = Math.hypot(
+        Math.max(0, Math.abs(ch.cx - camX) - halfChunk),
+        Math.max(0, Math.abs(ch.cz - camZ) - halfChunk)
+      );
+      const d = predFocus
+        ? Math.min(
+            edgeCam,
+            Math.hypot(
+              Math.max(0, Math.abs(ch.cx - focX) - halfChunk),
+              Math.max(0, Math.abs(ch.cz - focZ) - halfChunk)
+            ) + 20
+          )
+        : edgeCam;
       const inShadowBand = castSh && Math.hypot(ch.cx - shX, ch.cz - shZ) <= shLimit;
       for (let l = 0; l < ch.layers.length; l++) {
         const layer = ch.layers[l];
         const prevVis = layer._vis === true;
         const hyst = prevVis ? hystBase : 0;
-        const minD = layer.minDist > 0 ? Math.max(0, layer.minDist * scale - (prevVis ? minHystBase : 0)) : -1;
-        const maxD = layer.maxDist * scale + hyst;
+        const minScale = layer.minDist === pineLodDist ? pineLodScale : scale;
+        const maxScale = layer.maxDist === pineLodDist ? pineLodScale : scale;
+        const minD = layer.minDist > 0 ? Math.max(0, layer.minDist * minScale - (prevVis ? minHystBase : 0)) : -1;
+        const maxD = layer.maxDist * maxScale + hyst;
         const vis = d > minD && d <= maxD;
         layer._vis = vis;
         if (layer.mesh.visible !== vis) layer.mesh.visible = vis;

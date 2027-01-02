@@ -222,8 +222,8 @@ export function stepGpuScaler(state, frameMs, opts = {}) {
 
   const maxAllowedTier = state.maxTier !== undefined ? state.maxTier : GPU_TIERS.length - 1;
   if (state.cooldownSec <= 0 && state.sampleCount >= 18) {
-    // Drop a tier promptly if frame time exceeds ~24 ms (< ~41 FPS) to keep 30–60 FPS rock steady
-    if (state.emaMs > 24.0 && state.tier > 0) {
+    // Drop a tier promptly if frame time exceeds ~22 ms (< ~45 FPS) to keep GPU load balanced
+    if (state.emaMs > 22.0 && state.tier > 0) {
       state.tier -= 1;
       state.cooldownSec = 3.5;
       changed = true;

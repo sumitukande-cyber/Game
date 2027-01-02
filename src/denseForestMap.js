@@ -29,6 +29,7 @@ import {
 import {
   LOD_NEAR,
   LOD_MID,
+  computePredictiveFocus,
   classifyChunkLod,
   stepStreamingBudget,
 } from './worldStreamer.js';
@@ -387,7 +388,7 @@ export function createDenseForestMap(scene, opts) {
   });
   applyGroundDetail(landMat);
   const forestTerrain = createChunkedTerrain(group, tg, landMat, {
-    N, S, tiles: 1, receiveShadow: false, maxDist: 1e6,
+    N, S, tiles: 8, receiveShadow: false, maxDist: 860,
   });
 
   // ── 3. Photorealistic flowing jungle river & rapids water ──
@@ -615,19 +616,19 @@ export function createDenseForestMap(scene, opts) {
     spec: forestDenseSpec,
     hAt,
     solid,
-    chunkSize: 96,
-    pineLodDist: isLowEnd ? 96 : (isMobile ? 124 : 185),
-    pineDist: isLowEnd ? 520 : (isMobile ? 680 : 850),
-    fernSmallDist: isLowEnd ? 64 : (isMobile ? 86 : 128),
-    fernTallDist: isLowEnd ? 88 : (isMobile ? 116 : 168),
-    grassDist: isLowEnd ? 56 : (isMobile ? 74 : 118),
-    shrubDist: isLowEnd ? 96 : (isMobile ? 130 : 210),
-    propDist: isLowEnd ? 110 : (isMobile ? 140 : 220),
+    chunkSize: 72,
+    pineLodDist: isLowEnd ? 68 : (isMobile ? 84 : 115),
+    pineDist: isLowEnd ? 640 : (isMobile ? 760 : 850),
+    fernSmallDist: isLowEnd ? 58 : (isMobile ? 76 : 118),
+    fernTallDist: isLowEnd ? 80 : (isMobile ? 106 : 156),
+    grassDist: isLowEnd ? 48 : (isMobile ? 64 : 102),
+    shrubDist: isLowEnd ? 88 : (isMobile ? 120 : 190),
+    propDist: isLowEnd ? 100 : (isMobile ? 130 : 200),
     registerSolidLogs: true,
     stoneModels,
     castSh: false,
     isMobile: isMobile || isLowEnd,
-    singleBatch: true,
+    singleBatch: false,
   });
 
   // ── 8. Overhead drooping jungle liana vines spanning narrow muddy trails (Image 2!) ──
@@ -761,7 +762,7 @@ export function createDenseForestMap(scene, opts) {
     receiveShadow: false,
     tintSpread: 0.12,
     solid,
-    singleBatch: true,
+    singleBatch: false,
   });
 
   // Old sun shafts & floating spores removed for clean misty dense-forest fog atmosphere
@@ -952,7 +953,7 @@ export function createDenseForestMap(scene, opts) {
     isLowEnd,
     isMobile,
     seed: 9419,
-    singleBatch: true,
+    singleBatch: false,
   });
 
   // ── 12. Pre-rendered 130x130 offscreen minimap bitmap ──
@@ -1009,18 +1010,23 @@ export function createDenseForestMap(scene, opts) {
       wfUniforms.uTime.value = timeSec;
     }
 
-    // Single-batch whole-map mode: skip per-frame frustum/streaming loops completely
+    cam.updateMatrixWorld();
+    _proj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    _frust.setFromProjectionMatrix(_proj);
+    const predFocus = computePredictiveFocus(vs.x, vs.z, vs.vx, vs.vz, vs.a);
+    forestTerrain.update(cam, _frust, 860);
+    forestDenseField.update(cam, _frust, predFocus, curVegDistScale, vs, shadowRange);
+    forestProps.update(cam, _frust, curVegDistScale);
+    forestRiverStones.update(cam, _frust, 220 * Math.max(0.75, curVegDistScale));
+
     if (streamChunks.length) {
-      cam.updateMatrixWorld();
-      _proj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-      _frust.setFromProjectionMatrix(_proj);
       for (let i = 0; i < streamChunks.length; i++) {
         const ch = streamChunks[i];
         const inF = _frust.intersectsSphere(ch.sphere);
         const lod = classifyChunkLod({
           cx: ch.cx, cz: ch.cz,
           camX: cam.position.x, camZ: cam.position.z,
-          focusX: cam.position.x, focusZ: cam.position.z,
+          focusX: predFocus.x, focusZ: predFocus.z,
           nearDist: isLowEnd ? 32 : (isMobile ? 42 : 68),
           midDist: isLowEnd ? 320 : (isMobile ? 390 : 540),
           prevLod: ch.lod, hysteresis: 20,

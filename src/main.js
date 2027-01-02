@@ -57,7 +57,7 @@ import { createReactiveWater } from './waterSystem.js';
 import { WaterFX } from './WaterFX.js';
 import { createNavArrow2D } from './navArrow.js';
 import {
-  applyFoliageTranslucencyShader,
+  applyStableLambertFoliageShader,
   createWaterfallShaderMaterial,
 } from './envShaders.js';
 import { createStaticEnvProps } from './staticEnvProps.js';
@@ -210,7 +210,7 @@ const FOG_COLOR=VALLEY_FOG_COLOR,FOG_DENSITY=VALLEY_FOG_DENSITY;
 const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.FogExp2(FOG_COLOR,FOG_DENSITY);
 const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?820:960);
 const ren=new T.WebGLRenderer({
-  antialias:!isLowEnd,
+  antialias:!isLowEnd&&!isMobile,
   powerPreference:'high-performance',
   preserveDrawingBuffer:false,
   stencil:false,
@@ -305,9 +305,9 @@ const gpuScaler=createGpuScalerState({
   maxTier:isMobile?1:(isLowEnd?1:2),
 });
 const QUALITY_PRESETS={
-  low:{label:'GFX: LOW',shadows:false,shadowRes:384,shadowRange:12,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:0.50},
-  medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:640,vegScale:0.65},
-  high:{label:'GFX: HIGH',shadows:true,shadowRes:768,shadowRange:20,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?640:720,vegScale:0.80},
+  low:{label:'GFX: LOW',shadows:false,shadowRes:384,shadowRange:12,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:0.55},
+  medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:640,vegScale:0.75},
+  high:{label:'GFX: HIGH',shadows:!isMobile,shadowRes:768,shadowRange:20,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?600:720,vegScale:0.95},
 };
 let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
 try{
@@ -562,7 +562,7 @@ const landMat=new T.MeshLambertMaterial({
 });
 applyGroundDetail(landMat);
 const valleyTerrain=createChunkedTerrain(scene,tg,landMat,{
-  N,S,tiles:1,receiveShadow:false,maxDist:1e6,
+  N,S,tiles:8,receiveShadow:false,maxDist:860,
 });
 
 // Photorealistic real-time flowing GLSL water surface (river currents, lake swirls, shallow caustics, cloud reflections)
@@ -613,8 +613,8 @@ const BRANCH_POOL_N=isLowRam?20:34;
 const branchMainGeo=new T.CylinderGeometry(0.055,0.095,1.45,5).rotateZ(Math.PI/2);
 const branchTwigGeo=new T.CylinderGeometry(0.025,0.048,0.68,5).rotateZ(0.85).translate(0.35,0.22,0.08);
 const branchBarkMat=new T.MeshStandardMaterial({color:0x4b3420,roughness:0.93,metalness:0.0});
-const branchLeafMat=new T.MeshStandardMaterial({color:0x3c762b,roughness:0.64,metalness:0.0,envMapIntensity:0.55,side:T.DoubleSide});
-applyFoliageTranslucencyShader(branchLeafMat,{wrap:0.44,translucency:0.34,underFill:0.30});
+const branchLeafMat=new T.MeshLambertMaterial({color:0x3c762b,side:T.DoubleSide});
+applyStableLambertFoliageShader(branchLeafMat,{backDiffuse:0.74,backIndirect:0.84});
 const branchTuftGeo=new T.PlaneGeometry(0.62,0.48);
 const branchPool=Array.from({length:BRANCH_POOL_N},()=>{
   const g=new T.Group();
@@ -898,7 +898,7 @@ function scatterStreamedTrees(n,treeAsset,r,lo,hi,where,tintAmt=0.14,aoScale=4.0
  });
 }
 
-const mossyRockMat=new T.MeshLambertMaterial({color:0x7c7e74,flatShading:true});
+const mossyRockMat=new T.MeshLambertMaterial({color:0x7c7e74});
 
 const qScale=isLowEnd?0.56:(isMobile?0.84:1.0);
 const stoneModels=envModels.stones||[];
@@ -981,19 +981,19 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   spec:valleyDenseSpec,
   hAt,
   solid,
-  chunkSize:96,
-  pineLodDist:isLowEnd?96:(isMobile?124:185),
-  pineDist:isLowEnd?520:(isMobile?680:850),
-  fernSmallDist:isLowEnd?64:(isMobile?86:128),
-  fernTallDist:isLowEnd?88:(isMobile?116:168),
-  grassDist:isLowEnd?56:(isMobile?74:118),
-  shrubDist:isLowEnd?96:(isMobile?130:210),
-  propDist:isLowEnd?110:(isMobile?140:220),
+  chunkSize:72,
+  pineLodDist:isLowEnd?68:(isMobile?84:115),
+  pineDist:isLowEnd?640:(isMobile?760:850),
+  fernSmallDist:isLowEnd?58:(isMobile?76:118),
+  fernTallDist:isLowEnd?80:(isMobile?106:156),
+  grassDist:isLowEnd?48:(isMobile?64:102),
+  shrubDist:isLowEnd?88:(isMobile?120:190),
+  propDist:isLowEnd?100:(isMobile?130:200),
   registerSolidLogs:true,
   stoneModels,
   castSh:false,
   isMobile:isMobile||isLowEnd,
-  singleBatch:true,
+  singleBatch:false,
 });
 if(puddlePts.length){
   const pInst=new T.InstancedMesh(puddleGeo,puddleMat,puddlePts.length);
@@ -1026,7 +1026,7 @@ const valleyProps=createStaticEnvProps(scene,{
   isLowEnd,
   isMobile,
   seed:9013,
-  singleBatch:true,
+  singleBatch:false,
 });
 const rockSlots=computeCuratedPlacements({
   count:Math.round(420*qScale),seed:2213,bounds:[-330,330,-330,330],
@@ -1085,7 +1085,7 @@ const valleyFixedStones=mountEqualCountFixedStones(scene,{
   receiveShadow:false,
   tintSpread:0.12,
   solid,
-  singleBatch:true,
+  singleBatch:false,
 });
 
 // Realistic Kashmir timber-and-stone alpine chalet cottages
@@ -3548,18 +3548,23 @@ function loop(now=performance.now()){
    }
  }
 
- // ── Phase 3: Synchronized Camera-Anchored Visibility (zero alternating-frame flipbook switching) ──
+ // ── Phase 3: CPU Frustum Culling, Predictive Look-Ahead & Progressive LOD ──
  const isForestNow=activeMapId==='forest';
- if(!isForestNow&&(streamChunks.length||lodChunks.length)){
+ if(!isForestNow){
    cam.updateMatrixWorld();
    _lodProj.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
    _lodFrustum.setFromProjectionMatrix(_lodProj);
+   const predFocus=computePredictiveFocus(vs.x,vs.z,vs.vx,vs.vz,vs.a);
+   valleyTerrain.update(cam,_lodFrustum,860);
+   valleyDenseField.update(cam,_lodFrustum,predFocus,curVegDistScale,vs,curShadowRange);
+   valleyProps.update(cam,_lodFrustum,curVegDistScale);
+   valleyFixedStones.update(cam,_lodFrustum,220*Math.max(0.75,curVegDistScale));
    for(let i=0;i<streamChunks.length;i++){
      const ch=streamChunks[i];
      const inF=_lodFrustum.intersectsSphere(ch.sphere);
      const lod=classifyChunkLod({
        cx:ch.cx,cz:ch.cz,camX:cam.position.x,camZ:cam.position.z,
-       focusX:cam.position.x,focusZ:cam.position.z,
+       focusX:predFocus.x,focusZ:predFocus.z,
        nearDist:isLowEnd?32:(isMobile?42:68),
        midDist:isLowEnd?330:(isMobile?410:560),
        prevLod:ch.lod,hysteresis:20,distScale:curVegDistScale,inFrustum:inF,
@@ -3568,18 +3573,20 @@ function loop(now=performance.now()){
      _treeTargets[i].lod=lod;
      _treeTargets[i].dist=dist;
    }
-   stepStreamingBudget(streamChunks,_treeTargets,isMobile?10:14);
-   for(let i=0;i<streamChunks.length;i++){
-     const ch=streamChunks[i];
-     const showNear=!ch.alwaysMid&&ch.lod===LOD_NEAR;
-     const showMid=ch.alwaysMid?(ch.lod===LOD_NEAR||ch.lod===LOD_MID):(ch.lod===LOD_MID);
-     const nearShadow=!isMobile&&!isLowEnd&&!isLowRam&&sun.castShadow&&showNear&&Math.hypot(ch.cx-vs.x,ch.cz-vs.z)<=curShadowRange+16;
-     for(let m=0;m<ch.nearMeshes.length;m++){
-       const nm=ch.nearMeshes[m];
-       nm.visible=ch.alwaysMid?showMid:showNear;
-       if(nm.castShadow!==nearShadow)nm.castShadow=nearShadow;
+   if(streamChunks.length){
+     stepStreamingBudget(streamChunks,_treeTargets,isMobile?10:14);
+     for(let i=0;i<streamChunks.length;i++){
+       const ch=streamChunks[i];
+       const showNear=!ch.alwaysMid&&ch.lod===LOD_NEAR;
+       const showMid=ch.alwaysMid?(ch.lod===LOD_NEAR||ch.lod===LOD_MID):(ch.lod===LOD_MID);
+       const nearShadow=!isMobile&&!isLowEnd&&!isLowRam&&sun.castShadow&&showNear&&Math.hypot(ch.cx-vs.x,ch.cz-vs.z)<=curShadowRange+16;
+       for(let m=0;m<ch.nearMeshes.length;m++){
+         const nm=ch.nearMeshes[m];
+         nm.visible=ch.alwaysMid?showMid:showNear;
+         if(nm.castShadow!==nearShadow)nm.castShadow=nearShadow;
+       }
+       ch.midMesh.visible=showMid;
      }
-     ch.midMesh.visible=showMid;
    }
    for(let i=0;i<lodChunks.length;i++){
      const ch=lodChunks[i];
