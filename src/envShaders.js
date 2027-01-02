@@ -377,22 +377,13 @@ export function createWaterfallShaderMaterial({ fogColor = 0xa9afa0, fogNear = 6
       varying vec2 vUv;
       varying float vFogDepth;
 
-      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float noise(vec2 p) {
-        vec2 i = floor(p); vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-          f.y
-        );
-      }
-
       void main() {
-        float flow1 = noise(vec2(vUv.x * 16.0, vUv.y * 5.0 + uTime * uSpeed));
-        float flow2 = noise(vec2(vUv.x * 32.0 + 3.1, vUv.y * 9.5 + uTime * (uSpeed * 1.65)));
-        float flow3 = noise(vec2(vUv.x * 8.0 - 1.7, vUv.y * 2.8 + uTime * (uSpeed * 0.8)));
-        float streak = smoothstep(0.24, 0.86, flow1 * 0.50 + flow2 * 0.34 + flow3 * 0.32);
+        float y1 = vUv.y * 12.0 + uTime * uSpeed * 2.2;
+        float y2 = vUv.y * 22.0 + uTime * uSpeed * 3.4;
+        float x1 = vUv.x * 28.0;
+        float f1 = 0.5 + 0.5 * sin(x1 + sin(y1 * 0.45) * 1.4) * cos(y1 * 0.5 + sin(x1 * 0.35));
+        float f2 = 0.5 + 0.5 * sin(vUv.x * 52.0 - y2 * 0.35);
+        float streak = smoothstep(0.24, 0.86, f1 * 0.62 + f2 * 0.38);
 
         float edgeX = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
         float topLip = smoothstep(1.0, 0.88, vUv.y);

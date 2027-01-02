@@ -61,6 +61,15 @@ const VEHICLE_COCKPIT_CAL = {
     paintHex: 0x1b4332,
     cageHex: 0x1c2026,
   },
+  monarch: {
+    // Balanced luxury 4x4 cockpit aligned inside Monarch SUV greenhouse
+    localEye: { x: -0.36, y: 1.30, z: 0.74 },
+    pitchOffset: -0.15,
+    offset: { x: 0, y: 0.32, z: -0.28 },
+    scale: 1.03,
+    paintHex: 0x465242,
+    cageHex: 0x1c2026,
+  },
 };
 
 function getCockpitCalibration(vehicleId = 'jeep') {

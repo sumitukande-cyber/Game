@@ -456,7 +456,7 @@ body[data-state="loading"] #stage{
   min-width:0;
 }
 #dist{
-  max-width:170px;
+  max-width:240px;
   white-space:nowrap;
   overflow:hidden;
   text-overflow:ellipsis;
@@ -740,7 +740,10 @@ body[data-state="loading"] #stage{
 #overTitleRow{display:inline-flex;align-items:center;justify-content:center;gap:12px}
 #gameLogo{width:34px;height:34px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);box-shadow:none;flex-shrink:0;object-fit:cover}
 #over h1{margin:0;font-family:var(--font-disp);font-size:clamp(19px,3.6vw,26px);letter-spacing:.1em;color:#f5f7fa}
-#m{margin:0;font-size:12px;max-width:660px;color:#9ba5b7;line-height:1.35}
+#over.is-gameover h1{color:#ff6b57;text-shadow:0 2px 18px rgba(224,62,45,0.45)}
+#over.is-win h1{color:#5ce69a;text-shadow:0 2px 18px rgba(52,199,123,0.35)}
+#m{margin:0;font-size:12.5px;max-width:680px;color:#cfd6e4;line-height:1.4}
+#over.is-gameover #m{color:#ffd2ca;font-weight:600}
 #mapTabs{
   display:flex;
   align-items:center;
@@ -773,11 +776,11 @@ body[data-state="loading"] #stage{
 .mapTab.locked{opacity:.42;cursor:not-allowed;background:transparent;border-color:transparent}
 #lvlGrid{
   display:grid;
-  grid-template-columns:repeat(5,minmax(120px,1fr));
-  gap:8px;
+  grid-template-columns:repeat(5,minmax(130px,1fr));
+  gap:9px;
   width:100%;
-  max-width:860px;
-  max-height:56vh;
+  max-width:940px;
+  max-height:62vh;
   overflow-y:auto;
   padding:2px;
   box-sizing:border-box;
@@ -788,9 +791,9 @@ body[data-state="loading"] #stage{
   flex-direction:column;
   align-items:flex-start;
   justify-content:space-between;
-  gap:3px;
-  padding:9px 11px;
-  border-radius:5px;
+  gap:4px;
+  padding:10px 11px;
+  border-radius:6px;
   border:1px solid rgba(255,255,255,0.10);
   background:#11151d;
   color:#f3f5f8;
@@ -1270,6 +1273,11 @@ body.ad-banner-active #wreckBar{margin-bottom:58px}
   white-space:nowrap;
   box-shadow:none;
 }
+#twistStatus.urgent{
+  background:rgba(155,22,22,0.88);
+  border-color:rgba(255,107,87,0.72);
+  color:#ffd5cc;
+}
 
 /* Bottom-center radio dispatch — sits strictly BETWEEN pedals and steering wheel, never on the road */
 #radioBar{
@@ -1384,27 +1392,30 @@ body.ad-banner-active #wreckBar{margin-bottom:58px}
   text-transform:none;
   color:#9dcde0;
   width:100%;
-  white-space:nowrap;
+  line-height:1.25;
+  white-space:normal;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
   overflow:hidden;
-  text-overflow:ellipsis;
 }
 .lvlTwistMeta.mystery{color:#8e97a8;font-style:italic}
 .lvlRuleLine{
-  display:flex;
-  align-items:center;
-  gap:3px;
-  font-family:var(--font-mono);
-  font-size:8px;
-  font-weight:600;
-  letter-spacing:.02em;
-  text-transform:uppercase;
-  color:#7f899b;
-  white-space:nowrap;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
   overflow:hidden;
-  text-overflow:ellipsis;
+  font-family:var(--font-mono);
+  font-size:8.5px;
+  font-weight:600;
+  line-height:1.25;
+  letter-spacing:.01em;
+  text-transform:none;
+  color:#f0a399;
+  white-space:normal;
   width:100%;
 }
-.lvlHardcoreTag{color:#f07264}
+.lvlHardcoreTag{color:#ff7e6d}
 .lvlSectorTag{color:#6cd19d}
 
 @media (max-width:740px),(max-height:460px){

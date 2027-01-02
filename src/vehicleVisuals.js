@@ -33,11 +33,13 @@ function createSpoilerGroup(vehicleId, styleId, bodyScale = 1.0) {
       ? { y: 2.26, z: 0.78, w: 1.62 }
       : vehicleId === 'flagship'
         ? { y: 1.91, z: 2.12, w: 1.64 }
-        : vehicleId === 'overlander'
-          ? { y: 1.96, z: 2.04, w: 1.66 }
-          : vehicleId === 'buggy'
-            ? { y: 2.08, z: 1.18, w: 1.72 }
-            : { y: 2.34, z: 1.46, w: 1.56 };
+        : vehicleId === 'monarch'
+          ? { y: 2.04, z: 1.96, w: 1.54 }
+          : vehicleId === 'overlander'
+            ? { y: 1.96, z: 2.04, w: 1.66 }
+            : vehicleId === 'buggy'
+              ? { y: 2.08, z: 1.18, w: 1.72 }
+              : { y: 2.34, z: 1.46, w: 1.56 };
 
   group.position.set(0, cfg.y * bodyScale, cfg.z * bodyScale);
   group.scale.setScalar(bodyScale);

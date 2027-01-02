@@ -12,6 +12,11 @@ import { deflectPointOutOfVehicleOBB } from './crashParts.js';
 
 const _structTmpPos = { x: 0, y: 0, z: 0 };
 const _structTmpVel = { vx: 0, vy: 0, vz: 0 };
+const HEARTH_MAT = new THREE.MeshLambertMaterial({
+  color: 0x3b261b,
+  emissive: 0x8a3a10,
+  emissiveIntensity: 0.45,
+});
 
 function wrapAngleDiff(target, from) {
   let d = (target - from) % (Math.PI * 2);
@@ -279,12 +284,7 @@ export function buildDestructibleHut(
   const stoneMat = rockMat(0x6c665f);
   const chimneyStone = rockMat(0x5e5853);
   const capStone = rockMat(0x4a4541);
-  const hearthMat = new THREE.MeshStandardMaterial({
-    color: 0x3b261b,
-    emissive: 0x8a3a10,
-    emissiveIntensity: 0.45,
-    roughness: 0.92,
-  });
+  const hearthMat = HEARTH_MAT;
   const pieces = [];
 
   // --- DRY-STONE PLINTH FOUNDATION (stays low as rugged rubble base) ---
@@ -530,7 +530,8 @@ export function buildDestructibleHut(
     }
   }
 
-  return { group, record, triggerImpact, step, reset };
+  const cullSphere = new THREE.Sphere(new THREE.Vector3(x, y + 3.2, z), 9.5);
+  return { group, record, triggerImpact, step, reset, cullSphere, maxCullDist: 440 };
 }
 
 /**
@@ -605,7 +606,8 @@ function finalizePropStruct(scene, group, x, y, z, r, type, pieces) {
     }
   }
 
-  return { group, record, triggerImpact, step, reset };
+  const cullSphere = new THREE.Sphere(new THREE.Vector3(x, y + 1.2, z), Math.max(4.5, r * 2.2));
+  return { group, record, triggerImpact, step, reset, cullSphere, maxCullDist: 250 };
 }
 
 /**
@@ -795,5 +797,6 @@ export function buildDestructibleTemple(scene, x, z, y, { rockMat, brassRoofMat,
     }
   }
 
-  return { group, record, triggerImpact, step, reset };
+  const cullSphere = new THREE.Sphere(new THREE.Vector3(x, y + 4.8, z), 11.5);
+  return { group, record, triggerImpact, step, reset, cullSphere, maxCullDist: 480 };
 }

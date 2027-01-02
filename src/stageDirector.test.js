@@ -8,6 +8,7 @@ import {
   computeClockScale,
   stepStageDirector,
   getActiveTwistSummary,
+  checkLevelFailure,
 } from './stageDirector.js';
 import {
   createMissionState,
@@ -185,9 +186,77 @@ test('garage mission evaluator supports minCrystals, maxDecoyHits, maxBoulderHit
   stepMissionState(ms2, { speedKmh: 60, decoyHits: 1, timeLeft: 90 }, 0.1);
   assert.equal(evaluateMissionStatus(lvDecoy, ms2).passed, false);
 
-  const lvStorm = { id: 12, timeLimit: 300, mission: { name: 'Outrun', desc: '', noStormTouch: true, maxBoulderHits: 0 } };
+  const lvStorm = { id: 12, timeLimit: 96, mission: { name: 'Outrun', desc: '', noStormTouch: true, maxBoulderHits: 0 } };
   const ms3 = createMissionState(lvStorm);
   assert.equal(evaluateMissionStatus(lvStorm, ms3).passed, true);
-  stepMissionState(ms3, { speedKmh: 60, stormTouched: true, timeLeft: 120 }, 0.1);
+  stepMissionState(ms3, { speedKmh: 60, stormTouched: true, timeLeft: 60 }, 0.1);
   assert.equal(evaluateMissionStatus(lvStorm, ms3).passed, false);
+});
+
+test('checkLevelFailure enforces strict Game Over conditions across all fail modes', () => {
+  // 1) Timeout & wreck
+  const lv1 = getLevelById(1);
+  const st1 = createStageDirectorState(lv1);
+  const ms1 = createMissionState(lv1);
+  assert.equal(checkLevelFailure(lv1, st1, ms1, { carDamage: 0, timeLeft: 20 }).failed, false);
+  assert.equal(checkLevelFailure(lv1, st1, ms1, { carDamage: 0, timeLeft: 0 }).code, 'time_up');
+  assert.equal(checkLevelFailure(lv1, st1, ms1, { carDamage: 1.0, timeLeft: 20 }).code, 'wrecked');
+
+  // 2) Hull limit exceeded (Lv 6 max 35%)
+  const lv6 = getLevelById(6);
+  const st6 = createStageDirectorState(lv6);
+  assert.equal(checkLevelFailure(lv6, st6, createMissionState(lv6), { carDamage: 0.35, timeLeft: 30 }).failed, false);
+  assert.equal(checkLevelFailure(lv6, st6, createMissionState(lv6), { carDamage: 0.37, timeLeft: 30 }).code, 'hull_limit');
+
+  // 3) Decoy trap hit (Lv 3)
+  const lv3 = getLevelById(3);
+  const st3 = createStageDirectorState(lv3);
+  st3.decoyHits = 1;
+  assert.equal(checkLevelFailure(lv3, st3, createMissionState(lv3), { carDamage: 0, timeLeft: 30 }).code, 'decoy_trap');
+
+  // 4) Rockfall boulder hit (Lv 6)
+  st6.boulderHits = 1;
+  assert.equal(checkLevelFailure(lv6, st6, createMissionState(lv6), { carDamage: 0.1, timeLeft: 30 }).code, 'boulder_hit');
+
+  // 5) Min-speed stall (Lv 5 >= 45 km/h)
+  const lv5 = getLevelById(5);
+  const st5 = createStageDirectorState(lv5);
+  st5.modifiers.speedFloorKmh = 45;
+  st5.speedBombArmed = true;
+  for (let i = 0; i < 35; i++) {
+    stepStageDirector(st5, 0.1, { x: 0, z: 0, speedKmh: 12, onRoad: true });
+  }
+  assert.equal(checkLevelFailure(lv5, st5, createMissionState(lv5), { carDamage: 0, timeLeft: 40 }).code, 'min_speed_stall');
+
+  // 6) Deep off-road water flood
+  const stW = createStageDirectorState(lv1);
+  for (let i = 0; i < 20; i++) {
+    stepStageDirector(stW, 0.1, { x: 0, z: 0, speedKmh: 20, waterDepth: 1.1, onRoad: false });
+  }
+  assert.equal(checkLevelFailure(lv1, stW, ms1, { carDamage: 0, timeLeft: 30 }).code, 'water_flood');
+
+  // 7) Crossing shallow/on-road river ford safely does NOT flood player
+  const stFord = createStageDirectorState(lv1);
+  for (let i = 0; i < 15; i++) {
+    stepStageDirector(stFord, 0.1, { x: 0, z: 0, speedKmh: 45, waterDepth: 1.1, onRoad: true });
+  }
+  assert.equal(checkLevelFailure(lv1, stFord, ms1, { carDamage: 0, timeLeft: 30 }).failed, false);
+
+  // 8) Recovery forbidden (Lv 8) and Hardcore flip (Lv 15)
+  const lv8 = getLevelById(8);
+  const ms8 = createMissionState(lv8);
+  ms8.recoveries = 1;
+  assert.equal(checkLevelFailure(lv8, createStageDirectorState(lv8), ms8, { carDamage: 0, timeLeft: 40 }).code, 'recovery_forbidden');
+
+  const lv15 = getLevelById(15);
+  const st15 = createStageDirectorState(lv15);
+  st15.flipRestSec = 3.0;
+  assert.equal(checkLevelFailure(lv15, st15, createMissionState(lv15), { carDamage: 0, timeLeft: 40, flipped: true }).code, 'recovery_forbidden');
+
+  // 9) Storm swallow (Lv 12)
+  const lv12 = getLevelById(12);
+  const st12 = createStageDirectorState(lv12);
+  st12.modifiers.stormActive = true;
+  st12.stormOverlapSec = 1.2;
+  assert.equal(checkLevelFailure(lv12, st12, createMissionState(lv12), { carDamage: 0, timeLeft: 40 }).code, 'storm_caught');
 });

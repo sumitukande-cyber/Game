@@ -115,7 +115,7 @@
   <div id="twistStatus" class="hidden accent-amber" aria-live="polite"></div>
 
   <div id="radioBar" class="hidden accent-amber" role="status" aria-live="polite" title="Tap to dismiss">
-    <span class="radioBadge">RADIO</span>
+    <span class="radioBadge">GOAL</span>
     <span id="radioText"></span>
   </div>
 
@@ -123,8 +123,8 @@
 
   <!-- Self-Right Prompt (shown only after vehicle flips upside down / onto its side and comes to rest) -->
   <div id="selfRightBar" class="hidden" role="alert" aria-live="assertive">
-    <span id="selfRightTxt">GAADI PALAT GAYI</span>
-    <button id="selfRightBtn" type="button">Seedhi Karo (R)</button>
+    <span id="selfRightTxt">VEHICLE OVERTURNED</span>
+    <button id="selfRightBtn" type="button">Recover (R)</button>
   </div>
 
   <!-- Interior Cockpit Instrument Cluster (analog Speedometer, RPM Tachometer, Odometer, Trip, Gear, Lamps) -->
@@ -226,13 +226,13 @@
   </div>
   <div id="wreckBar" aria-live="polite" aria-label="Vehicle wrecked summary and actions">
     <div id="wreckInfo">
-      <h2 id="wreckTitle">GAADI CRASH HO GAYI</h2>
-      <div id="wreckMeta">Stage 1 · 0/4 Checkpoints · Peak 0 km/h</div>
+      <h2 id="wreckTitle">VEHICLE WRECKED</h2>
+      <div id="wreckMeta">Stage 1 · 0/7 Checkpoints · Peak 0 km/h</div>
     </div>
-      <div id="wreckActions">
-      <button id="wreckSectorBtn" type="button" style="display:none">Last Save Se Start</button>
-      <button id="wreckRestartBtn" type="button">Phir Se Khelo</button>
-      <button id="wreckStagesBtn" type="button">Saare Stages</button>
+    <div id="wreckActions">
+      <button id="wreckSectorBtn" type="button" style="display:none">Restart Sector</button>
+      <button id="wreckRestartBtn" type="button">Retry Stage</button>
+      <button id="wreckStagesBtn" type="button">All Stages</button>
     </div>
   </div>
 
@@ -253,7 +253,7 @@
         <div id="lobbyWallet" aria-label="Wallet balance">0 CR</div>
         <div id="lobbyStageBadge">
           <span id="lobbyTierTag">SIMPLE</span>
-          <span id="lobbyStageName">Stage 1 · Village Warmup</span>
+          <span id="lobbyStageName">Stage 1 · Valley Sprint</span>
         </div>
         <button id="lobbySndBtn" class="hBtn" type="button" aria-label="Toggle sound" title="Sound">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="wave" d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>
@@ -315,6 +315,7 @@
           <button type="button" class="vehBtn" data-veh="pickup">Pickup</button>
           <button type="button" class="vehBtn" data-veh="flagship">Flagship</button>
           <button type="button" class="vehBtn" data-veh="buggy">Buggy</button>
+          <button type="button" class="vehBtn" data-veh="monarch">Monarch</button>
           <button type="button" class="vehBtn" data-veh="overlander">Overlander</button>
         </div>
       </div>
@@ -355,10 +356,10 @@
     </div>
     <div id="lvlGrid" role="list" aria-label="Select rally level"></div>
     <div id="overActions">
-      <button id="sectorBtn" type="button" style="display:none">Last Save Se Start</button>
+      <button id="sectorBtn" type="button" style="display:none">Restart Sector</button>
       <button id="go">Play Level 1</button>
       <button id="replayBtn" type="button" style="display:none">Replay</button>
-      <button id="allLvBtn" type="button" style="display:none">Saare Stages</button>
+      <button id="allLvBtn" type="button" style="display:none">All Stages</button>
       <button id="toLobbyBtn" type="button">3D Lobby</button>
     </div>
   </div>

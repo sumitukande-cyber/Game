@@ -17,7 +17,7 @@ import {
   formatTime,
 } from './levels.js';
 
-test('campaign contains 20 5-act adventure levels escalating from 2:30 to 7:15 across 2 maps', () => {
+test('campaign contains 20 5-act adventure levels escalating with tight par timers across 2 maps', () => {
   assert.equal(LEVELS.length, 20);
   assert.equal(MAPS.valley.id, 'valley');
   assert.equal(MAPS.forest.id, 'forest');
@@ -28,12 +28,12 @@ test('campaign contains 20 5-act adventure levels escalating from 2:30 to 7:15 a
   assert.equal(valley.length, 10);
   assert.equal(forest.length, 10);
 
-  assert.equal(getLevelById(1).timeLimit, 150);
-  assert.equal(formatTime(getLevelById(1).timeLimit), '2:30');
-  assert.equal(getLevelById(10).timeLimit, 340);
-  assert.equal(formatTime(getLevelById(10).timeLimit), '5:40');
-  assert.equal(getLevelById(20).timeLimit, 435);
-  assert.equal(formatTime(getLevelById(20).timeLimit), '7:15');
+  assert.equal(getLevelById(1).timeLimit, 55);
+  assert.equal(formatTime(getLevelById(1).timeLimit), '0:55');
+  assert.equal(getLevelById(10).timeLimit, 145);
+  assert.equal(formatTime(getLevelById(10).timeLimit), '2:25');
+  assert.equal(getLevelById(20).timeLimit, 165);
+  assert.equal(formatTime(getLevelById(20).timeLimit), '2:45');
 
   const tierOrder = { SIMPLE: 0, EASY: 0, MEDIUM: 1, HARD: 1, HARDER: 2, EXTREME: 3 };
   for (let i = 0; i < LEVELS.length; i++) {
@@ -44,6 +44,8 @@ test('campaign contains 20 5-act adventure levels escalating from 2:30 to 7:15 a
     assert.equal(lv.hardcore, lv.id >= 15, `level ${lv.id} hardcore flag mismatch`);
     assert.ok(lv.checkpoints.length >= 7, `level ${lv.id} needs >= 7 checkpoints`);
     assert.ok(typeof lv.courseStyle === 'string' && lv.courseStyle.length > 0);
+    assert.ok(typeof lv.goalText === 'string' && lv.goalText.length > 0, `level ${lv.id} needs goalText`);
+    assert.ok(typeof lv.failRule === 'string' && lv.failRule.length > 0, `level ${lv.id} needs failRule`);
     assert.ok(typeof lv.openingClue === 'string' && lv.openingClue.length > 0, `level ${lv.id} needs openingClue`);
     assert.ok(typeof lv.nextTeaser === 'string' && lv.nextTeaser.length > 0, `level ${lv.id} needs nextTeaser`);
     assert.ok(typeof lv.twistTitle === 'string' && lv.twistTitle.length > 0, `level ${lv.id} needs twistTitle`);
@@ -81,22 +83,23 @@ test('campaign contains 20 5-act adventure levels escalating from 2:30 to 7:15 a
 });
 
 test('getLevelById, getLevelDifficultyProfile, computeStars, and formatTime work cleanly', () => {
-  assert.equal(getLevelById(1).name, 'First Signal');
-  assert.equal(getLevelById(10).name, 'Valley Zero');
+  assert.equal(getLevelById(1).name, 'Valley Sprint');
+  assert.equal(getLevelById(10).name, 'Valley Boss: Rift');
   assert.equal(getLevelById(11).map, 'forest');
-  assert.equal(getLevelById(20).name, 'Omega Horizon');
+  assert.equal(getLevelById(20).name, 'Omega Horizon (Final Boss)');
   assert.equal(getLevelById(999).id, 1);
   const p1 = getLevelDifficultyProfile(1);
   const p10 = getLevelDifficultyProfile(10);
   const p20 = getLevelDifficultyProfile(20);
   assert.ok(p10.gripScale < p1.gripScale);
   assert.ok(p20.mudDrag > p1.mudDrag);
+  assert.ok(p1.goalText.length > 0 && p1.failRule.length > 0);
   const lv1 = getLevelById(1);
   assert.equal(computeStars(lv1, lv1.timeLimit * 0.55, 0.1), 3);
-  assert.equal(computeStars(lv1, lv1.timeLimit * 0.25, 0.5), 2);
+  assert.equal(computeStars(lv1, lv1.timeLimit * 0.20, 0.5), 2);
   assert.equal(computeStars(lv1, 5, 0.8), 1);
   assert.equal(formatTime(75.2), '1:16');
-  assert.equal(formatTime(435), '7:15');
+  assert.equal(formatTime(165), '2:45');
   assert.equal(formatTime(0), '0:00');
 });
 

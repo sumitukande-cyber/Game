@@ -83,33 +83,29 @@ return g.putImageData(d,0,0),groundTex=makeTex(c,!0)}
 
 export function applyGroundDetail(m){
 const t=getGroundTex();
-m.customProgramCacheKey=()=>"kashmir-ground2-cpu";
+m.customProgramCacheKey=()=>"kashmir-ground3-cpu";
 m.onBeforeCompile=s=>{
 s.uniforms.uKG={value:t};
 s.vertexShader=s.vertexShader
-  .replace("#include <common>","#include <common>\nvarying vec3 vKW;\nvarying float vKUp;")
-  .replace("#include <project_vertex>","#include <project_vertex>\nvKW=(modelMatrix*vec4(transformed,1.0)).xyz;\nvKUp=normalize(mat3(modelMatrix)*objectNormal).y;");
+  .replace("#include <common>","#include <common>\nvarying vec3 vKW;")
+  .replace("#include <project_vertex>","#include <project_vertex>\nvKW=(modelMatrix*vec4(transformed,1.0)).xyz;");
 s.fragmentShader=s.fragmentShader
-  .replace("#include <common>","#include <common>\nuniform sampler2D uKG;\nvarying vec3 vKW;\nvarying float vKUp;")
+  .replace("#include <common>","#include <common>\nuniform sampler2D uKG;\nvarying vec3 vKW;")
   .replace("#include <color_fragment>",`#include <color_fragment>
 {
- vec2 p=vKW.xz;
  vec3 base=diffuseColor.rgb;
  float grassy=smoothstep(0.015,0.10,base.g-base.r);
  float snow=smoothstep(0.55,0.75,base.b);
- // Only 2 hardware-bilinear taps total instead of 7 (massive GPU fill-rate savings!)
- vec3 macro=texture2D(uKG,p*0.022).rgb;
- vec3 fine=texture2D(uKG,p*0.21).rgb;
- float mB=macro.b;
- float gr=fine.r*0.70+macro.r*0.30;
- float gt=fine.g*0.72+macro.g*0.28;
- vec3 meadow=mix(base,base*vec3(1.16,1.03,0.92),smoothstep(0.48,0.68,mB)*0.45);
- meadow=mix(meadow,vec3(0.27,0.20,0.12)*(0.6+gt*0.8),smoothstep(0.58,0.72,mB)*smoothstep(0.62,0.40,gr)*0.68);
- meadow*=clamp(1.0+(gr-0.5)*1.55,0.48,1.52);
- vec3 dirt=base*vec3(0.95,0.90,0.84)*clamp(1.0+(gt-0.5)*1.20,0.58,1.42)*(0.88+mB*0.24);
+ // Single hardware-bilinear texture2D tap + CPU-baked cliff/AO vertex colors for minimal GPU fragment load
+ vec3 tap=texture2D(uKG,vKW.xz*0.16).rgb;
+ float gr=tap.r;
+ float gt=tap.g;
+ float mB=tap.b;
+ vec3 meadow=mix(base,base*vec3(1.14,1.03,0.92),smoothstep(0.48,0.68,mB)*0.42);
+ meadow=mix(meadow,vec3(0.27,0.20,0.12)*(0.6+gt*0.8),smoothstep(0.58,0.72,mB)*smoothstep(0.62,0.40,gr)*0.60);
+ meadow*=clamp(1.0+(gr-0.5)*1.42,0.52,1.48);
+ vec3 dirt=base*vec3(0.95,0.90,0.84)*clamp(1.0+(gt-0.5)*1.16,0.58,1.42)*(0.88+mB*0.24);
  vec3 col=mix(dirt,meadow,grassy);
- float rock=smoothstep(0.86,0.70,vKUp+(mB-0.5)*0.18)*(1.0-snow);
- col=mix(col,vec3(0.27,0.25,0.22)*clamp(0.48+macro.g*0.65+gt*0.45,0.52,1.38),rock*0.82);
  diffuseColor.rgb=mix(col,base*(0.93+gt*0.14),snow);
 }`);
 };

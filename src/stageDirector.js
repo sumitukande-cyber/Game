@@ -132,6 +132,17 @@ export function createStageDirectorState(level) {
     lastVehicleZ: level && level.spawn ? level.spawn.z : 0,
     lastPlayerMovedInit: false,
     gravityFlipParity: 0,
+    // Survival & strict Game Over state
+    stallGraceLimit: (level && level.mission && level.mission.stallFailSec) || 3.0,
+    stallGraceLeft: (level && level.mission && level.mission.stallFailSec) || 3.0,
+    speedBombArmed: false,
+    speedBombGraceWait: 0,
+    waterFloodSec: 0,
+    waterFloodLimit: 1.8,
+    stormOverlapSec: 0,
+    stormOverlapLimit: (level && level.mission && level.mission.noStormTouch) ? 1.0 : 2.0,
+    flipRestSec: 0,
+    recoveries: 0,
   };
 }
 
@@ -154,7 +165,24 @@ export function applyTwistEvent(st, ev) {
   if (p.speedBoostMult !== undefined) m.speedBoostMult = clamp(p.speedBoostMult, 0.8, 1.75);
   if (p.clockRate !== undefined) m.clockRate = clamp(p.clockRate, 0.4, 2.2);
   if (p.airborneClockScale !== undefined) m.airborneClockScale = clamp(p.airborneClockScale, 0.15, 1.0);
-  if (p.speedFloorKmh !== undefined) m.speedFloorKmh = Math.max(0, p.speedFloorKmh);
+  if (p.speedFloorKmh !== undefined) {
+    const prevFloor = m.speedFloorKmh;
+    m.speedFloorKmh = Math.max(0, p.speedFloorKmh);
+    if (m.speedFloorKmh <= 0) {
+      st.speedBombArmed = false;
+      st.speedBombGraceWait = 0;
+    } else if (m.speedFloorKmh > prevFloor) {
+      const nextLimit = p.stallFailSec || st.stallGraceLimit || 3.0;
+      st.stallGraceLimit = nextLimit;
+      st.stallGraceLeft = nextLimit;
+      st.speedBombArmed = false;
+      st.speedBombGraceWait = 2.5;
+    }
+  }
+  if (p.stallFailSec !== undefined) {
+    st.stallGraceLimit = Math.max(1.0, p.stallFailSec);
+    st.stallGraceLeft = Math.min(st.stallGraceLeft, st.stallGraceLimit);
+  }
   if (p.slowClockRate !== undefined) m.slowClockRate = clamp(p.slowClockRate, 1.0, 3.0);
   if (p.eclipseAmt !== undefined) m.eclipseAmt = clamp(p.eclipseAmt, 0, 1);
   if (p.fogMult !== undefined) m.fogMult = clamp(p.fogMult, 0.5, 2.2);
@@ -241,7 +269,7 @@ export function saveSectorCheckpoint(st, cpIndex, vehicleSnap, levelTimeLeft) {
     triggeredEvents: Array.from(st.triggeredEventIndices),
   };
   st.lastSfxEvents.push('sectorSave');
-  pushBanner(st, `SECTOR ${Math.floor(cpIndex / step)} SAVE HO GAYA`, 'emerald', 1.8);
+  pushBanner(st, `SECTOR ${Math.floor(cpIndex / step)} SAVED`, 'emerald', 1.8);
   return true;
 }
 
@@ -258,7 +286,13 @@ export function restoreSectorCheckpoint(st) {
   st.stormTouching = false;
   st.pendingWarp = null;
   st.pendingStormDamage = 0;
-  pushRadio(st, 'Sector checkpoint wapas aa gaya! Gaadi theek hai — aage badho.', 'emerald', 4.0);
+  st.waterFloodSec = 0;
+  st.stormOverlapSec = 0;
+  st.flipRestSec = 0;
+  st.stallGraceLeft = st.stallGraceLimit || 3.0;
+  st.speedBombArmed = false;
+  st.speedBombGraceWait = st.modifiers.speedFloorKmh > 0 ? 2.5 : 0;
+  pushRadio(st, 'Sector checkpoint restored! Car repaired — push forward.', 'emerald', 4.0);
   return {
     cpIndex: s.cpIndex,
     x: s.x,
@@ -285,7 +319,7 @@ export function onCheckpointReached(st, level, cpIndex, vehicleSnap, levelTimeLe
     st.gravityFlipParity = (st.gravityFlipParity + 1) % 2;
     const isHeavy = st.gravityFlipParity === 1;
     st.modifiers.gravityScale = isHeavy ? 1.68 : 0.46;
-    pushBanner(st, isHeavy ? 'BHARI GRAVITY · 1.68×' : 'MOON GRAVITY · 0.46×', isHeavy ? 'red' : 'cyan', 1.8);
+    pushBanner(st, isHeavy ? 'HEAVY GRAVITY · 1.68×' : 'LOW GRAVITY · 0.46×', isHeavy ? 'red' : 'cyan', 1.8);
     st.lastSfxEvents.push('anomalyFlip');
   }
   const savedSector = saveSectorCheckpoint(st, cpIndex, vehicleSnap, levelTimeLeft);
@@ -355,7 +389,7 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
       if (m.scramblePhase !== 'active') {
         m.scramblePhase = 'active';
         m.steerInvert = true;
-        pushBanner(st, 'STEERING ULTA HO GAYA!', 'violet', 1.6);
+        pushBanner(st, 'STEERING INVERTED!', 'violet', 1.6);
         st.lastSfxEvents.push('scrambleHit');
       }
     } else if (t >= warnStart) {
@@ -439,7 +473,7 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
       c.collected = true;
       st.crystalsCollected++;
       st.pendingTimeBonus += c.bonusSec;
-      pushBanner(st, `+${c.bonusSec}s CRYSTAL MILA!`, 'emerald', 1.4);
+      pushBanner(st, `+${c.bonusSec}s CRYSTAL!`, 'emerald', 1.4);
       st.lastSfxEvents.push('crystal');
     }
   }
@@ -456,7 +490,7 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
       m.boostBurstMult = Math.max(m.boostBurstMult, r.boost);
       m.boostBurstTimer = 3.2;
       st.lastSfxEvents.push('speedRing');
-      pushBanner(st, 'SPEED BOOST MILA!', 'cyan', 1.2);
+      pushBanner(st, 'SPEED BOOST!', 'cyan', 1.2);
     }
   }
 
@@ -484,7 +518,7 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
     }
   }
 
-  // 9) Mirage Decoy Pillars (dissolve on touch + radio taunt)
+  // 9) Mirage Decoy Pillars (trap! instant fail on decoy-strict stages)
   if (m.mirageActive) {
     for (let i = 0; i < st.mirages.length; i++) {
       const mg = st.mirages[i];
@@ -493,7 +527,7 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
         mg.hit = true;
         st.decoyHits++;
         st.lastSfxEvents.push('mirage');
-        pushRadio(st, 'NAKLI PILLAR! Asli checkpoint ke liye top compass dekho.', 'violet', 3.4);
+        pushRadio(st, 'DECOY TRAP HIT! Follow the top Yellow Compass only.', 'violet', 3.4);
       }
     }
   }
@@ -536,7 +570,7 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
           st.boulderHits++;
           st.pendingStormDamage += 0.16;
           st.lastSfxEvents.push('boulderHit');
-          pushBanner(st, 'AASMANI PATTHAR LAGA!', 'red', 1.4);
+          pushBanner(st, 'ROCKFALL HIT!', 'red', 1.4);
         }
       }
     } else {
@@ -553,12 +587,57 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
     if (st.stormTouching) {
       st.stormTouchedEver = true;
       st.pendingStormDamage += m.stormDrainPerSec * safeDt;
+      st.stormOverlapSec += safeDt;
+    } else {
+      st.stormOverlapSec = Math.max(0, st.stormOverlapSec - safeDt * 1.5);
     }
   } else {
     st.stormTouching = false;
+    st.stormOverlapSec = Math.max(0, st.stormOverlapSec - safeDt * 1.5);
   }
 
   const speedKmh = Math.abs(snap.speedKmh || 0);
+
+  // 12) Speed-Floor Bomb Timer
+  if (m.speedFloorKmh > 0) {
+    if (!st.speedBombArmed) {
+      if (st.speedBombGraceWait > 0) {
+        st.speedBombGraceWait = Math.max(0, st.speedBombGraceWait - safeDt);
+      }
+      if (st.speedBombGraceWait <= 0 && (speedKmh >= m.speedFloorKmh || st.elapsedSec >= 4.0)) {
+        st.speedBombArmed = true;
+      }
+    }
+    if (st.speedBombArmed) {
+      if (speedKmh < m.speedFloorKmh) {
+        st.stallGraceLeft = Math.max(0, st.stallGraceLeft - safeDt);
+      } else {
+        st.stallGraceLeft = Math.min(st.stallGraceLimit, st.stallGraceLeft + safeDt * 1.25);
+      }
+    }
+  } else {
+    st.speedBombArmed = false;
+    st.stallGraceLeft = st.stallGraceLimit;
+  }
+
+  // 13) Deep Water Engine Flood & Sustained Flip Tracker
+  const depth = Math.max(0, Number(snap.waterDepth) || 0);
+  const inDeepFlood = (depth >= 0.92 && !snap.onRoad) || (depth >= 1.12 && speedKmh < 8);
+  if (inDeepFlood) {
+    st.waterFloodSec = Math.min(st.waterFloodLimit + 1, st.waterFloodSec + safeDt);
+  } else {
+    st.waterFloodSec = Math.max(0, st.waterFloodSec - safeDt * 2.5);
+  }
+
+  if (snap.flipped && speedKmh < 6) {
+    st.flipRestSec += safeDt;
+  } else {
+    st.flipRestSec = Math.max(0, st.flipRestSec - safeDt * 3.0);
+  }
+  if (snap.recoveries !== undefined) {
+    st.recoveries = Math.max(st.recoveries || 0, Number(snap.recoveries) || 0);
+  }
+
   const effBoostMult = Math.max(m.speedBoostMult, m.boostBurstMult);
   return {
     gravityScale: m.gravityScale,
@@ -574,28 +653,137 @@ export function stepStageDirector(st, dt, snap, randFn = Math.random) {
   };
 }
 
+export function checkLevelFailure(level, st, missionState, snap = {}) {
+  const m = (level && level.mission) || {};
+  const strict = Boolean(m.strictFail);
+  const dmg = Math.max(0, Number(snap.carDamage) || 0);
+  const dmgPct = Math.round(dmg * 100);
+  const timeLeft = snap.timeLeft !== undefined ? Number(snap.timeLeft) : 1;
+
+  if (dmg >= 0.999) {
+    return {
+      failed: true,
+      code: 'wrecked',
+      title: 'VEHICLE WRECKED',
+      detail: 'Chassis destroyed (100% hull damage).',
+    };
+  }
+  if (timeLeft <= 0) {
+    return {
+      failed: true,
+      code: 'time_up',
+      title: 'OUT OF TIME',
+      detail: 'Stage clock reached 0:00 before crossing the finish line.',
+    };
+  }
+  if (strict && m.maxDamagePct !== undefined && dmgPct > m.maxDamagePct) {
+    return {
+      failed: true,
+      code: 'hull_limit',
+      title: 'HULL LIMIT EXCEEDED',
+      detail: `Hull damage reached ${dmgPct}% (max allowed ${m.maxDamagePct}%).`,
+    };
+  }
+  if (strict && m.maxDecoyHits !== undefined && ((st && st.decoyHits) || 0) > m.maxDecoyHits) {
+    return {
+      failed: true,
+      code: 'decoy_trap',
+      title: 'DECOY TRAP TRIGGERED',
+      detail: 'You hit a fake purple pillar instead of following the compass.',
+    };
+  }
+  if (strict && m.maxBoulderHits !== undefined && ((st && st.boulderHits) || 0) > m.maxBoulderHits) {
+    return {
+      failed: true,
+      code: 'boulder_hit',
+      title: 'CRUSHED BY ROCKFALL',
+      detail: 'Struck directly by a falling mountain boulder.',
+    };
+  }
+  if (st && st.modifiers && st.modifiers.stormActive) {
+    const stormLimit = st.stormOverlapLimit || 2.0;
+    const hitLimit = strict && m.noStormTouch ? Math.min(stormLimit, 0.8) : stormLimit;
+    if (st.stormOverlapSec >= hitLimit) {
+      return {
+        failed: true,
+        code: 'storm_caught',
+        title: 'CAUGHT BY THE STORM',
+        detail: 'The chasing crimson storm wall overtook your vehicle.',
+      };
+    }
+  }
+  if (st && st.speedBombArmed && st.modifiers && st.modifiers.speedFloorKmh > 0 && st.stallGraceLeft <= 0) {
+    return {
+      failed: true,
+      code: 'min_speed_stall',
+      title: `STALLED BELOW ${st.modifiers.speedFloorKmh} KM/H`,
+      detail: `Speed stayed under ${st.modifiers.speedFloorKmh} km/h for too long.`,
+    };
+  }
+  if (st && st.waterFloodSec >= (st.waterFloodLimit || 1.8)) {
+    return {
+      failed: true,
+      code: 'water_flood',
+      title: 'ENGINE FLOODED',
+      detail: 'Vehicle submerged in deep off-road water and stalled.',
+    };
+  }
+  const recs = Math.max((missionState && missionState.recoveries) || 0, (st && st.recoveries) || 0);
+  if (strict && m.maxRecoveries === 0 && (recs > 0 || (level && level.hardcore && st && st.flipRestSec >= 2.6))) {
+    return {
+      failed: true,
+      code: 'recovery_forbidden',
+      title: level && level.hardcore ? 'HARDCORE ROLLOVER' : 'RECOVERY FORBIDDEN',
+      detail: level && level.hardcore
+        ? 'Vehicle overturned in Hardcore Protocol.'
+        : 'Road recovery (R) is disabled on this stage.',
+    };
+  }
+  if (strict && m.maxMudStalls !== undefined && ((missionState && missionState.mudStalls) || 0) > m.maxMudStalls) {
+    return {
+      failed: true,
+      code: 'mud_stalls',
+      title: 'STUCK IN DEEP MUD',
+      detail: 'Vehicle bogged down and lost all momentum.',
+    };
+  }
+  return { failed: false, code: '', title: '', detail: '' };
+}
+
 export function getActiveTwistSummary(st) {
   if (!st) return { label: '', accent: 'amber', warn: '' };
   const m = st.modifiers;
   const tags = [];
   let accent = 'amber';
-  if (m.gravityFlipFlop) { tags.push(m.gravityScale > 1.2 ? 'BHARI GRAV' : 'MOON GRAV'); accent = m.gravityScale > 1.2 ? 'red' : 'cyan'; }
+  let warn = '';
+
+  if (st.waterFloodSec > 0.35) {
+    warn = `FLOODING! ${Math.max(0, (st.waterFloodLimit || 1.8) - st.waterFloodSec).toFixed(1)}s`;
+  } else if (st.speedBombArmed && m.speedFloorKmh > 0 && st.stallGraceLeft < (st.stallGraceLimit || 3.0) * 0.92) {
+    warn = `SPEED < ${m.speedFloorKmh}! ${st.stallGraceLeft.toFixed(1)}s`;
+  } else if (m.stormActive && st.stormTouching) {
+    warn = `STORM CATCHING! ${Math.max(0, (st.stormOverlapLimit || 2.0) - st.stormOverlapSec).toFixed(1)}s`;
+  }
+
+  if (m.gravityFlipFlop) { tags.push(m.gravityScale > 1.2 ? 'HEAVY GRAV' : 'MOON GRAV'); accent = m.gravityScale > 1.2 ? 'red' : 'cyan'; }
   else if (m.gravityScale < 0.8) { tags.push(`GRAV ${m.gravityScale.toFixed(2)}×`); accent = 'cyan'; }
-  if (m.stormActive) { tags.push(`TOOFAN ${Math.max(0, Math.round(st.stormPlayerDist - st.stormPathDist))}m`); accent = 'red'; }
+  if (m.stormActive) { tags.push(`STORM ${Math.max(0, Math.round(st.stormPlayerDist - st.stormPathDist))}m`); accent = 'red'; }
   if (m.scramblePhase === 'warn') { tags.push('STEER ALERT'); accent = 'violet'; }
-  else if (m.scramblePhase === 'active') { tags.push('STEER ULTA'); accent = 'violet'; }
+  else if (m.scramblePhase === 'active') { tags.push('STEER INVERT'); accent = 'violet'; }
   if (m.speedFloorKmh > 0) { tags.push(`MIN ${m.speedFloorKmh} KM/H`); accent = 'amber'; }
-  if (m.clockRate > 1.15) { tags.push(`GHADI ${m.clockRate.toFixed(1)}×`); accent = 'red'; }
+  if (m.clockRate > 1.15) { tags.push(`CLOCK ${m.clockRate.toFixed(1)}×`); accent = 'red'; }
   if (m.airborneClockScale < 0.8) { tags.push('AIR FREEZE'); accent = 'cyan'; }
-  if (m.gripOverride !== null) { tags.push('ICE ROAD'); accent = 'cyan'; }
-  if (m.eclipseAmt > 0.35) { tags.push(m.lightning ? 'ANDHERA' : 'GRAHAN'); accent = 'red'; }
-  if (m.windStrength > 0.5) { tags.push('TEZ HAWA'); accent = 'cyan'; }
-  if (m.livingBog) { tags.push(st.livingBogBoost ? 'BOG BOOST' : 'DALDAL'); accent = 'emerald'; }
-  if (m.mirageActive) { tags.push('NAKLI PILLAR'); accent = 'violet'; }
+  if (m.gripOverride !== null) { tags.push('ICE GRIP'); accent = 'cyan'; }
+  if (m.eclipseAmt > 0.35) { tags.push(m.lightning ? 'BLACKOUT' : 'ECLIPSE'); accent = 'red'; }
+  if (m.windStrength > 0.5) { tags.push('CROSSWIND'); accent = 'cyan'; }
+  if (m.livingBog) { tags.push(st.livingBogBoost ? 'BOG BOOST' : 'DEEP MUD'); accent = 'emerald'; }
+  if (m.mirageActive) { tags.push('DECOY TRAPS'); accent = 'violet'; }
   if (m.beaconPulse && m.beaconHidden) { tags.push('NO BEACON'); accent = 'violet'; }
-  if (m.boostBurstTimer > 0) { tags.push('BOOST'); accent = 'cyan'; }
+  if (m.boostBurstTimer > 0) { tags.push('TURBO'); accent = 'cyan'; }
+  if (warn) accent = 'red';
   return {
-    label: tags.slice(0, 3).join(' · '),
+    label: warn || tags.slice(0, 3).join(' · '),
     accent,
+    warn,
   };
 }

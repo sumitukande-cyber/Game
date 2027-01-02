@@ -32,11 +32,13 @@ import {
   tumblehome,
 } from './carPaintBaker.js';
 import { buildOverlanderVehicle } from './overlanderModel.js';
+import { loadMonarchVehicle } from './monarchModel.js';
 
 export const VEHICLE_CATALOG = [
   { id: 'pickup', label: 'Expedition Pickup', driveLabel: '4×4', kmhLabel: '119', defaultColor: 0x3b6e45 },
   { id: 'flagship', label: 'Flagship SUV', driveLabel: '4×4', kmhLabel: '134', defaultColor: 0x161a22, obbHalfW: 1.38, obbHalfL: 2.15, groundClearance: 0.62 },
   { id: 'buggy', label: 'Off-Road Buggy', driveLabel: 'AWD', kmhLabel: '160', defaultColor: 0x2563eb },
+  { id: 'monarch', label: 'Monarch Luxury 4×4', driveLabel: '4×4', kmhLabel: '146', defaultColor: 0x465242, obbHalfW: 1.06, obbHalfL: 2.24, groundClearance: 0.56, isGlb: true },
   { id: 'overlander', label: 'Forest Overlander', driveLabel: '4×4', kmhLabel: '152', defaultColor: 0x1b4332, obbHalfW: 1.36, obbHalfL: 2.34, groundClearance: 0.60 },
 ];
 
@@ -578,9 +580,14 @@ function buildSculptedVehicle(scene, spec) {
 
 export async function loadExtraVehicles(scene, { onProgress } = {}) {
   const out = {};
-  VEHICLE_CATALOG.forEach((spec, idx) => {
-    out[spec.id] = buildSculptedVehicle(scene, spec);
+  for (let idx = 0; idx < VEHICLE_CATALOG.length; idx++) {
+    const spec = VEHICLE_CATALOG[idx];
+    if (spec.id === 'monarch') {
+      out[spec.id] = await loadMonarchVehicle(scene, spec);
+    } else {
+      out[spec.id] = buildSculptedVehicle(scene, spec);
+    }
     if (onProgress) onProgress((idx + 1) / VEHICLE_CATALOG.length, `Building ${spec.label}…`);
-  });
+  }
   return out;
 }

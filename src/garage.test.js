@@ -4,6 +4,7 @@ import {
   PICKUP_UNLOCK_PRICE,
   FLAGSHIP_UNLOCK_PRICE,
   BUGGY_UNLOCK_PRICE,
+  MONARCH_UNLOCK_PRICE,
   OVERLANDER_UNLOCK_PRICE,
   MAX_UPGRADE_LEVEL,
   MAX_UPGRADED_SPEED_KMH,
@@ -28,10 +29,12 @@ test('default garage starts with 0 CR, only Classic Jeep owned, and Pickup/Flags
   assert.equal(isVehicleOwned(s, 'pickup'), false);
   assert.equal(isVehicleOwned(s, 'flagship'), false);
   assert.equal(isVehicleOwned(s, 'buggy'), false);
+  assert.equal(isVehicleOwned(s, 'monarch'), false);
   assert.equal(isVehicleOwned(s, 'overlander'), false);
   assert.equal(PICKUP_UNLOCK_PRICE, 3800);
   assert.equal(FLAGSHIP_UNLOCK_PRICE, 11500);
   assert.equal(BUGGY_UNLOCK_PRICE, 18500);
+  assert.equal(MONARCH_UNLOCK_PRICE, 22500);
   assert.equal(OVERLANDER_UNLOCK_PRICE, 28000);
   assert.ok(OVERLANDER_UNLOCK_PRICE > BUGGY_UNLOCK_PRICE, 'Forest Overlander must be the highest-priced vehicle');
 });
@@ -66,10 +69,13 @@ test('Jeep/Pickup scale from 119 → 230 km/h, Flagship 134 → 230, Overlander 
   const pickup0 = resolveVehicleSpecs('pickup', s);
   const flagship0 = resolveVehicleSpecs('flagship', s);
   const buggy0 = resolveVehicleSpecs('buggy', s);
+  const monarch0 = resolveVehicleSpecs('monarch', s);
   const over0 = resolveVehicleSpecs('overlander', s);
   assert.equal(jeep0.maxSpeedKmh, 119);
   assert.equal(flagship0.maxSpeedKmh, 134);
+  assert.equal(monarch0.maxSpeedKmh, 146);
   assert.equal(over0.maxSpeedKmh, 152);
+  assert.ok(monarch0.massKg >= 2500 && monarch0.powerMult > flagship0.powerMult, 'Monarch delivers upgraded high-torque 4x4 drivetrain');
   assert.ok(over0.massKg >= 2700 && over0.powerMult > flagship0.powerMult, 'Overlander has heavy high-torque SUV drivetrain');
   assert.ok(over0.gripMult >= 1.15 && over0.armorDamageMult <= flagship0.armorDamageMult, 'Overlander has top trail grip and rugged armor');
   assert.ok(flagship0.massKg >= 2800 && flagship0.massKg > pickup0.massKg, 'flagship must be the heaviest muscular SUV');
@@ -82,10 +88,12 @@ test('Jeep/Pickup scale from 119 → 230 km/h, Flagship 134 → 230, Overlander 
   s.upgrades.jeep.engine = MAX_UPGRADE_LEVEL;
   s.upgrades.flagship.engine = MAX_UPGRADE_LEVEL;
   s.upgrades.buggy.engine = MAX_UPGRADE_LEVEL;
+  s.upgrades.monarch.engine = MAX_UPGRADE_LEVEL;
   s.upgrades.overlander.engine = MAX_UPGRADE_LEVEL;
   assert.equal(resolveVehicleSpecs('jeep', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
   assert.equal(resolveVehicleSpecs('flagship', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
   assert.equal(resolveVehicleSpecs('buggy', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
+  assert.equal(resolveVehicleSpecs('monarch', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
   assert.equal(resolveVehicleSpecs('overlander', s).maxSpeedKmh, MAX_UPGRADED_SPEED_KMH);
 });
 
@@ -100,7 +108,7 @@ test('Vehicle purchases, upgrades, and visual tuning enforce wallet funds strict
   assert.equal(purchaseUpgrade(s, 'buggy', 'engine').ok, false);
   assert.equal(purchaseUpgrade(s, 'overlander', 'engine').ok, false);
 
-  s.wallet = PICKUP_UNLOCK_PRICE + FLAGSHIP_UNLOCK_PRICE + BUGGY_UNLOCK_PRICE + OVERLANDER_UNLOCK_PRICE + 5000;
+  s.wallet = PICKUP_UNLOCK_PRICE + FLAGSHIP_UNLOCK_PRICE + BUGGY_UNLOCK_PRICE + MONARCH_UNLOCK_PRICE + OVERLANDER_UNLOCK_PRICE + 5000;
   const buyPickup = purchaseVehicle(s, 'pickup');
   assert.equal(buyPickup.ok, true);
   assert.equal(isVehicleOwned(s, 'pickup'), true);
@@ -110,6 +118,9 @@ test('Vehicle purchases, upgrades, and visual tuning enforce wallet funds strict
   const buyBuggy = purchaseVehicle(s, 'buggy');
   assert.equal(buyBuggy.ok, true);
   assert.equal(isVehicleOwned(s, 'buggy'), true);
+  const buyMonarch = purchaseVehicle(s, 'monarch');
+  assert.equal(buyMonarch.ok, true);
+  assert.equal(isVehicleOwned(s, 'monarch'), true);
   const buyOverlander = purchaseVehicle(s, 'overlander');
   assert.equal(buyOverlander.ok, true);
   assert.equal(isVehicleOwned(s, 'overlander'), true);

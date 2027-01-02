@@ -374,9 +374,15 @@ export function createDenseForestMap(scene, opts) {
     const slopeDark = nClamp(nSmooth((slope - 0.48) / 0.35) * 0.34 + forestRockyAt(x, z) * 0.14, 0, 0.44);
     const canopyPatchShade = 1.0 - nSmooth((0.18 - macro) / 0.45) * mossMask * 0.24;
     const shade = (1.0 + micro * 0.09) * canopyPatchShade * (1.0 - mudAmt * 0.25) * (1.0 - slopeDark * 0.85) * (0.16 + terrainAO[i] * 0.84);
-    col[i * 3] = gr * shade;
-    col[i * 3 + 1] = gg * shade;
-    col[i * 3 + 2] = gb * shade;
+    const ny = 1.0 / Math.hypot(slope, 1.0);
+    const cliffRock = nSmooth((0.86 - ny + macro * 0.09) / 0.16) * 0.82;
+    const rockShade = (0.82 + micro * 0.18) * (0.20 + terrainAO[i] * 0.80);
+    const rr = nLerp(gr * shade, 0.27 * rockShade, cliffRock);
+    const rg = nLerp(gg * shade, 0.25 * rockShade, cliffRock);
+    const rb = nLerp(gb * shade, 0.22 * rockShade, cliffRock);
+    col[i * 3] = rr;
+    col[i * 3 + 1] = rg;
+    col[i * 3 + 2] = rb;
   }
   tg.setAttribute('color', new THREE.BufferAttribute(col, 3));
   ensureUV2(tg);
@@ -418,27 +424,24 @@ export function createDenseForestMap(scene, opts) {
     mobileFast: isMobile || isLowEnd,
   });
 
-  // ── 4. Standing glossy brown mud bog puddle planes inside every mud pit (flush on unified terrain) ──
-  const bogPuddleMat = new THREE.MeshStandardMaterial({
+  // ── 4. Standing glossy brown mud bog puddle planes batched in 1 InstancedMesh (flush on unified terrain) ──
+  const bogPuddleMat = new THREE.MeshPhongMaterial({
     map: puddleMap,
     color: 0x382a1e,
+    specular: 0x8899aa,
+    shininess: 96,
     transparent: true,
     opacity: 0.78,
-    roughness: 0.07,
-    metalness: 0.26,
-    envMapIntensity: 1.50,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
-  const bogGeo = new THREE.CircleGeometry(1, 20);
+  const bogGeo = new THREE.CircleGeometry(1, 18);
   bogGeo.rotateX(-Math.PI / 2);
+  const bogTransforms = [];
   FOREST_MUD_PITS.forEach(([cx, cz, r]) => {
-    const m = new THREE.Mesh(bogGeo, bogPuddleMat);
-    m.position.set(cx, hAt(cx, cz) + 0.035, cz);
-    m.scale.set(r * 0.72, 1, r * 0.58);
-    group.add(m);
+    bogTransforms.push({ x: cx, y: hAt(cx, cz) + 0.035, z: cz, ry: 0, sx: r * 0.72, sz: r * 0.58 });
   });
 
   // Scatter smaller standing mud puddles on damp forest trail bends & stream approaches
@@ -458,14 +461,26 @@ export function createDenseForestMap(scene, opts) {
         const rx = 2.0 + puddleRng() * 1.9;
         const rz = 1.6 + puddleRng() * 1.5;
         forestRoadPuddles.push({ x: px, z: pz, r: Math.max(rx, rz) });
-        const pm = new THREE.Mesh(bogGeo, bogPuddleMat);
-        pm.position.set(px, ph + 0.03, pz);
-        pm.rotation.y = puddleRng() * Math.PI;
-        pm.scale.set(rx, 1, rz);
-        group.add(pm);
+        bogTransforms.push({ x: px, y: ph + 0.03, z: pz, ry: puddleRng() * Math.PI, sx: rx, sz: rz });
       }
     }
   });
+  if (bogTransforms.length) {
+    const bogInst = new THREE.InstancedMesh(bogGeo, bogPuddleMat, bogTransforms.length);
+    const _bdm = new THREE.Object3D();
+    for (let i = 0; i < bogTransforms.length; i++) {
+      const bt = bogTransforms[i];
+      _bdm.position.set(bt.x, bt.y, bt.z);
+      _bdm.rotation.set(0, bt.ry, 0);
+      _bdm.scale.set(bt.sx, 1, bt.sz);
+      _bdm.updateMatrix();
+      bogInst.setMatrixAt(i, _bdm.matrix);
+    }
+    bogInst.instanceMatrix.needsUpdate = true;
+    bogInst.matrixAutoUpdate = false;
+    bogInst.frustumCulled = false;
+    group.add(bogInst);
+  }
 
   // ── 5. Hero Mossy Waterfall Rock Arch spanning (-10, -42) (Image 1!) ──
   const solid = [];
@@ -791,10 +806,8 @@ export function createDenseForestMap(scene, opts) {
     return t;
   };
   const chevronTex = makeChevronTex();
-  const chevronBoardMat = new THREE.MeshStandardMaterial({
+  const chevronBoardMat = new THREE.MeshLambertMaterial({
     map: chevronTex,
-    roughness: 0.45,
-    metalness: 0.1,
     emissive: new THREE.Color(0x3a2804),
     emissiveIntensity: 0.35,
   });
@@ -809,7 +822,7 @@ export function createDenseForestMap(scene, opts) {
     g.add(pst, brd);
     g.visible = false;
     group.add(g);
-    return { g, brd };
+    return { g, brd, active: false, sphere: new THREE.Sphere(new THREE.Vector3(), 2.2) };
   });
 
   const crateMat = new THREE.MeshLambertMaterial({ color: 0x6e4f32 });
@@ -838,7 +851,7 @@ export function createDenseForestMap(scene, opts) {
     g.add(mBoulder, mLog, mCrate, mBarrel);
     g.visible = false;
     group.add(g);
-    return { g, mBoulder, mLog, mCrate, mBarrel };
+    return { g, mBoulder, mLog, mCrate, mBarrel, active: false, sphere: new THREE.Sphere(new THREE.Vector3(), 2.4) };
   });
 
   const dynamicSolid = [];
@@ -852,25 +865,31 @@ export function createDenseForestMap(scene, opts) {
       const slot = chevronPool[i];
       const ch = spec.chevrons[i];
       if (!ch) {
+        slot.active = false;
         slot.g.visible = false;
         continue;
       }
+      slot.active = true;
       slot.g.visible = true;
       slot.g.position.set(ch.x, ch.y, ch.z);
       slot.g.rotation.set(0, ch.yaw, 0);
       slot.brd.scale.x = ch.dirSign < 0 ? -1 : 1;
+      slot.sphere.center.set(ch.x, ch.y + 1.0, ch.z);
     }
     for (let i = 0; i < dynPool.length; i++) {
       const slot = dynPool[i];
       const hz = spec.hazards[i];
       if (!hz) {
+        slot.active = false;
         slot.g.visible = false;
         continue;
       }
+      slot.active = true;
       slot.g.visible = true;
       slot.g.position.set(hz.x, hz.y, hz.z);
       slot.g.rotation.set(0, hz.yaw, 0);
       slot.g.scale.setScalar(hz.scale);
+      slot.sphere.center.set(hz.x, hz.y + 0.8, hz.z);
       slot.mBoulder.visible = hz.kind === 'boulder';
       slot.mLog.visible = hz.kind === 'log';
       slot.mCrate.visible = hz.kind === 'crate';
@@ -1018,6 +1037,21 @@ export function createDenseForestMap(scene, opts) {
     forestDenseField.update(cam, _frust, predFocus, curVegDistScale, vs, shadowRange);
     forestProps.update(cam, _frust, curVegDistScale);
     forestRiverStones.update(cam, _frust, 220 * Math.max(0.75, curVegDistScale));
+    const propLimSq = (210 * Math.max(0.75, curVegDistScale)) ** 2;
+    const camX = cam.position.x, camZ = cam.position.z;
+    for (let i = 0; i < chevronPool.length; i++) {
+      const slot = chevronPool[i];
+      if (!slot.active) continue;
+      const dx = slot.sphere.center.x - camX, dz = slot.sphere.center.z - camZ;
+      slot.g.visible = (dx * dx + dz * dz <= propLimSq) && _frust.intersectsSphere(slot.sphere);
+    }
+    for (let i = 0; i < dynPool.length; i++) {
+      const slot = dynPool[i];
+      if (!slot.active) continue;
+      const dx = slot.g.position.x - camX, dz = slot.g.position.z - camZ;
+      slot.sphere.center.set(slot.g.position.x, slot.g.position.y + 0.8, slot.g.position.z);
+      slot.g.visible = (dx * dx + dz * dz <= propLimSq) && _frust.intersectsSphere(slot.sphere);
+    }
 
     if (streamChunks.length) {
       for (let i = 0; i < streamChunks.length; i++) {

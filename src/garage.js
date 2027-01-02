@@ -9,6 +9,7 @@ const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v2';
 export const PICKUP_UNLOCK_PRICE = 3800;
 export const FLAGSHIP_UNLOCK_PRICE = 11500;
 export const BUGGY_UNLOCK_PRICE = 18500;
+export const MONARCH_UNLOCK_PRICE = 22500;
 export const OVERLANDER_UNLOCK_PRICE = 28000;
 export const MAX_UPGRADE_LEVEL = 5;
 const REPLAY_PAYOUT_RATIO = 0.10;
@@ -86,6 +87,20 @@ export const VEHICLE_BASE_SPECS = {
     ownedByDefault: false,
     defaultColor: 0x1b4332,
   },
+  monarch: {
+    id: 'monarch',
+    label: 'Monarch Luxury 4×4',
+    driveLabel: '4×4',
+    baseSpeedKmh: 146,
+    maxSpeedKmh: MAX_UPGRADED_SPEED_KMH,
+    powerMult: 1.52,
+    massKg: 2640,
+    gripMult: 1.16,
+    armorMult: 0.76, // reinforced steel bullbar & boxed off-road frame resists trail impacts
+    unlockPrice: MONARCH_UNLOCK_PRICE,
+    ownedByDefault: false,
+    defaultColor: 0x465242,
+  },
 };
 
 export const UPGRADE_DEFS = {
@@ -97,6 +112,7 @@ export const UPGRADE_DEFS = {
     torqueMults: [1.00, 1.12, 1.25, 1.38, 1.52, 1.68],
     speedStepsStandard: [119, 141, 163, 185, 208, 230],
     speedStepsFlagship: [134, 153, 172, 191, 210, 230],
+    speedStepsMonarch: [146, 163, 180, 197, 214, 230],
     speedStepsOverlander: [152, 168, 184, 200, 215, 230],
     speedStepsBuggy: [160, 174, 188, 202, 216, 230],
   },
@@ -161,6 +177,7 @@ export function createDefaultGarageState() {
       pickup: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       flagship: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       buggy: { engine: 0, armor: 0, suspension: 0, tires: 0 },
+      monarch: { engine: 0, armor: 0, suspension: 0, tires: 0 },
       overlander: { engine: 0, armor: 0, suspension: 0, tires: 0 },
     },
     ownedVisuals: {
@@ -173,6 +190,7 @@ export function createDefaultGarageState() {
       pickup: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       flagship: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       buggy: { rims: 'stock', spoiler: 'none', lift: 'stock' },
+      monarch: { rims: 'stock', spoiler: 'none', lift: 'stock' },
       overlander: { rims: 'stock', spoiler: 'none', lift: 'stock' },
     },
   };
@@ -279,9 +297,11 @@ export function resolveVehicleSpecs(vehicleId, state) {
       ? UPGRADE_DEFS.engine.speedStepsBuggy
       : base.id === 'overlander'
         ? UPGRADE_DEFS.engine.speedStepsOverlander
-        : base.id === 'flagship'
-          ? UPGRADE_DEFS.engine.speedStepsFlagship
-          : UPGRADE_DEFS.engine.speedStepsStandard;
+        : base.id === 'monarch'
+          ? UPGRADE_DEFS.engine.speedStepsMonarch
+          : base.id === 'flagship'
+            ? UPGRADE_DEFS.engine.speedStepsFlagship
+            : UPGRADE_DEFS.engine.speedStepsStandard;
   const maxSpeedKmh = speedTable[engLv];
   const maxSpeedMs = maxSpeedKmh / 3.6;
 
@@ -520,6 +540,9 @@ export function evaluateMissionStatus(level, ms) {
     ok = ok && subOk;
     if (!subOk) failedEarly = true;
     parts.push(stormTouched ? 'Storm HIT' : 'Storm Clear');
+  }
+  if (m.minSpeedKmh !== undefined && parts.length === 0) {
+    parts.push(`Floor ${m.minSpeedKmh} km/h`);
   }
 
   return { passed: ok, failedEarly, text: parts.join(' · ') };

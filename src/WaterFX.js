@@ -6,9 +6,10 @@ export class WaterFX {
   constructor(scene, waterY = 0) {
     const isPhone = typeof navigator !== 'undefined' &&
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-    const N = isPhone ? 12 : 48;
-    const MAX = isPhone ? 600 : 1500;
-    const segs = isPhone ? 48 : 144;
+    const isCompact = isPhone || (typeof navigator !== 'undefined' && ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4));
+    const N = isCompact ? 8 : 14;
+    const MAX = isCompact ? 320 : 640;
+    const segs = isCompact ? 24 : 44;
 
     this.maxRipples = N;
     this.maxSpray = MAX;
@@ -16,22 +17,22 @@ export class WaterFX {
     this.timer = 0; this.wasIn = false; this._hasAliveSpray = false;
     this._o = { x: 0, z: 0 };
 
-    // Waves: a see-through grid that follows the car
+    // Waves: CPU-compacted live ripple slots (only iterates active ripples on GPU)
     this.ripples = Array.from({ length: N }, () => new THREE.Vector4(0, 0, -100, 0));
+    this.gpuRipples = Array.from({ length: N }, () => new THREE.Vector4(0, 0, -100, 0));
     const g = new THREE.PlaneGeometry(36, 36, segs, segs).rotateX(-Math.PI / 2);
     this.waves = new THREE.Mesh(g, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { uR: { value: this.ripples }, uT: { value: 0 } },
+      uniforms: { uR: { value: this.gpuRipples }, uT: { value: 0 }, uCount: { value: 0 } },
       vertexShader: `
-        uniform vec4 uR[${N}]; uniform float uT; varying float vH;
+        uniform vec4 uR[${N}]; uniform float uT; uniform int uCount; varying float vH;
         void main() {
           vec4 w = modelMatrix * vec4(position, 1.0);
           float h = 0.0;
           for (int i = 0; i < ${N}; i++) {
+            if (i >= uCount) break;
             float s = uR[i].w;
-            if (s <= 0.001) continue;
             float age = uT - uR[i].z;
-            if (age < 0.0 || age > ${LIFE}.0) continue;
             float d = distance(w.xz, uR[i].xy);
             float x = d - age * 4.0;
             h += s * exp(-x*x*1.5) * cos(x*4.0)
@@ -154,20 +155,20 @@ export class WaterFX {
       }
     }
 
-    let hasActiveRipples = false;
+    let activeRipples = 0;
     for (let i = 0; i < this.maxRipples; i++) {
       const rp = this.ripples[i];
       if (rp.w > 0.001) {
         const age = this.t - rp.z;
         if (age >= 0 && age <= LIFE) {
-          hasActiveRipples = true;
-          break;
+          this.gpuRipples[activeRipples++].copy(rp);
         }
       }
     }
-    this.waves.visible = hasActiveRipples;
-    if (hasActiveRipples) {
+    this.waves.visible = activeRipples > 0;
+    if (activeRipples > 0) {
       this.waves.material.uniforms.uT.value = this.t;
+      this.waves.material.uniforms.uCount.value = activeRipples;
       this.waves.position.set(c.x, this.waterY + 0.03, c.z);
     }
 
@@ -177,23 +178,36 @@ export class WaterFX {
     }
 
     let aliveCount = 0;
+    let maxIdx = 0;
     for (let i = 0; i < this.maxSpray; i++) {
       if (this.life[i] <= 0) continue;
       const k = i * 3;
       this.life[i] -= dt;
       this.vel[k + 1] -= 9.8 * dt;
-      for (let a = 0; a < 3; a++) this.pos[k + a] += this.vel[k + a] * dt;
+      this.pos[k] += this.vel[k] * dt;
+      this.pos[k + 1] += this.vel[k + 1] * dt;
+      this.pos[k + 2] += this.vel[k + 2] * dt;
       if (this.pos[k + 1] < this.waterY || this.life[i] <= 0) {
         this.life[i] = 0;
       } else {
         aliveCount++;
+        maxIdx = i + 1;
       }
     }
     this._hasAliveSpray = aliveCount > 0;
     this.spray.visible = aliveCount > 0;
-    if (aliveCount > 0 || this._hadSpray) {
-      this.spray.geometry.attributes.position.needsUpdate = true;
-      this.spray.geometry.attributes.life.needsUpdate = true;
+    if (aliveCount > 0) {
+      this.spray.geometry.setDrawRange(0, maxIdx);
+      const posAttr = this.spray.geometry.attributes.position;
+      const lifeAttr = this.spray.geometry.attributes.life;
+      posAttr.updateRange.offset = 0;
+      posAttr.updateRange.count = maxIdx * 3;
+      lifeAttr.updateRange.offset = 0;
+      lifeAttr.updateRange.count = maxIdx;
+      posAttr.needsUpdate = true;
+      lifeAttr.needsUpdate = true;
+    } else if (this._hadSpray) {
+      this.spray.geometry.setDrawRange(0, 0);
     }
     this._hadSpray = aliveCount > 0;
   }

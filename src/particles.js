@@ -117,6 +117,10 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   points.renderOrder = 4;
   scene.add(points);
 
+  points.visible = false;
+  geo.setDrawRange(0, 0);
+
+  let activeCount = 0;
   let head = 0;
   let colorsDirty = false;
   let sharpDirty = false;
@@ -143,8 +147,13 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
     initSeed = 0.0,
     spin = 0.0
   ) {
-    const i = head;
-    head = (head + 1) % maxParticles;
+    let i;
+    if (activeCount < maxParticles) {
+      i = activeCount++;
+    } else {
+      i = head;
+      head = (head + 1) % maxParticles;
+    }
     const o = i * 3;
     pos[o] = px;
     pos[o + 1] = py;
@@ -174,33 +183,63 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   }
 
   function clear() {
-    for (let i = 0; i < maxParticles; i++) {
+    for (let i = 0; i < activeCount; i++) {
       life[i] = 0;
       alpha[i] = 0;
       sharp[i] = 0;
       bounced[i] = 0;
       pos[i * 3 + 1] = -999;
     }
+    activeCount = 0;
+    head = 0;
     colorsDirty = false;
     sharpDirty = false;
     seedDirty = false;
-    geo.attributes.position.needsUpdate = true;
-    geo.attributes.aAlpha.needsUpdate = true;
-    geo.attributes.aSharp.needsUpdate = true;
+    points.visible = false;
+    geo.setDrawRange(0, 0);
+  }
+
+  function swapRemove(i, last) {
+    if (i !== last) {
+      const o = i * 3;
+      const lo = last * 3;
+      pos[o] = pos[lo]; pos[o + 1] = pos[lo + 1]; pos[o + 2] = pos[lo + 2];
+      vel[o] = vel[lo]; vel[o + 1] = vel[lo + 1]; vel[o + 2] = vel[lo + 2];
+      col[o] = col[lo]; col[o + 1] = col[lo + 1]; col[o + 2] = col[lo + 2];
+      life[i] = life[last];
+      maxLife[i] = maxLife[last];
+      baseSize[i] = baseSize[last];
+      growRate[i] = growRate[last];
+      gravScale[i] = gravScale[last];
+      dragRate[i] = dragRate[last];
+      baseAlpha[i] = baseAlpha[last];
+      sharp[i] = sharp[last];
+      seed[i] = seed[last];
+      spinRate[i] = spinRate[last];
+      bounced[i] = bounced[last];
+      size[i] = size[last];
+      alpha[i] = alpha[last];
+      colorsDirty = true;
+      sharpDirty = true;
+      seedDirty = true;
+    }
+    life[last] = 0;
+    alpha[last] = 0;
+    pos[last * 3 + 1] = -999;
   }
 
   function update(dt, groundYAt = null) {
-    let any = false;
-    for (let i = 0; i < maxParticles; i++) {
-      if (life[i] <= 0) continue;
-      any = true;
+    if (activeCount === 0) {
+      if (points.visible) points.visible = false;
+      return;
+    }
+    for (let i = activeCount - 1; i >= 0; i--) {
       life[i] -= dt;
-      const o = i * 3;
       if (life[i] <= 0) {
-        pos[o + 1] = -999;
-        alpha[i] = 0;
+        swapRemove(i, --activeCount);
         continue;
       }
+      const o = i * 3;
       const p = 1.0 - life[i] / maxLife[i]; // 0 -> 1 over lifetime
       const dFactor = Math.exp(-dt * dragRate[i]);
       vel[o] *= dFactor;
@@ -236,34 +275,43 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
       }
 
       if (sharp[i] > 0.5) {
-        // Ballistic pebbles stay crisp until the end of their arc, then fade smoothly
         const fadeOut = p < 0.68 ? 1.0 : Math.pow(1.0 - (p - 0.68) / 0.32, 1.35);
         alpha[i] = baseAlpha[i] * fadeOut;
         size[i] = baseSize[i] + growRate[i] * p;
       } else {
-        // Soft dust/snow/mist puffs bloom quickly then dissipate cleanly in the wake
         const fadeIn = Math.min(1.0, p / 0.14);
         const fadeOut = Math.pow(1.0 - p, 1.65);
         alpha[i] = baseAlpha[i] * fadeIn * fadeOut;
         size[i] = baseSize[i] + growRate[i] * p;
       }
     }
-    if (any) {
-      geo.attributes.position.needsUpdate = true;
-      geo.attributes.aSize.needsUpdate = true;
-      geo.attributes.aAlpha.needsUpdate = true;
-      if (colorsDirty) {
-        geo.attributes.aColor.needsUpdate = true;
-        colorsDirty = false;
-      }
-      if (sharpDirty) {
-        geo.attributes.aSharp.needsUpdate = true;
-        sharpDirty = false;
-      }
-      if (seedDirty) {
-        geo.attributes.aSeed.needsUpdate = true;
-        seedDirty = false;
-      }
+    if (activeCount === 0) {
+      points.visible = false;
+      geo.setDrawRange(0, 0);
+      return;
+    }
+    points.visible = true;
+    geo.setDrawRange(0, activeCount);
+    const posA = geo.attributes.position;
+    const sizeA = geo.attributes.aSize;
+    const alphaA = geo.attributes.aAlpha;
+    posA.updateRange.offset = 0; posA.updateRange.count = activeCount * 3; posA.needsUpdate = true;
+    sizeA.updateRange.offset = 0; sizeA.updateRange.count = activeCount; sizeA.needsUpdate = true;
+    alphaA.updateRange.offset = 0; alphaA.updateRange.count = activeCount; alphaA.needsUpdate = true;
+    if (colorsDirty) {
+      const colA = geo.attributes.aColor;
+      colA.updateRange.offset = 0; colA.updateRange.count = activeCount * 3; colA.needsUpdate = true;
+      colorsDirty = false;
+    }
+    if (sharpDirty) {
+      const shA = geo.attributes.aSharp;
+      shA.updateRange.offset = 0; shA.updateRange.count = activeCount; shA.needsUpdate = true;
+      sharpDirty = false;
+    }
+    if (seedDirty) {
+      const sdA = geo.attributes.aSeed;
+      sdA.updateRange.offset = 0; sdA.updateRange.count = activeCount; sdA.needsUpdate = true;
+      seedDirty = false;
     }
   }
 

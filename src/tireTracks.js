@@ -141,8 +141,10 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
     polygonOffsetUnits: -4,
   });
 
+  geo.setDrawRange(0, 0);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
+  mesh.visible = false;
   mesh.renderOrder = 2;
   scene.add(mesh);
 
@@ -153,6 +155,7 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
   }
 
   let head = 0;
+  let activeSegCount = 0;
   let dirty = false;
 
   function clear() {
@@ -169,6 +172,9 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
     }
     for (const k of wheelKeys) prevState[k].valid = false;
     head = 0;
+    activeSegCount = 0;
+    geo.setDrawRange(0, 0);
+    mesh.visible = false;
     posAttr.updateRange.offset = 0;
     posAttr.updateRange.count = -1;
     colAttr.updateRange.offset = 0;
@@ -281,6 +287,7 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       const vNext = prev.vCoord + stepDist * 1.15;
       const segIdx = head;
       head = (head + 1) % maxSegments;
+      if (activeSegCount < maxSegments) activeSegCount++;
       if (head === 0) wrapped = true;
       if (segIdx < minSeg) minSeg = segIdx;
       if (segIdx > maxSeg) maxSeg = segIdx;
@@ -370,6 +377,8 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       posAttr.needsUpdate = true;
       colAttr.needsUpdate = true;
       uvAttr.needsUpdate = true;
+      geo.setDrawRange(0, activeSegCount * 6);
+      mesh.visible = activeSegCount > 0;
       dirty = false;
     }
   }
