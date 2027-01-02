@@ -617,7 +617,7 @@ export function createDenseForestMap(scene, opts) {
     solid,
     chunkSize: 96,
     pineLodDist: isLowEnd ? 96 : (isMobile ? 124 : 185),
-    pineDist: isLowEnd ? 460 : (isMobile ? 540 : 680),
+    pineDist: isLowEnd ? 520 : (isMobile ? 680 : 850),
     fernSmallDist: isLowEnd ? 64 : (isMobile ? 86 : 128),
     fernTallDist: isLowEnd ? 88 : (isMobile ? 116 : 168),
     grassDist: isLowEnd ? 56 : (isMobile ? 74 : 118),

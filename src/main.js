@@ -305,9 +305,9 @@ const gpuScaler=createGpuScalerState({
   maxTier:isMobile?1:(isLowEnd?1:2),
 });
 const QUALITY_PRESETS={
-  low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:12,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:0.60},
-  medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:720,vegScale:0.75},
-  high:{label:'GFX: HIGH',shadows:true,shadowRes:1024,shadowRange:22,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?720:1080,vegScale:1.0},
+  low:{label:'GFX: LOW',shadows:false,shadowRes:384,shadowRange:12,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:0.50},
+  medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:640,vegScale:0.65},
+  high:{label:'GFX: HIGH',shadows:true,shadowRes:768,shadowRange:20,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?640:720,vegScale:0.80},
 };
 let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
 try{
@@ -983,7 +983,7 @@ const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   solid,
   chunkSize:96,
   pineLodDist:isLowEnd?96:(isMobile?124:185),
-  pineDist:isLowEnd?460:(isMobile?560:720),
+  pineDist:isLowEnd?520:(isMobile?680:850),
   fernSmallDist:isLowEnd?64:(isMobile?86:128),
   fernTallDist:isLowEnd?88:(isMobile?116:168),
   grassDist:isLowEnd?56:(isMobile?74:118),
