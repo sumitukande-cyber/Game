@@ -1,4 +1,5 @@
 import './style.css';
+import { applyGroundDetail, mountMeadowGrass } from './natureDetail.js';
 import * as THREE from 'three';
 import {
   clamp as nClamp,
@@ -209,7 +210,7 @@ const FOG_COLOR=VALLEY_FOG_COLOR,FOG_DENSITY=VALLEY_FOG_DENSITY;
 const scene=new T.Scene();scene.background=new T.Color(FOG_COLOR);scene.fog=new T.FogExp2(FOG_COLOR,FOG_DENSITY);
 const cam=new T.PerspectiveCamera(65,1,.5,isLowEnd?820:960);
 const ren=new T.WebGLRenderer({
-  antialias:!isLowEnd&&!isMobile,
+  antialias:!isLowEnd,
   powerPreference:'high-performance',
   preserveDrawingBuffer:false,
   stencil:false,
@@ -306,7 +307,7 @@ const gpuScaler=createGpuScalerState({
 const QUALITY_PRESETS={
   low:{label:'GFX: LOW',shadows:false,shadowRes:512,shadowRange:14,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:480,vegScale:1.0},
   medium:{label:'GFX: MED',shadows:false,shadowRes:512,shadowRange:16,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?540:720,vegScale:1.0},
-  high:{label:'GFX: HIGH',shadows:false,shadowRes:512,shadowRange:18,shadowStep:2,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?720:1080,vegScale:1.0},
+  high:{label:'GFX: HIGH',shadows:true,shadowRes:1024,shadowRange:22,shadowStep:1,postBypass:true,bloom:false,blurSamples:4,maxHeight:isMobile?720:1080,vegScale:1.0},
 };
 let qualityPreset=isLowEnd?'low':(isMobile?'medium':'high');
 try{
@@ -389,8 +390,9 @@ function applyQualityPreset(mode,save=true){
   if(!QUALITY_PRESETS[mode])return;
   qualityPreset=mode;
   const cfg=QUALITY_PRESETS[mode];
-  ren.shadowMap.enabled=false;
-  sun.castShadow=false;
+  ren.shadowMap.enabled=cfg.shadows&&!isLowEnd;
+  sun.castShadow=ren.shadowMap.enabled;
+  scene.traverse(o=>{if(o.material)[].concat(o.material).forEach(m=>m.needsUpdate=true)});
   curShadowStep=cfg.shadowStep||1;
   shadowDirty=false;
   ren.shadowMap.autoUpdate=false;
@@ -558,6 +560,7 @@ const landMat=new T.MeshLambertMaterial({
   color:0xffffff,
   vertexColors:true,
 });
+applyGroundDetail(landMat);
 const valleyTerrain=createChunkedTerrain(scene,tg,landMat,{
   N,S,tiles:1,receiveShadow:false,maxDist:1e6,
 });
@@ -972,6 +975,7 @@ bakeContactAOIntoGrid(valleyTerrainColArr,{
   minFactor:0.44,
 });
 valleyTerrain.applyBakedColors(valleyTerrainColArr);
+mountMeadowGrass(scene,{h:hAt,road:(x,z)=>near(x,z)[0],half:ROAD_HALF_W,water:WATER,lo:isLowEnd,mob:isMobile});
 const valleyDenseField=mountDenseForestChunkedWorld(scene,{
   denseAssets:envModels.denseTerrain,
   spec:valleyDenseSpec,
@@ -2843,6 +2847,13 @@ function loop(now=performance.now()){
      ads.showMenuBanner();
    }
    if(!timeUp)stepVehiclePhysics(vs,{gas,brk,steerTarget},activePhysQuery(),simDt);
+   // Keep the sun shadow box centred on the car
+   if(sun.castShadow){
+     ren.shadowMap.autoUpdate=true;
+     if(!sun.target.parent)scene.add(sun.target);
+     sun.target.position.set(vs.x,vs.y,vs.z);
+     sun.position.copy(sunVec).normalize().multiplyScalar(90).add(sun.target.position);
+   }
    const jumpLandedNow=prevAirborneForMission&&!vs.airborne;
    prevAirborneForMission=Boolean(vs.airborne);
    const rockHitNow=(vs.rockHitCountFrame||0)>0;

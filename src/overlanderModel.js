@@ -27,6 +27,10 @@ import {
   addRoundedBox,
   applyBakedCarUVs,
   batchDirectMeshesByMaterial,
+  buildWheel,
+  buildWheelParts,
+  addCabinInterior,
+  tumblehome,
 } from './carPaintBaker.js';
 
 function createGrilleMeshMaterial() {
@@ -99,154 +103,17 @@ function addCarRoundedBox(parent, w, h, d, radius, mat, x, y, z, rx = 0, ry = 0,
  * Builds an oversized off-road wheel with geometric tread blocks & black 10-spoke alloy rim.
  * If `rearSpare === true`, builds a static vertical rear-door spare oriented along Z.
  */
-function buildOffroadWheel({
-  radius = 0.515,
-  width = 0.37,
-  tireMat,
-  rimMat,
-  darkBarrelMat,
-  chromeMat,
-  hubMat,
-  rotorMat,
-  caliperMat,
-  rearSpare = false,
-}) {
-  const mount = new THREE.Group();
-  const steerPivot = new THREE.Group();
-  const spinGroup = new THREE.Group();
-  mount.add(steerPivot);
-  steerPivot.add(spinGroup);
-
-  // Rubber carcass
-  const carcass = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius, radius, width * 0.80, 24).rotateZ(Math.PI / 2),
-    tireMat
-  );
-  spinGroup.add(carcass);
-
-  // Rounded tire shoulders & sidewall step ribs
-  const shoulderGeo = new THREE.TorusGeometry(radius * 0.77, radius * 0.225, 8, 24);
-  shoulderGeo.rotateY(Math.PI / 2);
-  const ribGeo = new THREE.TorusGeometry(radius * 0.72, radius * 0.032, 6, 24);
-  ribGeo.rotateY(Math.PI / 2);
-  for (const sx of [-1, 1]) {
-    const sh = new THREE.Mesh(shoulderGeo, tireMat);
-    sh.position.x = sx * width * 0.28;
-    sh.scale.set(0.60, 1.0, 1.0);
-    spinGroup.add(sh);
-
-    const rib = new THREE.Mesh(ribGeo, tireMat);
-    rib.position.x = sx * width * 0.43;
-    spinGroup.add(rib);
-  }
-
-  // Aggressive staggered geometric off-road tread blocks around circumference
-  const lugCount = 18;
-  const centerLugGeo = new THREE.BoxGeometry(width * 0.30, 0.038, radius * 0.145);
-  const sideLugGeo = new THREE.BoxGeometry(width * 0.26, 0.036, radius * 0.135);
-  for (let i = 0; i < lugCount; i++) {
-    const a = (i / lugCount) * Math.PI * 2;
-    const sinA = Math.sin(a);
-    const cosA = Math.cos(a);
-    const lugR = radius + 0.008;
-
-    // Alternating left-of-center / right-of-center block pattern
-    const cLug = new THREE.Mesh(centerLugGeo, tireMat);
-    cLug.position.set(i % 2 === 0 ? -width * 0.09 : width * 0.09, cosA * lugR, sinA * lugR);
-    cLug.rotation.x = a;
-    spinGroup.add(cLug);
-
-    const aOff = a + (Math.PI / lugCount);
-    const sSin = Math.sin(aOff);
-    const sCos = Math.cos(aOff);
-    for (const sx of [-1, 1]) {
-      const sLug = new THREE.Mesh(sideLugGeo, tireMat);
-      sLug.position.set(sx * width * 0.33, sCos * (lugR - 0.004), sSin * (lugR - 0.004));
-      sLug.rotation.x = aOff;
-      spinGroup.add(sLug);
-    }
-  }
-
-  // Black multi-spoke off-road alloy rim (deep outer lip + dark barrel + 5 twin-spoke pairs)
-  const rimR = radius * 0.59;
-  const lipGeo = new THREE.TorusGeometry(rimR, radius * 0.052, 8, 24);
-  lipGeo.rotateY(Math.PI / 2);
-  for (const sx of [-1, 1]) {
-    const lip = new THREE.Mesh(lipGeo, rimMat);
-    lip.position.x = sx * (width * 0.44);
-    spinGroup.add(lip);
-  }
-
-  const drum = new THREE.Mesh(
-    new THREE.CylinderGeometry(rimR * 0.96, rimR * 0.96, width * 0.80, 20).rotateZ(Math.PI / 2),
-    darkBarrelMat
-  );
-  spinGroup.add(drum);
-
-  // 10 crisp sculpted spokes arranged as 5 split twin-spoke pairs
-  const spokeGeo = new THREE.BoxGeometry(width * 0.13, rimR * 0.82, radius * 0.068);
-  for (let p = 0; p < 5; p++) {
-    const baseAng = (p / 5) * Math.PI * 2;
-    for (const delta of [-0.14, 0.14]) {
-      const ang = baseAng + delta;
-      for (const sx of [-1, 1]) {
-        const sp = new THREE.Mesh(spokeGeo, rimMat);
-        sp.position.set(sx * width * 0.36, Math.cos(ang) * rimR * 0.47, Math.sin(ang) * rimR * 0.47);
-        sp.rotation.x = ang;
-        spinGroup.add(sp);
-      }
-    }
-  }
-
-  // Center hub & 5 metallic lug nuts on outer/inner face
-  const hub = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.18, radius * 0.20, width * 0.95, 14).rotateZ(Math.PI / 2),
-    hubMat
-  );
-  spinGroup.add(hub);
-  const cap = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.095, radius * 0.095, width * 1.00, 12).rotateZ(Math.PI / 2),
-    rimMat
-  );
-  spinGroup.add(cap);
-  const lugNutGeo = new THREE.CylinderGeometry(0.015, 0.015, width * 0.98, 6).rotateZ(Math.PI / 2);
-  for (let b = 0; b < 5; b++) {
-    const ba = (b / 5) * Math.PI * 2 + 0.31;
-    const nut = new THREE.Mesh(lugNutGeo, chromeMat);
-    nut.position.set(0, Math.cos(ba) * radius * 0.14, Math.sin(ba) * radius * 0.14);
-    spinGroup.add(nut);
-  }
-
-  if (!rearSpare) {
-    // Non-spinning vented brake rotor & rugged caliper
-    const rotor = new THREE.Mesh(
-      new THREE.CylinderGeometry(rimR * 0.72, rimR * 0.72, width * 0.22, 18).rotateZ(Math.PI / 2),
-      rotorMat
-    );
-    steerPivot.add(rotor);
-
-    const caliper = new THREE.Mesh(
-      makeRoundedBoxGeo(width * 0.32, rimR * 0.44, rimR * 0.30, 0.025, 2),
-      caliperMat
-    );
-    caliper.position.set(0, rimR * 0.16, rimR * 0.48);
-    steerPivot.add(caliper);
-  }
-
-  batchDirectMeshesByMaterial(spinGroup);
-
+function buildOffroadWheel({ radius = 0.515, width = 0.37, rimMat, chromeMat, hubMat, caliperMat, rearSpare = false }) {
   if (rearSpare) {
-    // Orient wheel flat on vertical rear tailgate (face looking toward +Z)
-    spinGroup.rotation.y = Math.PI / 2;
-    return spinGroup;
+    const g = new THREE.Group();
+    buildWheelParts(g, radius, width, rimMat, chromeMat, hubMat);
+    batchDirectMeshesByMaterial(g);
+    g.rotation.y = Math.PI / 2;
+    return g;
   }
-
-  return { mount, steerPivot, spinGroup, baseY: radius + 0.018, radius };
+  return buildWheel(radius, width, rimMat, chromeMat, hubMat, caliperMat, radius + 0.018);
 }
 
-/**
- * Adds a crisp vertical shut-line / panel-gap strip cleanly recessed against body side.
- */
 function addSeamLine(parent, w, h, d, mat, x, y, z, rx = 0) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
   m.position.set(x, y, z);
@@ -373,6 +240,7 @@ export function buildOverlanderVehicle({
   ];
   const mainHull = new THREE.Mesh(
     makeProfiledBodyGeo(mainBodyProfile, W, 0.085, 2, {
+      arches: [[-1.44, 0.31, 0.64], [1.4, 0.31, 0.64]],
       minY: 0.40,
       maxY: 1.85,
       normalWeight: 0.34,
@@ -712,6 +580,8 @@ export function buildOverlanderVehicle({
   batchDirectMeshesByMaterial(hoodPivot, protectedParts);
   batchDirectMeshesByMaterial(frontBumperPivot, protectedParts);
   batchDirectMeshesByMaterial(spareGroup);
+  addCabinInterior(body, { y: 1.04, front: -0.6, rows: [0.1, 1.06], half: 0.45 });
+  tumblehome(body, 1.07, 0.09);
 
   const api = {
     id: spec.id,

@@ -28,6 +28,8 @@ import {
   makeSmoothAlloyWheel,
   applyBakedCarUVs,
   batchDirectMeshesByMaterial,
+  addCabinInterior,
+  tumblehome,
 } from './carPaintBaker.js';
 import { buildOverlanderVehicle } from './overlanderModel.js';
 
@@ -165,7 +167,7 @@ function buildSculptedVehicle(scene, spec) {
       [-1.90, 0.52, 0.10],
     ];
     const mainHull = new THREE.Mesh(
-      makeProfiledBodyGeo(pickupProfile, W, 0.13, 3, { minY: 0.48, maxY: 1.48, normalWeight: 0.46, heightWeight: 0.30 }),
+      makeProfiledBodyGeo(pickupProfile, W, 0.13, 3, { arches: [[-1.36, 0.3, 0.59], [1.38, 0.3, 0.59]], minY: 0.48, maxY: 1.48, normalWeight: 0.46, heightWeight: 0.30 }),
       paintMat
     );
     body.add(mainHull);
@@ -186,7 +188,7 @@ function buildSculptedVehicle(scene, spec) {
     const archGeo = makeFenderArchGeo(0.52, 0.64, 0.26, Math.PI * 0.92, 0.04);
     for (const [sx, sz] of [[-1, frontZ], [1, frontZ], [-1, rearZ], [1, rearZ]]) {
       const arch = new THREE.Mesh(archGeo, trimMat);
-      arch.position.set(sx * (W * 0.49), 0.55, sz);
+      arch.position.set(sx * (W * 0.49), 0.33, sz);
       body.add(arch);
     }
 
@@ -267,7 +269,7 @@ function buildSculptedVehicle(scene, spec) {
       [-1.92, 0.52, 0.12],
     ];
     const mainHull = new THREE.Mesh(
-      makeProfiledBodyGeo(suvProfile, W, 0.15, 4, { minY: 0.48, maxY: 1.56, normalWeight: 0.48, heightWeight: 0.30 }),
+      makeProfiledBodyGeo(suvProfile, W, 0.15, 4, { arches: [[-1.38, 0.31, 0.61], [1.4, 0.31, 0.61]], minY: 0.48, maxY: 1.56, normalWeight: 0.48, heightWeight: 0.30 }),
       paintMat
     );
     body.add(mainHull);
@@ -288,7 +290,7 @@ function buildSculptedVehicle(scene, spec) {
     const archGeo = makeFenderArchGeo(0.55, 0.67, 0.22, Math.PI * 0.90, 0.045);
     for (const [sx, sz] of [[-1, frontZ], [1, frontZ], [-1, rearZ], [1, rearZ]]) {
       const arch = new THREE.Mesh(archGeo, paintMat);
-      arch.position.set(sx * (W * 0.49), 0.56, sz);
+      arch.position.set(sx * (W * 0.49), 0.34, sz);
       body.add(arch);
     }
 
@@ -354,7 +356,7 @@ function buildSculptedVehicle(scene, spec) {
       [-1.44, 0.40, 0.12],
     ];
     const mainHull = new THREE.Mesh(
-      makeProfiledBodyGeo(buggyProfile, W * 0.92, 0.14, 3, { minY: 0.36, maxY: 1.24, normalWeight: 0.50, heightWeight: 0.28 }),
+      makeProfiledBodyGeo(buggyProfile, W * 0.92, 0.14, 3, { arches: [[-1.26, 0.31, 0.55], [1.24, 0.31, 0.55]], minY: 0.36, maxY: 1.24, normalWeight: 0.50, heightWeight: 0.28 }),
       paintMat
     );
     body.add(mainHull);
@@ -363,7 +365,7 @@ function buildSculptedVehicle(scene, spec) {
     const archGeo = makeFenderArchGeo(0.49, 0.62, 0.30, Math.PI * 0.98, 0.05);
     for (const [sx, sz] of [[-1, frontZ], [1, frontZ], [-1, rearZ], [1, rearZ]]) {
       const arch = new THREE.Mesh(archGeo, paintMat);
-      arch.position.set(sx * (W * 0.47), 0.54, sz);
+      arch.position.set(sx * (W * 0.47), 0.34, sz);
       body.add(arch);
     }
 
@@ -501,6 +503,12 @@ function buildSculptedVehicle(scene, spec) {
   batchDirectMeshesByMaterial(frontBumperPivot, protectedParts);
   batchDirectMeshesByMaterial(cargoGroup);
   batchDirectMeshesByMaterial(spareGroup);
+  addCabinInterior(body, isBuggy
+    ? { y: 0.86, front: -0.36, rows: [0.26], half: 0.3 }
+    : isFlagship
+      ? { y: 1.2, front: -0.62, rows: [0, 0.92], half: 0.44 }
+      : { y: 1.1, front: -0.6, rows: [0.14], half: 0.4 });
+  tumblehome(body, isBuggy ? 0.95 : isFlagship ? 1.3 : 1.22, 0.09);
 
   const api = {
     id: spec.id,

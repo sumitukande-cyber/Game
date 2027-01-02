@@ -12,6 +12,7 @@
  *  - Pre-rendered 130x130 offscreen minimap bitmap
  */
 import * as THREE from 'three';
+import { applyGroundDetail, mountMeadowGrass } from './natureDetail.js';
 import {
   clamp as nClamp,
   lerp as nLerp,
@@ -384,6 +385,7 @@ export function createDenseForestMap(scene, opts) {
     color: 0xffffff,
     vertexColors: true,
   });
+  applyGroundDetail(landMat);
   const forestTerrain = createChunkedTerrain(group, tg, landMat, {
     N, S, tiles: 1, receiveShadow: false, maxDist: 1e6,
   });
@@ -607,6 +609,7 @@ export function createDenseForestMap(scene, opts) {
     minFactor: 0.44,
   });
   forestTerrain.applyBakedColors(col);
+  mountMeadowGrass(group, { h: hAt, road: (x, z) => nearRoad(x, z)[0], half: FOREST_ROAD_HALF_W, water: FOREST_WATER, lo: isLowEnd, mob: isMobile });
   const forestDenseField = mountDenseForestChunkedWorld(group, {
     denseAssets,
     spec: forestDenseSpec,

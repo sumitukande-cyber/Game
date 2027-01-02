@@ -8,6 +8,7 @@
  *  - Spatial InstancedMesh chunking with hysteresis + forward-biased distance culling
  */
 import * as THREE from 'three';
+import { buildTexturedPineCrownGeo, applyPineTextures } from './natureDetail.js';
 import { mountEqualCountFixedStones } from './stonePlacer.js';
 
 // Warm natural forest color grade (~10% desaturated browns, neutral-cool shadows, slightly warmed highlights)
@@ -1961,7 +1962,7 @@ function bakeGradientVertexColors(geo, bottomHex, midHex, topHex, {
 }
 
   const trunkGeo = buildOrganicPineTrunkGeo();
-  const crownGeo = buildOrganicPineCrownGeo();
+  const crownGeo = buildTexturedPineCrownGeo(isMobile ? 9 : 13);
   const farPineGeo = buildOrganicFarPineGeo();
   const fernGeo = buildArchingFernGeo({ scale: 1.0, frondCount: 7 });
   const grassGeo = buildGrassClumpGeo({ scale: 1.0, bladeCount: 9 });
@@ -1979,6 +1980,7 @@ function bakeGradientVertexColors(geo, bottomHex, midHex, topHex, {
   const fernTallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   const grassTuftMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   const logMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  applyPineTextures(trunkMat, crownMat);
 
 
   const chunkMap = new Map();

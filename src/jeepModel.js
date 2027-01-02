@@ -23,6 +23,9 @@ import {
   makeSmoothAlloyWheel,
   applyBakedCarUVs,
   batchDirectMeshesByMaterial,
+  buildWheelParts,
+  addCabinInterior,
+  tumblehome,
 } from './carPaintBaker.js';
 
 export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
@@ -94,7 +97,7 @@ export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
     [-1.54, 0.52, 0.10], // front clearance cut
   ];
   const mainHull = new THREE.Mesh(
-    makeProfiledBodyGeo(hullProfile, 1.92, 0.12, 3, { minY: 0.48, maxY: 1.45, normalWeight: 0.46, heightWeight: 0.30 }),
+    makeProfiledBodyGeo(hullProfile, 1.92, 0.12, 3, { arches: [[-1.22, 0.37, 0.56], [1.22, 0.37, 0.56]], minY: 0.48, maxY: 1.45, normalWeight: 0.46, heightWeight: 0.30 }),
     paintMat
   );
   body.add(mainHull);
@@ -115,11 +118,11 @@ export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
   const archGeo = makeFenderArchGeo(0.50, 0.61, 0.24, Math.PI * 0.92, 0.04);
   for (const [sx, sz] of [[-1, -1.22], [1, -1.22], [-1, 1.22], [1, 1.22]]) {
     const arch = new THREE.Mesh(archGeo, trimMat);
-    arch.position.set(sx * 0.94, 0.56, sz);
+    arch.position.set(sx * 0.94, 0.41, sz);
     body.add(arch);
     // Subtle glossy body-colored upper lip accent
     const lip = new THREE.Mesh(makeFenderArchGeo(0.58, 0.63, 0.16, Math.PI * 0.80, 0.025), paintMat);
-    lip.position.set(sx * 0.92, 0.57, sz);
+    lip.position.set(sx * 0.92, 0.42, sz);
     body.add(lip);
   }
 
@@ -202,8 +205,8 @@ export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
   body.add(grilleGroup);
   addRoundedBox(grilleGroup, 1.00, 0.38, 0.09, 0.04, trimMat, 0, 0.98, -1.78, 0, 0, 0, 2);
   addRoundedBox(grilleGroup, 0.96, 0.34, 0.06, 0.03, chromeMat, 0, 0.98, -1.80, 0, 0, 0, 2);
-  for (let i = -3; i <= 3; i++) {
-    addRoundedBox(grilleGroup, 0.075, 0.25, 0.07, 0.02, rubberMat, i * 0.12, 0.98, -1.815, 0, 0, 0, 2);
+  for (let i = -2; i <= 2; i++) {
+    addRoundedBox(grilleGroup, 0.88, 0.026, 0.07, 0.012, darkChromeMat, 0, 0.98 + i * 0.062, -1.815, 0, 0, 0, 2);
   }
 
   // Round projector LED headlamps with chrome bezel rings
@@ -239,15 +242,11 @@ export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
   const spareGroup = new THREE.Group();
   spareGroup.position.set(0.06, 1.24, 1.88);
   body.add(spareGroup);
-  const spareTire = new THREE.Mesh(new THREE.CylinderGeometry(0.40, 0.40, 0.24, 20).rotateX(Math.PI / 2), tireMat);
-  spareGroup.add(spareTire);
-  const spareRing = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.08, 8, 18), tireMat);
-  spareRing.position.z = 0.09;
-  spareGroup.add(spareRing);
-  const spareRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.27, 16).rotateX(Math.PI / 2), rimMat);
-  spareGroup.add(spareRim);
-  const spareHub = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.30, 10).rotateX(Math.PI / 2), chromeMat);
-  spareGroup.add(spareHub);
+  const spareWheel = new THREE.Group();
+  buildWheelParts(spareWheel, 0.43, 0.3, rimMat, chromeMat, hubMat);
+  batchDirectMeshesByMaterial(spareWheel);
+  spareWheel.rotation.y = Math.PI / 2;
+  spareGroup.add(spareWheel);
 
   // ── Whip Antenna ──
   const antennaPivot = new THREE.Group();
@@ -330,6 +329,8 @@ export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
   batchDirectMeshesByMaterial(rearBumperGroup);
   batchDirectMeshesByMaterial(grilleGroup);
   batchDirectMeshesByMaterial(spareGroup);
+  addCabinInterior(body, { y: 1.14, front: -0.42, rows: [0.12, 1], half: 0.4 });
+  tumblehome(body, 1.24, 0.09);
 
   return {
     root,

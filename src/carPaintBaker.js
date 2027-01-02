@@ -188,368 +188,43 @@ export function drawMetallicPaintCanvas(canvas, hex) {
  * Reusable baked glossy metallic paint material controller.
  * Keeps shine radiant and fixed on the car even in shadow & under ACESFilmic 0.78 exposure.
  */
-export function createBakedPaintController(initialHex = 0xe05a1b) {
-  let canvas = null;
-  let tex = null;
-  let baseHex = initialHex;
-
-  if (typeof document !== 'undefined') {
-    canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    drawMetallicPaintCanvas(canvas, initialHex);
-    tex = setupBakedTex(canvas, { repeat: false });
-  }
-
-  const baseDiffuse = 0.34;
-  const baseEmissive = 1.04;
-
-  const mat = new THREE.MeshLambertMaterial({
-    color: new THREE.Color(baseDiffuse, baseDiffuse, baseDiffuse),
-    map: tex || null,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: tex || null,
-    emissiveIntensity: baseEmissive,
-  });
-
-  if (!tex) {
-    mat.color.setHex(initialHex);
-    mat.emissive.setHex(0x000000);
-    mat.emissiveIntensity = 0;
-  }
-
-  return {
-    mat,
-    texture: tex,
-    setColor(hex) {
-      baseHex = hex;
-      if (canvas && tex) {
-        drawMetallicPaintCanvas(canvas, hex);
-        tex.needsUpdate = true;
-      } else {
-        mat.color.setHex(hex);
-      }
-    },
-    setDamageTint(sc = 1) {
-      const f = clamp(sc, 0.36, 1.0);
-      if (tex) {
-        mat.color.setScalar(baseDiffuse * f);
-        mat.emissiveIntensity = baseEmissive * f;
-      } else {
-        mat.color.setHex(baseHex).multiplyScalar(f);
-      }
-    },
-    getBaseHex() {
-      return baseHex;
-    },
-  };
-}
+export function createBakedPaintController(n=14703131){let e=n;const t=new THREE.MeshPhysicalMaterial({color:linearColor(n),metalness:.62,roughness:.3,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:1.5});return{mat:t,texture:null,setColor(i){e=i,t.color.copy(linearColor(i))},setDamageTint(i=1){const s=clamp(i,.36,1);t.color.copy(linearColor(e)).multiplyScalar(s),t.roughness=.38+(1-s)*.6,t.clearcoat=s},getBaseHex(){return e}}}
 
 /**
  * Creates a static baked studio chrome material (zero live reflections).
  */
-export function createBakedChromeMaterial(tintHex = 0xffffff, intensity = 1.08) {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext('2d');
-    const g = ctx.createLinearGradient(0, 0, 0, 128);
-    g.addColorStop(0.00, '#ffffff');
-    g.addColorStop(0.16, '#dde8f6');
-    g.addColorStop(0.32, '#ffffff');
-    g.addColorStop(0.46, '#6e7b8d');
-    g.addColorStop(0.50, '#1e2530');
-    g.addColorStop(0.55, '#8e9bad');
-    g.addColorStop(0.70, '#e8ecf2');
-    g.addColorStop(0.84, '#9a9080');
-    g.addColorStop(1.00, '#444b54');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    // Diagonal studio gleam
-    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.moveTo(-10, 46);
-    ctx.lineTo(138, 10);
-    ctx.stroke();
-    tex = setupBakedTex(c);
-  }
-  const col = new THREE.Color(tintHex);
-  return new THREE.MeshLambertMaterial({
-    color: col.clone().multiplyScalar(0.32),
-    map: tex || null,
-    emissive: col.clone(),
-    emissiveMap: tex || null,
-    emissiveIntensity: tex ? intensity : 0,
-  });
-}
+export function createBakedChromeMaterial(n=16777215,e=1.08){return std(n,1,.12,{envMapIntensity:e})}
 
 /**
  * Creates a static baked brushed-alloy metallic wheel rim material.
  * Tagged with userData.__isWheelRim = true so vehicleVisuals.js rim finishes work smoothly.
  */
-export function createBakedRimMaterial(tintHex = 0xd2d8e0) {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext('2d');
-    const rg = ctx.createRadialGradient(64, 64, 6, 64, 64, 64);
-    rg.addColorStop(0.00, '#f8fbff');
-    rg.addColorStop(0.28, '#9aa6b5');
-    rg.addColorStop(0.55, '#eef3f9');
-    rg.addColorStop(0.78, '#7a8594');
-    rg.addColorStop(0.92, '#ffffff');
-    rg.addColorStop(1.00, '#5a6370');
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, 128, 128);
-    // Brushed metallic highlight wedges
-    ctx.save();
-    ctx.translate(64, 64);
-    for (let i = 0; i < 6; i++) {
-      ctx.rotate(Math.PI / 3);
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(20,28,38,0.16)';
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, 64, 0, 0.45);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-    tex = setupBakedTex(c);
-  }
-  const mat = new THREE.MeshLambertMaterial({
-    color: new THREE.Color(tintHex),
-    map: tex || null,
-    emissive: new THREE.Color(tintHex).multiplyScalar(0.58),
-    emissiveMap: tex || null,
-    emissiveIntensity: tex ? 0.92 : 0,
-  });
-  mat.userData.__isWheelRim = true;
-  mat.name = 'baked_alloy_rim';
-  return mat;
-}
+export function createBakedRimMaterial(n=13818080){const e=std(n,.95,.28,{emissiveIntensity:0});return e.userData.__isWheelRim=!0,e.name="baked_alloy_rim",e}
 
 /**
  * Creates a glossy satin-dark automotive trim material (bumpers, claddings, pillars, arches).
  */
-export function createBakedTrimMaterial(hex = 0x1d2129, gloss = 0.28) {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 64;
-    const ctx = c.getContext('2d');
-    const col = hexToRgb(hex);
-    const top = mixRgb(col, [180, 198, 222], gloss);
-    const bot = mixRgb(col, [8, 10, 14], 0.45);
-    const g = ctx.createLinearGradient(0, 0, 0, 64);
-    g.addColorStop(0.0, rgbStr(...top));
-    g.addColorStop(0.32, rgbStr(...mixRgb(col, [130, 146, 168], gloss * 0.65)));
-    g.addColorStop(0.65, rgbStr(...col));
-    g.addColorStop(1.0, rgbStr(...bot));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 64);
-    tex = setupBakedTex(c);
-  }
-  return new THREE.MeshLambertMaterial({
-    color: new THREE.Color(0.52, 0.52, 0.52),
-    map: tex || null,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: tex || null,
-    emissiveIntensity: tex ? 0.66 : 0,
-  });
-}
+export function createBakedTrimMaterial(n=1909033,e=.28){return std(n,.1,clamp(.85-e,.35,.8))}
 
 /**
  * Creates a baked glossy automotive tinted window material with fixed diagonal sky glare streaks.
  */
-export function createBakedGlassMaterial() {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext('2d');
-    const g = ctx.createLinearGradient(0, 0, 0, 128);
-    g.addColorStop(0.00, '#09111b');
-    g.addColorStop(0.18, '#1a334e');
-    g.addColorStop(0.46, '#2f587d');
-    g.addColorStop(0.54, '#0f2033');
-    g.addColorStop(0.80, '#234261');
-    g.addColorStop(1.00, '#0c1622');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-
-    // Crisp diagonal sky / studio softbox glare streaks
-    ctx.save();
-    ctx.strokeStyle = 'rgba(225,244,255,0.68)';
-    ctx.lineWidth = 14;
-    ctx.beginPath();
-    ctx.moveTo(-10, 82);
-    ctx.lineTo(106, -10);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.82)';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(22, 118);
-    ctx.lineTo(138, 16);
-    ctx.stroke();
-    ctx.restore();
-
-    tex = setupBakedTex(c);
-  }
-  const baseColor = new THREE.Color(0x8fb4d4);
-  const mat = new THREE.MeshLambertMaterial({
-    color: baseColor.clone().multiplyScalar(0.45),
-    map: tex || null,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: tex || null,
-    emissiveIntensity: tex ? 0.88 : 0,
-    transparent: true,
-    opacity: 0.82,
-  });
-  mat.userData.baseColor = baseColor.clone();
-  return mat;
-}
+export function createBakedGlassMaterial(){return std(2832962,.6,.04,{transparent:!0,opacity:.55,envMapIntensity:1.5,depthWrite:!1})}
 
 /**
  * Creates a baked off-road tire rubber material with subtle tread shading.
  */
-export function createBakedTireMaterial() {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 64;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#181b20';
-    ctx.fillRect(0, 0, 128, 64);
-    for (let x = 0; x < 128; x += 12) {
-      ctx.fillStyle = '#292e36';
-      ctx.fillRect(x, 6, 7, 22);
-      ctx.fillRect(x + 4, 34, 7, 24);
-      ctx.fillStyle = '#0f1115';
-      ctx.fillRect(x + 7, 0, 5, 64);
-    }
-    tex = setupBakedTex(c, { repeat: true });
-    tex.repeat.set(3, 1);
-  }
-  return new THREE.MeshLambertMaterial({
-    color: new THREE.Color(0x2d323a),
-    map: tex || null,
-    emissive: new THREE.Color(0x161920),
-    emissiveIntensity: 0.25,
-  });
-}
+export function createBakedTireMaterial(){let n=null;if(typeof document<"u"){const e=document.createElement("canvas");e.width=128,e.height=64;const t=e.getContext("2d");t.fillStyle="#181b20",t.fillRect(0,0,128,64);for(let i=0;i<128;i+=12)t.fillStyle="#292e36",t.fillRect(i,6,7,22),t.fillRect(i+4,34,7,24),t.fillStyle="#0f1115",t.fillRect(i+7,0,5,64);n=setupBakedTex(e,{repeat:!0}),n.repeat.set(3,1)}return new THREE.MeshStandardMaterial({color:linearColor(3422011),map:n||null,bumpMap:n||null,bumpScale:.045,metalness:0,roughness:.92})}
 
 /**
  * Creates a glowing baked projector LED headlight lens texture (round or bar style).
  */
-export function createHeadlightLensMaterial(style = 'bar') {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = style === 'round' ? 128 : 64;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#151b24';
-    ctx.fillRect(0, 0, c.width, c.height);
-    if (style === 'round') {
-      const rg = ctx.createRadialGradient(64, 64, 8, 64, 64, 58);
-      rg.addColorStop(0.0, '#ffffff');
-      rg.addColorStop(0.42, '#fff5d4');
-      rg.addColorStop(0.68, '#9ec4ea');
-      rg.addColorStop(0.84, '#ffffff');
-      rg.addColorStop(1.0, '#2a3342');
-      ctx.fillStyle = rg;
-      ctx.beginPath();
-      ctx.arc(64, 64, 56, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(64, 64, 48, 0.25, Math.PI * 2 - 0.25);
-      ctx.stroke();
-    } else {
-      // Twin LED projector pods + DRL blade
-      const drawPod = (px, py, r) => {
-        const rg = ctx.createRadialGradient(px, py, 2, px, py, r);
-        rg.addColorStop(0.0, '#ffffff');
-        rg.addColorStop(0.45, '#fff4cf');
-        rg.addColorStop(0.80, '#8fb8e6');
-        rg.addColorStop(1.0, '#202938');
-        ctx.fillStyle = rg;
-        ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
-        ctx.fill();
-      };
-      drawPod(40, 30, 20);
-      drawPod(88, 30, 20);
-      ctx.fillStyle = '#eef8ff';
-      ctx.fillRect(8, 48, 112, 8);
-    }
-    tex = setupBakedTex(c);
-  }
-  const m = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(1.0, 0.96, 0.86),
-    map: tex || null,
-  });
-  m._i = 1.65;
-  Object.defineProperty(m, 'emissiveIntensity', {
-    get() { return this._i; },
-    set(v) {
-      this._i = v;
-      const t = clamp(v / 1.65, 0.28, 1.15);
-      this.color.setRGB(Math.min(1, t), Math.min(1, t * 0.96), Math.min(1, t * 0.85));
-    },
-  });
-  return m;
-}
+export function createHeadlightLensMaterial(n="bar"){let e=null;if(typeof document<"u"){const i=document.createElement("canvas");i.width=128,i.height=n==="round"?128:64;const s=i.getContext("2d");if(s.fillStyle="#151b24",s.fillRect(0,0,i.width,i.height),n==="round"){const o=s.createRadialGradient(64,64,8,64,64,58);o.addColorStop(0,"#ffffff"),o.addColorStop(.42,"#fff5d4"),o.addColorStop(.68,"#9ec4ea"),o.addColorStop(.84,"#ffffff"),o.addColorStop(1,"#2a3342"),s.fillStyle=o,s.beginPath(),s.arc(64,64,56,0,Math.PI*2),s.fill(),s.strokeStyle="#ffffff",s.lineWidth=6,s.beginPath(),s.arc(64,64,48,.25,Math.PI*2-.25),s.stroke()}else{const o=(r,a,l)=>{const c=s.createRadialGradient(r,a,2,r,a,l);c.addColorStop(0,"#ffffff"),c.addColorStop(.45,"#fff4cf"),c.addColorStop(.8,"#8fb8e6"),c.addColorStop(1,"#202938"),s.fillStyle=c,s.beginPath(),s.arc(r,a,l,0,Math.PI*2),s.fill()};o(40,30,20),o(88,30,20),s.fillStyle="#eef8ff",s.fillRect(8,48,112,8)}e=setupBakedTex(i)}const t=new THREE.MeshBasicMaterial({color:new THREE.Color(1,.96,.86),map:e||null});return t._i=1.65,Object.defineProperty(t,"emissiveIntensity",{get(){return this._i},set(i){this._i=i;const s=clamp(i/1.65,.28,1.15);this.color.setRGB(Math.min(1,s),Math.min(1,s*.96),Math.min(1,s*.85))}}),t}
 
 /**
  * Creates a sleek glowing ruby-red LED taillight material.
  */
-export function createTaillightLensMaterial() {
-  let tex = null;
-  if (typeof document !== 'undefined') {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 64;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#2a0808';
-    ctx.fillRect(0, 0, 128, 64);
-    const g = ctx.createLinearGradient(0, 8, 0, 56);
-    g.addColorStop(0.0, '#ff8e72');
-    g.addColorStop(0.35, '#ff1f1a');
-    g.addColorStop(0.75, '#b80909');
-    g.addColorStop(1.0, '#440505');
-    ctx.fillStyle = g;
-    ctx.fillRect(8, 10, 112, 44);
-    ctx.fillStyle = 'rgba(255,220,210,0.82)';
-    ctx.fillRect(14, 18, 100, 7);
-    ctx.fillRect(14, 38, 100, 6);
-    tex = setupBakedTex(c);
-  }
-  const m = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0.95, 0.22, 0.16),
-    map: tex || null,
-  });
-  m._i = 0.45;
-  Object.defineProperty(m, 'emissiveIntensity', {
-    get() { return this._i; },
-    set(v) {
-      this._i = v;
-      const s = clamp(0.45 + v * 0.55, 0.35, 1.35);
-      this.color.setRGB(Math.min(1, 0.96 * s), Math.min(1, 0.18 * s), Math.min(1, 0.14 * s));
-    },
-  });
-  return m;
-}
+export function createTaillightLensMaterial(){let n=null;if(typeof document<"u"){const t=document.createElement("canvas");t.width=128,t.height=64;const i=t.getContext("2d");i.fillStyle="#2a0808",i.fillRect(0,0,128,64);const s=i.createLinearGradient(0,8,0,56);s.addColorStop(0,"#ff8e72"),s.addColorStop(.35,"#ff1f1a"),s.addColorStop(.75,"#b80909"),s.addColorStop(1,"#440505"),i.fillStyle=s,i.fillRect(8,10,112,44),i.fillStyle="rgba(255,220,210,0.82)",i.fillRect(14,18,100,7),i.fillRect(14,38,100,6),n=setupBakedTex(t)}const e=new THREE.MeshBasicMaterial({color:new THREE.Color(.95,.22,.16),map:n||null});return e._i=.45,Object.defineProperty(e,"emissiveIntensity",{get(){return this._i},set(t){this._i=t;const i=clamp(.45+t*.55,.35,1.35);this.color.setRGB(Math.min(1,.96*i),Math.min(1,.18*i),Math.min(1,.14*i))}}),e}
 
 /**
  * Assigns object-space baked studio reflection UVs locked directly to the mesh surface.
@@ -655,52 +330,35 @@ export function makeRoundedBoxGeo(w, h, d, radius = 0.08, bevelSegs = 3, uvOpts 
  * forming a closed rounded silhouette!
  * Extruded across X to exact total `width` including smooth rounded side bevels.
  */
-export function makeProfiledBodyGeo(pointsYZ, width, bevelRadius = 0.10, bevelSegs = 2, uvOpts = {}) {
-  const b = Math.min(bevelRadius, width * 0.30);
-  const innerW = Math.max(0.04, width - b * 2);
-  const seg = Math.min(bevelSegs, 2);
-
-  // Build smooth rounded polygon path via quadratic corner fillets
-  const n = pointsYZ.length;
-  const shape = new THREE.Shape();
-  for (let i = 0; i < n; i++) {
-    const prev = pointsYZ[(i - 1 + n) % n];
-    const curr = pointsYZ[i];
-    const next = pointsYZ[(i + 1) % n];
-
-    const dx1 = prev[0] - curr[0];
-    const dy1 = prev[1] - curr[1];
-    const len1 = Math.hypot(dx1, dy1) || 1;
-    const dx2 = next[0] - curr[0];
-    const dy2 = next[1] - curr[1];
-    const len2 = Math.hypot(dx2, dy2) || 1;
-
-    const r = Math.min(curr[2] !== undefined ? curr[2] : 0.12, len1 * 0.42, len2 * 0.42);
-    const p1x = curr[0] + (dx1 / len1) * r;
-    const p1y = curr[1] + (dy1 / len1) * r;
-    const p2x = curr[0] + (dx2 / len2) * r;
-    const p2y = curr[1] + (dy2 / len2) * r;
-
-    if (i === 0) shape.moveTo(p1x, p1y);
-    else shape.lineTo(p1x, p1y);
-    shape.quadraticCurveTo(curr[0], curr[1], p2x, p2y);
-  }
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: innerW,
-    bevelEnabled: true,
-    bevelThickness: b,
-    bevelSize: b,
-    bevelSegments: seg,
-    curveSegments: 5,
-  });
-  // Center extrusion depth along Z first, then rotate so profile sits in Y-Z and depth runs along X!
-  geo.translate(0, 0, -innerW * 0.5);
-  geo.rotateY(-Math.PI / 2);
-  applyBakedCarUVs(geo, uvOpts);
-  return geo;
-}
+export function makeProfiledBodyGeo(pts,width,t=.1,seg=2,s={}){
+/* round the side outline, then loft smooth cross-sections along the length */
+const poly=[],n=pts.length;
+for(let h=0;h<n;h++){const d=pts[(h-1+n)%n],p=pts[h],f=pts[(h+1)%n],ax=d[0]-p[0],ay=d[1]-p[1],al=Math.hypot(ax,ay)||1,bx=f[0]-p[0],by=f[1]-p[1],bl=Math.hypot(bx,by)||1,r=Math.min(p[2]!==void 0?p[2]:.12,al*.46,bl*.46),a=[p[0]+ax/al*r,p[1]+ay/al*r],c=[p[0]+bx/bl*r,p[1]+by/bl*r];for(let k=0;k<=6;k++){const q=k/6,m=1-q;poly.push([m*m*a[0]+2*m*q*p[0]+q*q*c[0],m*m*a[1]+2*m*q*p[1]+q*q*c[1]])}}
+let z0=1e9,z1=-1e9;for(const p of poly)z0=Math.min(z0,p[0]),z1=Math.max(z1,p[0]);
+const arches=s.arches||[],zs=[];
+for(let i=0;i<=72;i++)zs.push(z0+(z1-z0)*i/72);
+for(const[az,,ar]of arches)for(let i=0;i<=16;i++)zs.push(az-Math.cos(i/16*Math.PI)*ar);
+zs.push(z0+.015,z0+.05,z1-.05,z1-.015),zs.sort((a,b)=>a-b);
+const slice=z=>{let lo=1e9,hi=-1e9;for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length];if((a[0]-z)*(b[0]-z)<=0){if(Math.abs(b[0]-a[0])<1e-9){lo=Math.min(lo,a[1],b[1]),hi=Math.max(hi,a[1],b[1])}else{const y=a[1]+(b[1]-a[1])*(z-a[0])/(b[0]-a[0]);lo=Math.min(lo,y),hi=Math.max(hi,y)}}}return[lo,hi]};
+const rings=[],P=[],half=width*.5+t*.25;
+let prev=-1e9;
+for(let z of zs){if(z<z0||z>z1||z-prev<.006)continue;prev=z;
+let[lo,hi]=slice(Math.max(z0+.004,Math.min(z1-.004,z)));if(hi<lo)continue;
+for(const[az,ay,ar]of arches){const d=Math.abs(z-az);d<ar&&(lo=Math.max(lo,Math.min(hi-.14,ay+Math.sqrt(ar*ar-d*d))))}
+const end=Math.min(z-z0,z1-z),R=t*1.9,inset=end<R?R-Math.sqrt(Math.max(0,R*R-(R-end)*(R-end))):0,mid=(z-(z0+z1)/2)/((z1-z0)/2),w=half*(1-.075*Math.pow(Math.abs(mid),5))-inset*.9;
+const ih=Math.min(inset*.55,(hi-lo)*.2),y0=lo+ih,y1=hi-ih,H=y1-y0,rt=Math.min(t*1.5,H*.34,w*.3),rb=Math.min(t*.7,H*.2),crown=Math.min(.035,H*.06);
+const half2=[[0,y0],[w-rb,y0]];
+for(let k=1;k<=3;k++){const a=-Math.PI/2+k/3*Math.PI/2;half2.push([w-rb+Math.cos(a)*rb,y0+rb+Math.sin(a)*rb])}
+half2.push([w+.012,y0+H*.42],[w+.022,y1-rt-H*.12],[w,y1-rt]);
+for(let k=1;k<=4;k++){const a=k/4*Math.PI/2;half2.push([w-rt+Math.cos(a)*rt,y1-rt+Math.sin(a)*rt])}
+half2.push([(w-rt)*.62,y1+crown*.6],[0,y1+crown]);
+const ring=half2.slice();for(let i=half2.length-2;i>0;i--)ring.push([-half2[i][0],half2[i][1]]);
+rings.push({z,ring})}
+const M=rings[0].ring.length,idx=[];
+for(const q of rings)for(const[x,y]of q.ring)P.push(x,y,q.z);
+for(let i=0;i<rings.length-1;i++)for(let j=0;j<M;j++){const a=i*M+j,b=i*M+(j+1)%M,c=a+M,d=b+M;idx.push(a,b,c,b,d,c)}
+for(const[i,flip]of[[0,!0],[rings.length-1,!1]]){const q=rings[i],base=P.length/3;let cy=0;for(const[,y]of q.ring)cy+=y;cy/=M;P.push(0,cy,q.z);for(const[x,y]of q.ring)P.push(x,y,q.z);for(let j=0;j<M;j++){const a=base+1+j,b=base+1+(j+1)%M;flip?idx.push(base,b,a):idx.push(base,a,b)}}
+const G=new THREE.BufferGeometry;G.setAttribute("position",new THREE.Float32BufferAttribute(P,3)),G.setIndex(idx);return applyBakedCarUVs(G,s)}
 
 /**
  * Curved flared wheel arch fender lip sitting over each wheel.
@@ -807,102 +465,47 @@ export function addRoundedBox(parent, w, h, d, radius, mat, x = 0, y = 0, z = 0,
  *   - Center hub cap with lug accents
  *   - Inner brake rotor disc + performance brake caliper (non-spinning!)
  */
-export function makeSmoothAlloyWheel({
-  radius = 0.46,
-  width = 0.34,
-  tireMat,
-  rimMat,
-  chromeMat,
-  hubMat,
-  rotorMat,
-  caliperMat,
-  caliperColor = 0xd9261c,
-  spokeCount = 6,
-  baseY = radius,
-}) {
-  const mount = new THREE.Group();
-  const steerPivot = new THREE.Group();
-  const spinGroup = new THREE.Group();
-  mount.add(steerPivot);
-  steerPivot.add(spinGroup);
-
-  // Smooth rounded tire carcass (24 radial segments for true circular look)
-  const tireCore = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius, radius, width * 0.80, 24),
-    tireMat
-  );
-  tireCore.rotation.z = Math.PI / 2;
-  spinGroup.add(tireCore);
-
-  // Rounded tire shoulder rings on both sidewalls
-  const shoulderGeo = new THREE.TorusGeometry(radius * 0.78, radius * 0.22, 8, 22);
-  shoulderGeo.rotateY(Math.PI / 2);
-  for (const sx of [-1, 1]) {
-    const sh = new THREE.Mesh(shoulderGeo, tireMat);
-    sh.position.x = sx * width * 0.28;
-    sh.scale.set(0.62, 1.0, 1.0);
-    spinGroup.add(sh);
-  }
-
-  // Deep-dish polished outer rim lip barrel
-  const rimR = radius * 0.62;
-  const barrelMat = chromeMat || rimMat;
-  const lipGeo = new THREE.TorusGeometry(rimR, radius * 0.055, 8, 22);
-  lipGeo.rotateY(Math.PI / 2);
-  for (const sx of [-1, 1]) {
-    const lip = new THREE.Mesh(lipGeo, barrelMat);
-    lip.position.x = sx * (width * 0.45);
-    spinGroup.add(lip);
-  }
-
-  // Inner alloy drum
-  const drum = new THREE.Mesh(
-    new THREE.CylinderGeometry(rimR * 0.96, rimR * 0.96, width * 0.82, 20),
-    new THREE.MeshBasicMaterial({ color: 0x161920 })
-  );
-  drum.rotation.z = Math.PI / 2;
-  spinGroup.add(drum);
-
-  // Sculpted alloy spokes (visible on both outer and inner wheel faces)
-  const spokeGeo = new THREE.BoxGeometry(width * 0.14, rimR * 0.82, radius * (spokeCount >= 8 ? 0.095 : 0.135));
-  for (let i = 0; i < spokeCount; i++) {
-    const ang = (i / spokeCount) * Math.PI * 2;
-    const spOuterL = new THREE.Mesh(spokeGeo, rimMat);
-    spOuterL.position.set(-width * 0.36, Math.cos(ang) * rimR * 0.46, Math.sin(ang) * rimR * 0.46);
-    spOuterL.rotation.x = ang;
-    const spOuterR = new THREE.Mesh(spokeGeo, rimMat);
-    spOuterR.position.set(width * 0.36, Math.cos(ang) * rimR * 0.46, Math.sin(ang) * rimR * 0.46);
-    spOuterR.rotation.x = ang;
-    spinGroup.add(spOuterL);
-    spinGroup.add(spOuterR);
-  }
-
-  // Metallic center hub cap + recessed lug ring on both faces
-  const hubGeo = new THREE.CylinderGeometry(radius * 0.19, radius * 0.21, width * 0.96, 12).rotateZ(Math.PI / 2);
-  const hub = new THREE.Mesh(hubGeo, hubMat);
-  spinGroup.add(hub);
-  const capGeo = new THREE.CylinderGeometry(radius * 0.11, radius * 0.11, width * 1.00, 12).rotateZ(Math.PI / 2);
-  const cap = new THREE.Mesh(capGeo, barrelMat);
-  spinGroup.add(cap);
-
-  // Non-spinning brake rotor disc & performance caliper inside wheel
-  const rMat = rotorMat || createBakedChromeMaterial(0x98a2b0, 0.72);
-  const rotor = new THREE.Mesh(
-    new THREE.CylinderGeometry(rimR * 0.72, rimR * 0.72, width * 0.24, 18).rotateZ(Math.PI / 2),
-    rMat
-  );
-  steerPivot.add(rotor);
-
-  const cMat = caliperMat || createBakedTrimMaterial(caliperColor, 0.42);
-  const caliper = new THREE.Mesh(
-    makeRoundedBoxGeo(width * 0.34, rimR * 0.44, rimR * 0.32, 0.03, 2),
-    cMat
-  );
-  caliper.position.set(0, rimR * 0.14, rimR * 0.48);
-  steerPivot.add(caliper);
-
-  // Batch identical wheel materials (tire shoulders + spokes + caps) for mobile GPU speed
-  batchDirectMeshesByMaterial(spinGroup);
-
-  return { mount, steerPivot, spinGroup, baseY, radius };
+export function makeSmoothAlloyWheel({ radius = 0.46, width = 0.34, rimMat, chromeMat, hubMat, caliperMat, caliperColor = 0xd9261c, baseY = radius }) {
+  return buildWheel(radius, width, rimMat, chromeMat || rimMat, hubMat, caliperMat || createBakedTrimMaterial(caliperColor, 0.4), baseY);
 }
+
+/* ---- Tumblehome, detailed wheels and cabin interior ---- */
+const linearColor = (hex) => new THREE.Color(hex).convertSRGBToLinear();
+const std = (color, metalness, roughness, extra = {}) => new THREE.MeshStandardMaterial({ color: linearColor(color), metalness, roughness, envMapIntensity: 1, ...extra });
+/* narrow everything above the waistline so glass, pillars and roof lean inward like a real car */
+export function tumblehome(body,belt,amt){
+body.parent&&body.parent.updateMatrixWorld(!0),body.updateMatrixWorld(!0);
+const inv=body.matrixWorld.clone().invert(),v=new THREE.Vector3();
+body.traverse(m=>{if(!m.isMesh||m===body)return;const rel=inv.clone().multiply(m.matrixWorld),back=rel.clone().invert(),g=m.geometry.clone(),p=g.attributes.position;let hit=!1;for(let i=0;i<p.count;i++){v.fromBufferAttribute(p,i).applyMatrix4(rel);if(v.y>belt){v.x*=1-amt*Math.min(1,(v.y-belt)/.75),v.applyMatrix4(back),p.setXYZ(i,v.x,v.y,v.z),hit=!0}}hit&&(g.computeBoundingBox(),g.computeBoundingSphere(),m.geometry=g)})}
+let rubberMat=null;
+const getRubberMat=()=>rubberMat||(rubberMat=std(1710875,0,.86,{envMapIntensity:.45}));
+const getDarkRimMat=()=>getDarkRimMat.m||(getDarkRimMat.m=std(2303790,.7,.5));
+const getSteelMat=()=>getSteelMat.m||(getSteelMat.m=std(9082265,.95,.38));
+function latheWheel(profile,seg=40){return new THREE.LatheGeometry(profile.map(p=>new THREE.Vector2(p[0],p[1])),seg).rotateZ(-Math.PI/2)}
+export function buildWheelParts(spin,r,w,rimMat,chrome,hub){
+const add=(geo,mat)=>{const m=new THREE.Mesh(geo,mat);return spin.add(m),m},rub=getRubberMat(),rr=r*.66;
+/* tyre: bead, bulged sidewall, rounded shoulder, flat crown */
+add(latheWheel([[rr,-w*.4],[r*.74,-w*.49],[r*.87,-w*.52],[r*.945,-w*.47],[r*.968,-w*.34],[r*.968,w*.34],[r*.945,w*.47],[r*.87,w*.52],[r*.74,w*.49],[rr,w*.4]]),rub);
+for(const side of[-1,1]){const a=add(new THREE.TorusGeometry(r*.8,r*.012,6,40).rotateY(Math.PI/2),rub);a.position.x=side*w*.515}
+const N=26,block=new THREE.BoxGeometry(w*.27,r*.05,r*.15),lug=new THREE.BoxGeometry(w*.16,r*.075,r*.12);
+for(let i=0;i<N;i++){const a=i/N*Math.PI*2,stag=Math.PI/N;for(const[x,off,geo,rad,yaw]of[[-w*.3,0,block,r*.975,.28],[0,stag,block,r*.975,-.22],[w*.3,0,block,r*.975,-.28],[-w*.455,stag,lug,r*.94,0],[w*.455,stag,lug,r*.94,0]]){const q=a+off,m=add(geo,rub);m.position.set(x,Math.cos(q)*rad,Math.sin(q)*rad),m.rotation.set(q,yaw,0)}}
+/* rim: dark barrel, machined lip, six twin spokes, hub and wheel nuts */
+add(latheWheel([[rr*1.01,-w*.4],[rr*.9,-w*.36],[rr*.86,w*.36],[rr*1.01,w*.4]],32),getDarkRimMat());
+for(const side of[-1,1]){
+const lip=add(new THREE.TorusGeometry(rr*.95,rr*.055,8,40).rotateY(Math.PI/2),rimMat);lip.position.x=side*w*.41;
+for(let i=0;i<6;i++)for(const d of[-.11,.11]){const a=i/6*Math.PI*2+d,sp=add(new THREE.BoxGeometry(w*.07,rr*.74,rr*.085),rimMat);sp.position.set(side*w*.33,Math.cos(a)*rr*.56,Math.sin(a)*rr*.56),sp.rotation.set(a+d*.35,0,0)}
+const boss=add(new THREE.CylinderGeometry(rr*.27,rr*.3,w*.1,24).rotateZ(Math.PI/2),rimMat);boss.position.x=side*w*.33;
+const cap=add(new THREE.CylinderGeometry(rr*.13,rr*.15,w*.08,20).rotateZ(Math.PI/2),chrome);cap.position.x=side*w*.4;
+for(let i=0;i<6;i++){const a=i/6*Math.PI*2+.52,nut=add(new THREE.CylinderGeometry(rr*.035,rr*.035,w*.08,8).rotateZ(Math.PI/2),hub||chrome);nut.position.set(side*w*.39,Math.cos(a)*rr*.21,Math.sin(a)*rr*.21)}}}
+export function buildWheel(r,w,rimMat,chrome,hub,caliper,baseY){
+const mount=new THREE.Group,steer=new THREE.Group,spin=new THREE.Group;mount.add(steer),steer.add(spin);
+buildWheelParts(spin,r,w,rimMat,chrome,hub);
+const disc=new THREE.Mesh(new THREE.CylinderGeometry(r*.46,r*.46,w*.14,32).rotateZ(Math.PI/2),getSteelMat());steer.add(disc);
+const cal=new THREE.Mesh(makeRoundedBoxGeo(w*.3,r*.3,r*.22,.03,2),caliper);cal.position.set(0,r*.2,r*.34),steer.add(cal);
+return batchDirectMeshesByMaterial(spin),{mount,steerPivot:steer,spinGroup:spin,baseY,radius:r}}
+export function addCabinInterior(body,{y,front,rows,half}){
+const g=new THREE.Group,seat=std(2763567,0,.8,{envMapIntensity:.4}),trim=std(1316636,.1,.6,{envMapIntensity:.4});
+for(const z of rows)for(const x of[-half,half])addRoundedBox(g,.46,.14,.44,.06,seat,x,y+.06,z,0,0,0,2),addRoundedBox(g,.46,.56,.14,.06,seat,x,y+.36,z+.24,-.12,0,0,2),addRoundedBox(g,.24,.16,.1,.045,seat,x,y+.74,z+.29,-.08,0,0,2);
+addRoundedBox(g,half*4,.16,.3,.06,trim,0,y+.2,front,0,0,0,2);
+const w=new THREE.Mesh(new THREE.TorusGeometry(.15,.022,8,28),trim);w.position.set(-half,y+.3,front+.24),w.rotation.x=-.35,g.add(w),batchDirectMeshesByMaterial(g);for(const m of g.children.slice())body.add(m)}
+
