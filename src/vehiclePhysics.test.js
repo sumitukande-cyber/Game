@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVehicleState, stepVehiclePhysics, computeWaterPhysics, rightVehicleInPlace } from './vehiclePhysics.js';
+import {
+  createVehicleState,
+  stepVehiclePhysics,
+  computeWaterPhysics,
+  rightVehicleInPlace,
+  createVehiclePose,
+  captureVehiclePose,
+  interpolateVehiclePose,
+} from './vehiclePhysics.js';
 
 const flatQuery = (overrides = {}) => ({
   groundAt: () => 0,
@@ -461,8 +469,8 @@ test('landing from high jump triggers progressive grip recovery back to full tra
 test('per-level gripScale and mudDrag scale traction and mud resistance cleanly', () => {
   const sNormal = createVehicleState(0, 0, 0, 0);
   const sLowGrip = createVehicleState(0, 0, 0, 0);
-  sNormal.vx = 6; sNormal.vz = -16; sNormal.v = 16;
-  sLowGrip.vx = 6; sLowGrip.vz = -16; sLowGrip.v = 16;
+  sNormal.vx = 10; sNormal.vz = -26; sNormal.v = 26; // ~100 km/h (above 90 km/h drift gate)
+  sLowGrip.vx = 10; sLowGrip.vz = -26; sLowGrip.v = 26;
   runSteps(sNormal, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ surfaceAt: () => 'gravel', onRoadAt: () => false, gripScale: 1.0 }), 12, 0.03);
   runSteps(sLowGrip, { gas: 1, brk: 0, steerTarget: 0 }, flatQuery({ surfaceAt: () => 'gravel', onRoadAt: () => false, gripScale: 0.72 }), 12, 0.03);
   assert.ok(Math.abs(sLowGrip.slipAngle) > Math.abs(sNormal.slipAngle), 'lower gripScale produces wider drift slip angle');
@@ -920,4 +928,214 @@ test('heavy high-torque Flagship SUV accelerates harder and respects 20%-larger 
     obstacles: [{ x: 0, z: -2.8, r: 1.0, type: 'rock', hp: 1 }],
   }), 0.03);
   assert.ok(Math.abs(frontSuv.z - (-2.8)) >= 1.0 + 2.33 - 0.05, `20%-larger SUV front bumper must stop outside scaled OBB edge`);
+});
+
+test('hard corners under 90 km/h turn crisply with zero drift and zero slip angle', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+  const targetV = 23.6; // hold constant 85 km/h so throttle doesn't accelerate past the 90 km/h wall mid-test
+  s.vz = -targetV; s.v = targetV;
+  let maxSlipDeg = 0;
+  let minGrip = Infinity;
+  for (let i = 0; i < 60; i++) {
+    const spd = Math.hypot(s.vx, s.vz) || targetV;
+    s.vx = (s.vx / spd) * targetV;
+    s.vz = (s.vz / spd) * targetV;
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+    maxSlipDeg = Math.max(maxSlipDeg, (Math.abs(s.slipAngle) * 180) / Math.PI);
+    minGrip = Math.min(minGrip, s.grip);
+  }
+  assert.ok(minGrip >= 27.9, `hard corner at 85 km/h must hold full static grip 28.0, got minGrip=${minGrip.toFixed(2)}`);
+  assert.ok(maxSlipDeg < 0.1, `hard corner at 85 km/h must have zero drift/slide, got maxSlip=${maxSlipDeg.toFixed(2)} deg`);
+  assert.ok(Math.abs(s.yawRate) >= 1.65, `hard corner at 85 km/h must deliver full hard-turn yaw rate, got ${s.yawRate.toFixed(2)} rad/s`);
+});
+
+test('fast hard corner above 90 km/h produces a controllable natural slide under 45 degrees', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+  s.vz = -31.5; s.v = 31.5; // ~113 km/h
+  let maxSlipDeg = 0;
+  let minGrip = Infinity;
+  for (let i = 0; i < 90; i++) {
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+    maxSlipDeg = Math.max(maxSlipDeg, (Math.abs(s.slipAngle) * 180) / Math.PI);
+    minGrip = Math.min(minGrip, s.grip);
+  }
+  assert.ok(minGrip < 20.0 && minGrip >= 5.0, `fast hard turn above 90 km/h on dry road should drop grip smoothly toward kinetic slide range, got minGrip=${minGrip.toFixed(2)}`);
+  assert.ok(maxSlipDeg >= 2 && maxSlipDeg <= 45.5, `expected controllable real-life slide (<= 45 deg), got ${maxSlipDeg.toFixed(1)} deg`);
+  assert.ok(Math.abs((s.steerRad * 180) / Math.PI) <= 50.1, `front wheels must clamp at <= 50 deg, got ${((s.steerRad * 180) / Math.PI).toFixed(1)}`);
+});
+
+test('brake tap while turning hard above 90 km/h briefly lowers targetGrip to 4.2 and recovers gradually', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+  s.vz = -26.7; s.v = 26.7; // ~96 km/h
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0.45 }, q, 10, 1 / 60);
+  const gripBefore = s.grip;
+  // Brief brake tap while turning hard above 90 km/h
+  stepVehiclePhysics(s, { gas: 0, brk: 1, steerTarget: 0.45 }, q, 1 / 60);
+  assert.ok(s.targetGrip <= 4.25, `high-speed brake tap must lower targetGrip to 4.2, got ${s.targetGrip.toFixed(2)}`);
+  assert.ok(s.brakeTapTimer > 0.3, `expected brakeTapTimer armed, got ${s.brakeTapTimer.toFixed(2)}`);
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0.45 }, q, 12, 1 / 60);
+  assert.ok(s.grip < gripBefore - 1.5, `grip must decay smoothly after brake tap (${gripBefore.toFixed(2)} -> ${s.grip.toFixed(2)})`);
+  // Straighten and let grip recover to full static rails
+  runSteps(s, { gas: 1, brk: 0, steerTarget: 0 }, q, 90, 1 / 60);
+  assert.ok(s.grip > 26.0, `grip must recover cleanly to static grip (~28), got ${s.grip.toFixed(2)}`);
+  assert.equal(s.drifting, false, 'drifting must clear once straightened');
+  assert.ok(Math.abs((s.slipAngle * 180) / Math.PI) < 5, `slipAngle must recover cleanly when straight, got ${((s.slipAngle * 180) / Math.PI).toFixed(1)} deg`);
+});
+
+test('strict drift gate enforces zero drift below 90 km/h, surface friction hierarchy, and gas hold vs release', () => {
+  const roadQ = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+  const grassQ = flatQuery({ onRoadAt: () => false, surfaceAt: () => 'grass' });
+  const rockyQ = flatQuery({ onRoadAt: () => false, surfaceAt: () => 'rocky' });
+  const gravelQ = flatQuery({ onRoadAt: () => false, surfaceAt: () => 'gravel' });
+  const mudQ = flatQuery({ onRoadAt: () => false, surfaceAt: () => 'mud' });
+  const snowQ = flatQuery({ onRoadAt: () => false, surfaceAt: () => 'snow' });
+
+  // 1) Launch from standstill with full steering lock on dry road & slick snow
+  for (const [label, q] of [['road', roadQ], ['snow', snowQ]]) {
+    const sLaunch = createVehicleState(0, 0, 0, 0);
+    let everDrifted = false;
+    let maxSlipUnder90 = 0;
+    for (let i = 0; i < 90; i++) {
+      stepVehiclePhysics(sLaunch, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+      const kmh = Math.hypot(sLaunch.vx, sLaunch.vz) * 3.6;
+      if (kmh < 89.5) {
+        if (sLaunch.drifting || sLaunch.targetGrip < 27.99) everDrifted = true;
+        maxSlipUnder90 = Math.max(maxSlipUnder90, Math.abs(sLaunch.slipAngle));
+      }
+    }
+    assert.equal(everDrifted, false, `${label}: must never drift below 90 km/h`);
+    assert.ok(maxSlipUnder90 < 1e-4, `${label}: must have zero slip angle below 90 km/h, got ${maxSlipUnder90}`);
+  }
+
+  // 2) Full lock + brake tap at 85 km/h on road, mud, and snow must NOT drift or arm brakeTapTimer
+  for (const [label, q] of [['road', roadQ], ['mud', mudQ], ['snow', snowQ]]) {
+    const sMid = createVehicleState(0, 0, 0, 0);
+    sMid.vz = -23.6; sMid.v = 23.6; // 85 km/h (< 90 km/h)
+    stepVehiclePhysics(sMid, { gas: 0, brk: 1, steerTarget: 1.0 }, q, 1 / 60);
+    assert.equal(sMid.brakeTapTimer, 0, `${label}: brake tap below 90 km/h must not arm drift timer`);
+    assert.equal(sMid.drifting, false, `${label}: must not drift at 85 km/h`);
+    assert.equal(sMid.targetGrip, 28.0, `${label}: must hold full static grip 28.0 at 85 km/h`);
+    assert.ok(Math.abs(sMid.slipAngle) < 1e-4, `${label}: must have zero slip at 85 km/h`);
+  }
+
+  // 3) High speed (108 km/h) with gentle steering (0.30) stays strictly planted
+  const sGentle = createVehicleState(0, 0, 0, 0);
+  sGentle.vz = -30.0; sGentle.v = 30.0; // 108 km/h
+  runSteps(sGentle, { gas: 1, brk: 0, steerTarget: 0.30 }, roadQ, 45, 1 / 60);
+  assert.equal(sGentle.drifting, false, 'gentle high-speed steer must never drift');
+  assert.ok(sGentle.targetGrip >= 27.9, `gentle high-speed steer must hold static grip, got ${sGentle.targetGrip.toFixed(2)}`);
+
+  // 4) Above 90 km/h (104 km/h), all 6 surfaces follow strict lateral friction order:
+  //    road > grass > rocky > gravel > mud >= snow (targetGrip descends, slip grows)
+  const runTurnAt104 = (q) => {
+    const s = createVehicleState(0, 0, 0, 0);
+    const targetV = 28.89; // 104 km/h exact constant speed to isolate surface lateral friction mu
+    s.vz = -targetV; s.v = targetV;
+    for (let i = 0; i < 40; i++) {
+      const spd = Math.hypot(s.vx, s.vz) || targetV;
+      s.vx = (s.vx / spd) * targetV;
+      s.vz = (s.vz / spd) * targetV;
+      stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+    }
+    return { targetGrip: s.targetGrip, grip: s.grip, slipDeg: (Math.abs(s.slipAngle) * 180) / Math.PI };
+  };
+  const rRoad = runTurnAt104(roadQ);
+  const rGrass = runTurnAt104(grassQ);
+  const rRocky = runTurnAt104(rockyQ);
+  const rGravel = runTurnAt104(gravelQ);
+  const rMud = runTurnAt104(mudQ);
+  const rSnow = runTurnAt104(snowQ);
+  assert.ok(rGrass.targetGrip < rRoad.targetGrip, `grass (${rGrass.targetGrip.toFixed(2)}) < road (${rRoad.targetGrip.toFixed(2)})`);
+  assert.ok(rRocky.targetGrip < rGrass.targetGrip, `rocky (${rRocky.targetGrip.toFixed(2)}) < grass (${rGrass.targetGrip.toFixed(2)})`);
+  assert.ok(rGravel.targetGrip < rRocky.targetGrip, `gravel (${rGravel.targetGrip.toFixed(2)}) < rocky (${rRocky.targetGrip.toFixed(2)})`);
+  assert.ok(rMud.targetGrip < rGravel.targetGrip, `mud (${rMud.targetGrip.toFixed(2)}) < gravel (${rGravel.targetGrip.toFixed(2)})`);
+  assert.ok(rSnow.targetGrip <= rMud.targetGrip, `snow (${rSnow.targetGrip.toFixed(2)}) <= mud (${rMud.targetGrip.toFixed(2)})`);
+  assert.ok(rSnow.slipDeg > rRoad.slipDeg + 5, `snow slip (${rSnow.slipDeg.toFixed(1)} deg) must strongly exceed road slip (${rRoad.slipDeg.toFixed(1)} deg) at 104 km/h`);
+
+  // 5) Above 90 km/h (110 km/h), holding RACE (gas=1) drifts much stronger than releasing RACE (gas=0)
+  const sHold = createVehicleState(0, 0, 0, 0);
+  const sRelease = createVehicleState(0, 0, 0, 0);
+  sHold.vz = -30.56; sHold.v = 30.56; // 110 km/h
+  sRelease.vz = -30.56; sRelease.v = 30.56;
+  runSteps(sHold, { gas: 1, brk: 0, steerTarget: 1.0 }, roadQ, 25, 1 / 60);
+  runSteps(sRelease, { gas: 1, brk: 0, steerTarget: 1.0 }, roadQ, 25, 1 / 60);
+  // Now hold gas on one, release gas on the other while keeping full turn
+  runSteps(sHold, { gas: 1, brk: 0, steerTarget: 1.0 }, roadQ, 30, 1 / 60);
+  runSteps(sRelease, { gas: 0, brk: 0, steerTarget: 1.0 }, roadQ, 30, 1 / 60);
+  const holdSlip = (Math.abs(sHold.slipAngle) * 180) / Math.PI;
+  const relSlip = (Math.abs(sRelease.slipAngle) * 180) / Math.PI;
+  assert.ok(sRelease.grip > sHold.grip + 4.0, `releasing RACE must snap grip back strongly (${sRelease.grip.toFixed(2)} vs held ${sHold.grip.toFixed(2)})`);
+  assert.ok(relSlip < holdSlip, `releasing RACE must reduce drift slip (${relSlip.toFixed(1)} vs held ${holdSlip.toFixed(1)} deg)`);
+});
+
+test('turnRateMax and slideGripMin tuning sliders take effect cleanly', () => {
+  const runTuned = (turnRateMax, slideGripMin) => {
+    const s = createVehicleState(0, 0, 0, 0);
+    const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road', turnRateMax, slideGripMin });
+    const targetV = 31.5; // ~113 km/h constant inside the 90..119 km/h drift band
+    s.vz = -targetV; s.v = targetV;
+    for (let i = 0; i < 45; i++) {
+      const spd = Math.hypot(s.vx, s.vz) || targetV;
+      s.vx = (s.vx / spd) * targetV;
+      s.vz = (s.vz / spd) * targetV;
+      stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+    }
+    return { yaw: s.a, grip: s.grip };
+  };
+  const mild = runTuned(1.4, 7.0);
+  const spicy = runTuned(3.2, 2.0);
+  assert.ok(spicy.yaw > mild.yaw * 1.6, `higher turnRateMax must turn faster: spicy=${spicy.yaw.toFixed(2)} vs mild=${mild.yaw.toFixed(2)}`);
+  assert.ok(spicy.grip < mild.grip - 2.0, `lower slideGripMin must drop grip lower: spicy=${spicy.grip.toFixed(2)} vs mild=${mild.grip.toFixed(2)}`);
+});
+
+test('interpolateVehiclePose wraps heading over +/-PI without spinning and reuses buffer', () => {
+  const prev = createVehiclePose();
+  const curr = createVehiclePose();
+  const out = createVehiclePose();
+  const s = createVehicleState(0, 0, 0, Math.PI - 0.1);
+  captureVehiclePose(prev, s);
+  s.a = -Math.PI + 0.1;
+  s.heading = s.a;
+  s.x = 10;
+  captureVehiclePose(curr, s);
+  const ret = interpolateVehiclePose(out, prev, curr, 0.5);
+  assert.equal(ret, out, 'interpolateVehiclePose must mutate and return pooled out buffer');
+  assert.equal(out.x, 5);
+  assert.ok(Math.abs(Math.abs(out.a) - Math.PI) < 0.01, `expected shortest-arc heading across +/-PI, got ${out.a.toFixed(3)}`);
+});
+
+test('minimum turning geometry achieves 50 degree front wheel lock and 11 meter turning circle diameter', () => {
+  const s = createVehicleState(0, 0, 0, 0);
+  const q = flatQuery({ onRoadAt: () => true, surfaceAt: () => 'road' });
+  // Settle at steady low maneuvering speed (~20 km/h = 5.56 m/s) with full lock
+  const targetV = 5.56;
+  s.vz = -targetV; s.v = targetV;
+  // Warm up steering wheel & yaw rate to full lock (0.8s)
+  for (let i = 0; i < 48; i++) {
+    s.vx = Math.sin(s.a) * targetV;
+    s.vz = -Math.cos(s.a) * targetV;
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+  }
+  const steerDeg = Math.abs((s.steerRad * 180) / Math.PI);
+  assert.ok(steerDeg >= 49.5 && steerDeg <= 50.1, `full-lock front wheel angle must be 50 deg, got ${steerDeg.toFixed(2)} deg`);
+
+  // Drive more than one complete 360-degree circle at constant maneuvering speed
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < 420; i++) {
+    const spd = Math.hypot(s.vx, s.vz) || targetV;
+    s.vx = (s.vx / spd) * targetV;
+    s.vz = (s.vz / spd) * targetV;
+    stepVehiclePhysics(s, { gas: 1, brk: 0, steerTarget: 1.0 }, q, 1 / 60);
+    minX = Math.min(minX, s.x);
+    maxX = Math.max(maxX, s.x);
+    minZ = Math.min(minZ, s.z);
+    maxZ = Math.max(maxZ, s.z);
+  }
+  const diamX = maxX - minX;
+  const diamZ = maxZ - minZ;
+  assert.ok(diamX >= 10.6 && diamX <= 11.4, `turning circle X diameter must be ~11.0 m, got ${diamX.toFixed(2)} m`);
+  assert.ok(diamZ >= 10.6 && diamZ <= 11.4, `turning circle Z diameter must be ~11.0 m, got ${diamZ.toFixed(2)} m`);
 });

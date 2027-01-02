@@ -11,20 +11,18 @@ function createSpoilerGroup(vehicleId, styleId, bodyScale = 1.0) {
   const group = new THREE.Group();
   group.name = `tuning_spoiler_${vehicleId}_${styleId}`;
 
-  const strutMat = new THREE.MeshStandardMaterial({
+  const strutMat = new THREE.MeshLambertMaterial({
     color: 0x1d2024,
-    roughness: 0.72,
-    metalness: 0.25,
   });
-  const wingMat = new THREE.MeshStandardMaterial({
+  const wingMat = new THREE.MeshPhongMaterial({
     color: styleId === 'rally' ? 0xb8321f : 0x2a2e34,
-    roughness: 0.28,
-    metalness: 0.55,
+    specular: new THREE.Color(0x9aa4b2),
+    shininess: 60,
   });
-  const trimMat = new THREE.MeshStandardMaterial({
+  const trimMat = new THREE.MeshPhongMaterial({
     color: 0xf2b92e,
-    roughness: 0.35,
-    metalness: 0.45,
+    specular: new THREE.Color(0xfff0c4),
+    shininess: 48,
   });
 
   // Calibrated rear deck/roof mounting coords per vehicle model (-Z forward)

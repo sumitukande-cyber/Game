@@ -14,7 +14,8 @@ export class WaterFX {
     this.maxRipples = N;
     this.maxSpray = MAX;
     this.waterY = waterY; this.t = 0; this.r = 0; this.p = 0;
-    this.timer = 0; this.wasIn = false; this._hasAliveSpray = false;
+    this.timer = 0; this.wasIn = false; this._sprayUntil = -1;
+    this._dirtyMin = MAX; this._dirtyMax = -1;
     this._o = { x: 0, z: 0 };
 
     // Waves: CPU-compacted live ripple slots (only iterates active ripples on GPU)
@@ -54,26 +55,45 @@ export class WaterFX {
     this.waves.visible = false;
     scene.add(this.waves);
 
-    // Spray droplets
+    // Spray droplets: 100% GPU-integrated ballistic motion (CPU writes birth attributes once on emit)
     this.pos = new Float32Array(MAX * 3);
     this.vel = new Float32Array(MAX * 3);
-    this.life = new Float32Array(MAX);
+    this.birth = new Float32Array(MAX * 2); // [birthTime, maxLife]
+    for (let i = 0; i < MAX; i++) {
+      this.birth[i * 2] = -1000;
+      this.birth[i * 2 + 1] = 0;
+    }
     const pg = new THREE.BufferGeometry();
     const posAttr = new THREE.BufferAttribute(this.pos, 3);
+    const velAttr = new THREE.BufferAttribute(this.vel, 3);
+    const birthAttr = new THREE.BufferAttribute(this.birth, 2);
     posAttr.setUsage(THREE.DynamicDrawUsage);
-    const lifeAttr = new THREE.BufferAttribute(this.life, 1);
-    lifeAttr.setUsage(THREE.DynamicDrawUsage);
+    velAttr.setUsage(THREE.DynamicDrawUsage);
+    birthAttr.setUsage(THREE.DynamicDrawUsage);
     pg.setAttribute('position', posAttr);
-    pg.setAttribute('life', lifeAttr);
-    this.spray = new THREE.Points(pg, new THREE.ShaderMaterial({
+    pg.setAttribute('aVel', velAttr);
+    pg.setAttribute('aBirth', birthAttr);
+    this.sprayMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uWaterY: { value: waterY },
+      },
       vertexShader: `
-        attribute float life; varying float vL;
+        attribute vec3 aVel;
+        attribute vec2 aBirth;
+        uniform float uTime;
+        uniform float uWaterY;
+        varying float vL;
         void main() {
-          vL = life;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = life > 0.0 ? clamp(180.0 / max(-mv.z, 0.1), 2.0, 40.0) : 0.0;
-          gl_Position = projectionMatrix * mv;
+          float age = uTime - aBirth.x;
+          float rem = aBirth.y - age;
+          vec3 p = position + aVel * age + vec3(0.0, -4.9 * age * age, 0.0);
+          float alive = (age >= 0.0 && rem > 0.0 && p.y >= uWaterY) ? 1.0 : 0.0;
+          vL = alive * rem;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_PointSize = alive > 0.5 ? clamp(180.0 / max(-mv.z, 0.1), 2.0, 40.0) : 0.0;
+          gl_Position = alive > 0.5 ? (projectionMatrix * mv) : vec4(2.0, 2.0, 2.0, 1.0);
         }`,
       fragmentShader: `
         varying float vL;
@@ -82,7 +102,8 @@ export class WaterFX {
           if (vL <= 0.0 || d > 0.5) discard;
           gl_FragColor = vec4(0.9, 0.95, 1.0, (0.5-d) * min(vL, 1.0) * 1.4);
         }`
-    }));
+    });
+    this.spray = new THREE.Points(pg, this.sprayMat);
     this.spray.frustumCulled = false;
     this.spray.renderOrder = 3;
     this.spray.visible = false;
@@ -91,14 +112,21 @@ export class WaterFX {
 
   reset() {
     for (let i = 0; i < this.maxRipples; i++) this.ripples[i].set(0, 0, -100, 0);
-    this.life.fill(0);
+    for (let i = 0; i < this.maxSpray; i++) {
+      this.birth[i * 2] = -1000;
+      this.birth[i * 2 + 1] = 0;
+    }
     this.timer = 0;
     this.wasIn = false;
-    this._hasAliveSpray = false;
-    this._hadSpray = false;
+    this._sprayUntil = -1;
+    this._dirtyMin = this.maxSpray;
+    this._dirtyMax = -1;
     this.waves.visible = false;
     this.spray.visible = false;
-    this.spray.geometry.attributes.life.needsUpdate = true;
+    const birthAttr = this.spray.geometry.attributes.aBirth;
+    birthAttr.updateRange.offset = 0;
+    birthAttr.updateRange.count = this.maxSpray * 2;
+    birthAttr.needsUpdate = true;
   }
 
   ripple(x, z, strength) {
@@ -106,15 +134,19 @@ export class WaterFX {
   }
 
   emit(o, dx, dz, out, up) {
-    const i = this.p++ % this.maxSpray, k = i * 3;
+    const i = this.p++ % this.maxSpray, k = i * 3, b = i * 2;
+    const life = 0.6 + Math.random() * 0.8;
     this.pos[k]     = o.x + Math.random() - 0.5;
     this.pos[k + 1] = this.waterY + 0.1;
     this.pos[k + 2] = o.z + Math.random() - 0.5;
     this.vel[k]     = dx * out + (Math.random() - 0.5) * 2;
     this.vel[k + 1] = up * (0.5 + Math.random());
     this.vel[k + 2] = dz * out + (Math.random() - 0.5) * 2;
-    this.life[i] = 0.6 + Math.random() * 0.8;
-    this._hasAliveSpray = true;
+    this.birth[b]     = this.t;
+    this.birth[b + 1] = life;
+    if (this.t + life > this._sprayUntil) this._sprayUntil = this.t + life;
+    if (i < this._dirtyMin) this._dirtyMin = i;
+    if (i > this._dirtyMax) this._dirtyMax = i;
   }
 
   // car: Object3D, velocity: Vector3 (m/s), inWater: boolean
@@ -172,43 +204,31 @@ export class WaterFX {
       this.waves.position.set(c.x, this.waterY + 0.03, c.z);
     }
 
-    if (!this._hasAliveSpray && !this._hadSpray) {
-      this.spray.visible = false;
-      return;
+    // Upload only newly emitted droplet slices; GPU integrates all active spray every frame
+    if (this._dirtyMax >= this._dirtyMin) {
+      const start = this._dirtyMin;
+      const count = this._dirtyMax - start + 1;
+      const posAttr = this.spray.geometry.attributes.position;
+      const velAttr = this.spray.geometry.attributes.aVel;
+      const birthAttr = this.spray.geometry.attributes.aBirth;
+      posAttr.updateRange.offset = start * 3;
+      posAttr.updateRange.count = count * 3;
+      velAttr.updateRange.offset = start * 3;
+      velAttr.updateRange.count = count * 3;
+      birthAttr.updateRange.offset = start * 2;
+      birthAttr.updateRange.count = count * 2;
+      posAttr.needsUpdate = true;
+      velAttr.needsUpdate = true;
+      birthAttr.needsUpdate = true;
+      this._dirtyMin = this.maxSpray;
+      this._dirtyMax = -1;
     }
 
-    let aliveCount = 0;
-    let maxIdx = 0;
-    for (let i = 0; i < this.maxSpray; i++) {
-      if (this.life[i] <= 0) continue;
-      const k = i * 3;
-      this.life[i] -= dt;
-      this.vel[k + 1] -= 9.8 * dt;
-      this.pos[k] += this.vel[k] * dt;
-      this.pos[k + 1] += this.vel[k + 1] * dt;
-      this.pos[k + 2] += this.vel[k + 2] * dt;
-      if (this.pos[k + 1] < this.waterY || this.life[i] <= 0) {
-        this.life[i] = 0;
-      } else {
-        aliveCount++;
-        maxIdx = i + 1;
-      }
+    const alive = this.t <= this._sprayUntil;
+    this.spray.visible = alive;
+    if (alive) {
+      this.sprayMat.uniforms.uTime.value = this.t;
+      this.sprayMat.uniforms.uWaterY.value = this.waterY;
     }
-    this._hasAliveSpray = aliveCount > 0;
-    this.spray.visible = aliveCount > 0;
-    if (aliveCount > 0) {
-      this.spray.geometry.setDrawRange(0, maxIdx);
-      const posAttr = this.spray.geometry.attributes.position;
-      const lifeAttr = this.spray.geometry.attributes.life;
-      posAttr.updateRange.offset = 0;
-      posAttr.updateRange.count = maxIdx * 3;
-      lifeAttr.updateRange.offset = 0;
-      lifeAttr.updateRange.count = maxIdx;
-      posAttr.needsUpdate = true;
-      lifeAttr.needsUpdate = true;
-    } else if (this._hadSpray) {
-      this.spray.geometry.setDrawRange(0, 0);
-    }
-    this._hadSpray = aliveCount > 0;
   }
 }

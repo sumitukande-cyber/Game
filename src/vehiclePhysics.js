@@ -65,10 +65,18 @@ const TIRE_ROLL_H = 0.23;         // m, low roll-center keeps high-speed turns f
 const DRIVE_FRONT = 0.72;         // AWD rally torque split for instant smooth corner-exit drive
 const DRIVE_REAR = 1.28;
 const LONG_GRIP_USE = 0.20;       // preserve maximum lateral bite during full-throttle turns
-const MAX_STEER_RAD = 0.74;       // rad (~42.4 deg quick rally lock)
-const STEER_SPEED_ATTEN = 0.0095; // keeps quick agile turning while staying smooth at top speed
-const STEER_SLEW_RATE = 10.2;     // rad/s silky-smooth progressive steering rack
-const LAT_GRIP_MULT = 1.88;       // planted, silky high-speed carving while preserving surface drift feel
+const MAX_STEER_DEG = 50;
+const MAX_STEER_RAD = (MAX_STEER_DEG * Math.PI) / 180; // 50 deg exact max front wheel lock
+const TAN_MAX_STEER = Math.tan(MAX_STEER_RAD);
+const MIN_TURN_DIAMETER_M = 11.0; // minimum turning circle diameter (m)
+const MIN_TURN_RADIUS_M = MIN_TURN_DIAMETER_M * 0.5; // 5.5 m exact minimum turning radius
+const STEER_SLEW_RATE = 16.0;     // rad/s visual wheel tracking for smoothed 50 deg steer input
+const DEFAULT_TURN_RATE_MAX = 1.85; // rad/s (~106 deg/s crisp hard-turn authority up to 90 km/h)
+const DEFAULT_BASE_GRIP = 28.0;     // rock-solid static tire-to-ground grip below drift limit
+const DEFAULT_SLIDE_GRIP = 5.2;     // progressive kinetic slide grip above 90 km/h when friction breaks
+const BRAKE_TAP_GRIP = 4.2;         // real-life weight-transfer rear breakaway on >=90 km/h brake tap
+const MIN_DRIFT_SPEED_KMH = 90.0;   // hard zero-drift / zero-slide wall below 90 km/h
+const MAX_SLIP_RAD = (45 * Math.PI) / 180; // soft drift slip cap at 45 deg
 const WHEEL_DROP_MAX = 0.45;      // m (full droop in air)
 const WHEEL_COMP_MAX = 0.4;       // m (max visual travel)
 const AIR_DRAG_QUAD = 1.85;       // F += vel * (-1.85 * |vel|), scaled with heavy 3600kg mass
@@ -78,6 +86,11 @@ const BODY_HIT_K = 185000;        // N/m
 const BODY_HIT_C = 17500;         // Ns/m
 const BODY_HIT_FRIC = 1800;       // Ns/m
 const SUBSTEPS = 8;               // exact fixed substeps
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
 
 // Exact rest equilibrium so tire bottoms sit squarely at ground y = 0 at spawn/rest
 const REST_COMP = (VEHICLE_MASS * PHYS_G) / (4 * SPRING_K); // 0.12375 m exact
@@ -92,14 +105,14 @@ const MAX_SPEED_MS = MAX_SPEED_KMH / 3.6; // 33.0556 m/s exact
 // 5-speed automatic gearbox speed bands (m/s) spanning cleanly up to 119 km/h (33.06 m/s)
 const GEAR_THRESHOLDS = [0, 7.2, 13.4, 19.4, 25.0, MAX_SPEED_MS];
 
-// Physical surface library (grip mu, rolling resistance, rough scale, dust color)
+// Physical surface library (grip mu, rolling resistance, rough scale, dust color, lateral grip scale)
 const SURFACE_PROPS = {
-  road:   { mu: 1.00, peakSlip: 0.24, slide: 0.88, roll: 0.015, latGrip: 5.8,  topMult: 1.00, rough: 0.58, wheelSpinBase: 0.0, dustColor: [0.76, 0.67, 0.52] },
-  gravel: { mu: 0.86, peakSlip: 0.27, slide: 0.90, roll: 0.028, latGrip: 3.45, topMult: 0.86, rough: 0.90, wheelSpinBase: 0.14, dustColor: [0.68, 0.63, 0.56] },
-  grass:  { mu: 0.80, peakSlip: 0.25, slide: 0.85, roll: 0.042, latGrip: 3.6,  topMult: 0.78, rough: 0.86, wheelSpinBase: 0.08, dustColor: [0.54, 0.52, 0.36] },
-  mud:    { mu: 0.54, peakSlip: 0.28, slide: 0.78, roll: 0.075, latGrip: 2.05, topMult: 0.64, rough: 1.05, wheelSpinBase: 0.46, dustColor: [0.34, 0.26, 0.18] },
-  rocky:  { mu: 0.80, peakSlip: 0.23, slide: 0.84, roll: 0.048, latGrip: 3.3,  topMult: 0.72, rough: 1.24, wheelSpinBase: 0.16, dustColor: [0.52, 0.50, 0.48] },
-  snow:   { mu: 0.52, peakSlip: 0.25, slide: 0.74, roll: 0.046, latGrip: 1.9,  topMult: 0.66, rough: 0.74, wheelSpinBase: 0.34, dustColor: [0.93, 0.95, 0.99] },
+  road:   { mu: 1.05, latScale: 1.08, roll: 0.015, topMult: 1.00, rough: 0.58, wheelSpinBase: 0.0, dustColor: [0.76, 0.67, 0.52] },
+  gravel: { mu: 0.74, latScale: 0.64, roll: 0.028, topMult: 0.86, rough: 0.90, wheelSpinBase: 0.14, dustColor: [0.68, 0.63, 0.56] },
+  grass:  { mu: 0.78, latScale: 0.78, roll: 0.042, topMult: 0.78, rough: 0.86, wheelSpinBase: 0.08, dustColor: [0.54, 0.52, 0.36] },
+  mud:    { mu: 0.50, latScale: 0.48, roll: 0.075, topMult: 0.64, rough: 1.05, wheelSpinBase: 0.46, dustColor: [0.34, 0.26, 0.18] },
+  rocky:  { mu: 0.76, latScale: 0.72, roll: 0.048, topMult: 0.72, rough: 1.24, wheelSpinBase: 0.16, dustColor: [0.52, 0.50, 0.48] },
+  snow:   { mu: 0.44, latScale: 0.40, roll: 0.046, topMult: 0.66, rough: 0.74, wheelSpinBase: 0.34, dustColor: [0.93, 0.95, 0.99] },
 };
 
 // 8-corner body collision box (mapped from Reference Code 1 x:±1.5, y:-0.15/0.85, z:±0.75)
@@ -370,6 +383,11 @@ export function rightVehicleInPlace(s, groundY) {
   s.pitchVel = 0; s.rollVel = 0;
   s.airPitchVel = 0; s.airRollVel = 0; s.airYawVel = 0;
   s.yawRate = 0;
+  s.heading = s.a || 0;
+  s.grip = DEFAULT_BASE_GRIP;
+  s.targetGrip = DEFAULT_BASE_GRIP;
+  s.brakeTapTimer = 0;
+  s._prevBrk = false;
   s.airborne = false;
   s.airTime = 0;
   s.flipped = false;
@@ -385,6 +403,138 @@ export function rightVehicleInPlace(s, groundY) {
   }
   writeSyncSnapshot(s);
   return s;
+}
+
+/**
+ * Allocates a reusable vehicle render pose buffer for zero-GC 60 Hz -> display interpolation.
+ */
+export function createVehiclePose() {
+  return {
+    x: 0,
+    y: 0,
+    z: 0,
+    pos: { x: 0, y: COM_LOCAL_Y, z: 0 },
+    quat: { x: 0, y: 0, z: 0, w: 1 },
+    a: 0,
+    v: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    wheelSpin: 0,
+    wheelSteerRad: 0,
+    st: 0,
+    sus: 0,
+    longAccel: 0,
+    latAccel: 0,
+    slipAngle: 0,
+    grip: DEFAULT_BASE_GRIP,
+    antX: 0,
+    antZ: 0,
+    wheelY: { FL: 0, FR: 0, RL: 0, RR: 0 },
+  };
+}
+
+/**
+ * Snapshots render-relevant transforms & telemetry into `out` without allocating.
+ */
+export function captureVehiclePose(out, s) {
+  out.x = s.x;
+  out.y = s.y;
+  out.z = s.z;
+  out.pos.x = s.pos.x;
+  out.pos.y = s.pos.y;
+  out.pos.z = s.pos.z;
+  out.quat.x = s.quat.x;
+  out.quat.y = s.quat.y;
+  out.quat.z = s.quat.z;
+  out.quat.w = s.quat.w;
+  out.a = s.a;
+  out.v = s.v;
+  out.vx = s.vx;
+  out.vy = s.vy;
+  out.vz = s.vz;
+  out.wheelSpin = s.wheelSpin;
+  out.wheelSteerRad = s.wheelSteerRad;
+  out.st = s.st;
+  out.sus = s.sus;
+  out.longAccel = s.longAccel;
+  out.latAccel = s.latAccel;
+  out.slipAngle = s.slipAngle;
+  out.grip = s.grip;
+  out.antX = s.antX;
+  out.antZ = s.antZ;
+  out.wheelY.FL = s.wheelY.FL;
+  out.wheelY.FR = s.wheelY.FR;
+  out.wheelY.RL = s.wheelY.RL;
+  out.wheelY.RR = s.wheelY.RR;
+  return out;
+}
+
+/**
+ * Linearly / nlerp interpolates between fixed-step physics poses `prev` and `curr` at `alpha` in [0, 1].
+ */
+export function interpolateVehiclePose(out, prev, curr, alpha) {
+  const t = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+  const invT = 1 - t;
+
+  out.x = prev.x * invT + curr.x * t;
+  out.y = prev.y * invT + curr.y * t;
+  out.z = prev.z * invT + curr.z * t;
+  out.pos.x = prev.pos.x * invT + curr.pos.x * t;
+  out.pos.y = prev.pos.y * invT + curr.pos.y * t;
+  out.pos.z = prev.pos.z * invT + curr.pos.z * t;
+
+  // Shortest-path quaternion nlerp (zero heap allocation)
+  const dot =
+    prev.quat.x * curr.quat.x +
+    prev.quat.y * curr.quat.y +
+    prev.quat.z * curr.quat.z +
+    prev.quat.w * curr.quat.w;
+  const sB = dot < 0 ? -t : t;
+  let qx = prev.quat.x * invT + curr.quat.x * sB;
+  let qy = prev.quat.y * invT + curr.quat.y * sB;
+  let qz = prev.quat.z * invT + curr.quat.z * sB;
+  let qw = prev.quat.w * invT + curr.quat.w * sB;
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  if (qLen > 1e-8) {
+    const qInv = 1 / qLen;
+    qx *= qInv;
+    qy *= qInv;
+    qz *= qInv;
+    qw *= qInv;
+  } else {
+    qx = 0; qy = 0; qz = 0; qw = 1;
+  }
+  out.quat.x = qx;
+  out.quat.y = qy;
+  out.quat.z = qz;
+  out.quat.w = qw;
+
+  // Shortest-arc heading wrap
+  let da = curr.a - prev.a;
+  if (da > Math.PI) da -= Math.PI * 2;
+  else if (da < -Math.PI) da += Math.PI * 2;
+  out.a = prev.a + da * t;
+
+  out.v = prev.v * invT + curr.v * t;
+  out.vx = prev.vx * invT + curr.vx * t;
+  out.vy = prev.vy * invT + curr.vy * t;
+  out.vz = prev.vz * invT + curr.vz * t;
+  out.wheelSpin = prev.wheelSpin * invT + curr.wheelSpin * t;
+  out.wheelSteerRad = prev.wheelSteerRad * invT + curr.wheelSteerRad * t;
+  out.st = prev.st * invT + curr.st * t;
+  out.sus = prev.sus * invT + curr.sus * t;
+  out.longAccel = prev.longAccel * invT + curr.longAccel * t;
+  out.latAccel = prev.latAccel * invT + curr.latAccel * t;
+  out.slipAngle = prev.slipAngle * invT + curr.slipAngle * t;
+  out.grip = prev.grip * invT + curr.grip * t;
+  out.antX = prev.antX * invT + curr.antX * t;
+  out.antZ = prev.antZ * invT + curr.antZ * t;
+  out.wheelY.FL = prev.wheelY.FL * invT + curr.wheelY.FL * t;
+  out.wheelY.FR = prev.wheelY.FR * invT + curr.wheelY.FR * t;
+  out.wheelY.RL = prev.wheelY.RL * invT + curr.wheelY.RL * t;
+  out.wheelY.RR = prev.wheelY.RR * invT + curr.wheelY.RR * t;
+  return out;
 }
 
 /**
@@ -457,15 +607,6 @@ export function computeWaterPhysics(waterDepth = 0, absSpeed = 0) {
   };
 }
 
-function computeTireLateralFactor(slipAngleAbs, peak = 0.18, slide = 0.68) {
-  if (slipAngleAbs <= peak) {
-    const t = slipAngleAbs / peak;
-    return Math.sin(t * Math.PI * 0.5);
-  }
-  const over = clamp((slipAngleAbs - peak) / 0.55, 0, 1);
-  return 1.0 - over * (1.0 - slide);
-}
-
 export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
   const quat = { x: 0, y: 0, z: 0, w: 1 };
   headingToQuat(quat, heading);
@@ -488,11 +629,16 @@ export function createVehicleState(x = 0, z = 124, y = 0, heading = 0) {
     z,
     y,
     a: heading,
+    heading,
     vx: 0,
     vz: 0,
     vy: 0,
     v: 0,
     yawRate: 0,
+    grip: DEFAULT_BASE_GRIP,
+    targetGrip: DEFAULT_BASE_GRIP,
+    brakeTapTimer: 0,
+    _prevBrk: false,
     st: 0,
     pitch: 0,
     roll: 0,
@@ -1161,6 +1307,9 @@ function resolveObstacles(s, query, dt) {
           s.angVel.y = clamp(s.angVel.y + cross * spinKick * 0.8, -5.8, 5.8);
         } else {
           applyWorldTorqueImpulseAt(s, nmx * impact * 780, 0, nmz * impact * 780, rContactX, 0.15, rContactZ);
+          if (!s.airborne && impact > 1.2) {
+            s.yawRate = clamp(s.yawRate + clamp(cross * impact * 0.24, -1.5, 1.5), -4.0, 4.0);
+          }
         }
       } else {
         nx += nmx * (solidPen + (canDamage ? 0.04 : 0.0));
@@ -1172,6 +1321,9 @@ function resolveObstacles(s, query, dt) {
         if (impact > 2.2) {
           const jMag = impact * (canDamage ? 1150 : 620);
           applyWorldTorqueImpulseAt(s, nmx * jMag * 0.35, 0, nmz * jMag * 0.35, rContactX, 0.12, rContactZ);
+          if (canDamage) {
+            s.yawRate = clamp(s.yawRate + clamp(cross * impact * 0.16, -1.2, 1.2), -4.0, 4.0);
+          }
         }
       }
 
@@ -1279,22 +1431,18 @@ function stepSub(s, input, query, dt) {
   // World-space angular velocity: wq = w.applyQuaternion(q)
   applyQuat(_wq, s.angVel.x, s.angVel.y, s.angVel.z, s.quat);
 
-  // Smooth variable steering: progressive precision curve near center, full lock at edges, speed-adaptive slew
+  // Smooth front wheel visual steer (up to 50 deg) tracking control steer input
   const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
   const rawTarget = twistSteerInvert ? -steerTarget : steerTarget;
   const targetClamped = clamp(rawTarget, -1, 1);
-  const absTarget = Math.abs(targetClamped);
-  const shapedTarget = Math.sign(targetClamped) * (0.44 * absTarget + 0.56 * Math.pow(absTarget, 1.55));
-  const wantSteer = (shapedTarget * MAX_STEER_RAD) / (1 + speed * STEER_SPEED_ATTEN);
-  const inertiaSteerScale = 1 / Math.pow(yawInertiaRatio, 0.35);
-  const steerSlew = (Math.abs(wantSteer) >= Math.abs(s.steerRad)
-    ? STEER_SLEW_RATE / (1 + speed * 0.012)
-    : STEER_SLEW_RATE * 1.35) * inertiaSteerScale;
-  s.steerRad += (wantSteer - s.steerRad) * Math.min(1, steerSlew * dt);
-  s.wheelSteerRad = -s.steerRad; // rotate around +Y so left input turns front wheels toward -X
+  const wantSteer = targetClamped * MAX_STEER_RAD;
+  const inertiaSteerScale = 1 / Math.pow(yawInertiaRatio, 0.25);
+  const steerSlew = STEER_SLEW_RATE * inertiaSteerScale;
+  s.steerRad += (wantSteer - s.steerRad) * (1 - Math.exp(-steerSlew * dt));
+  s.wheelSteerRad = -s.steerRad; // rotate around +Y so right input (+X) steers front wheels right
   s.st = clamp(s.steerRad / MAX_STEER_RAD, -1, 1);
 
-  // Smooth progressive throttle spool: weighted momentum build-up scaled by vehicle mass (lighter revs brisker)
+  // Smooth progressive throttle spool: weighted momentum build-up scaled by vehicle mass
   if (gas && s.hitStun <= 0) {
     const spoolRate = 1.45 / Math.pow(massWeightMult, 0.42);
     s.throttleSmooth = Math.min(1.0, (s.throttleSmooth || 0) + dt * spoolRate);
@@ -1302,8 +1450,17 @@ function stepSub(s, input, query, dt) {
     s.throttleSmooth = Math.max(0.0, (s.throttleSmooth || 0) - dt * 8.5);
   }
 
-  // Progressive brake pressure (builds while held, drops immediately when released)
-  if (brk) s.brakePressure = Math.min(1.0, s.brakePressure + dt * 5.8);
+  // Progressive brake pressure + strict >=60 km/h brake-tap slide initiation window
+  const brkPressedNow = Boolean(brk);
+  const curSpdKmhPre = Math.hypot(s.vel.x, s.vel.z) * 3.6;
+  if (curSpdKmhPre < MIN_DRIFT_SPEED_KMH) {
+    s.brakeTapTimer = 0;
+  } else if (brkPressedNow && !s._prevBrk && Math.abs(targetClamped) >= 0.45) {
+    s.brakeTapTimer = 0.42;
+  }
+  s._prevBrk = brkPressedNow;
+  if (s.brakeTapTimer > 0) s.brakeTapTimer = Math.max(0, s.brakeTapTimer - dt);
+  if (brkPressedNow) s.brakePressure = Math.min(1.0, s.brakePressure + dt * 5.8);
   else s.brakePressure = 0.0;
 
   // Surface & water sampling at chassis center
@@ -1485,9 +1642,8 @@ function stepSub(s, input, query, dt) {
       const load = N / (effMass * PHYS_G * 0.25);
       const loadSens = clamp(1.08 - 0.05 * load, 0.86, 1.06);
       const lim = 1.1 * wMu * N * loadSens;
-      const latLim = lim * LAT_GRIP_MULT * (m.front ? 1.10 : 0.96);
-
       // Longitudinal drive / brake / rolling / hydro + natural tire cornering scrub drag
+      const latGripScale = effMass * 0.35; // gentle longitudinal grip budget
       let longF = 0;
       if (gas && s.hitStun <= 0 && speed < topSpeed) {
         const holdF = rollDragWheel * speed + 0.15 * AIR_DRAG_QUAD * speed * speed;
@@ -1501,28 +1657,16 @@ function stepSub(s, input, query, dt) {
         const bMag = vDotF > 1 ? 13200 * massWeightMult * speedBrakeScale * (0.78 + 0.22 * s.brakePressure) : 5600 * massWeightMult * Math.min(1.4, vehPowerMult);
         longF -= bMag;
       }
-      const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 75 : 0;
+      const steerScrubDrag = m.front ? Math.abs(s.steerRad) * Math.abs(vDotF) * 42 : 0;
       const hillEngineBrake = (!gas && !brk && sinFwd < -0.12 && vDotF > 12)
         ? (vDotF - 12) * 320 * clamp(-sinFwd / 0.35, 0.3, 1.4)
         : ((!gas && !brk && _up.y >= 0.925 && sinFwd < -0.04 && vDotF > 0 && vDotF < 14)
           ? vDotF * 280 * clamp(-sinFwd / 0.18, 0.4, 1.5)
           : 0);
       longF -= vDotF * rollDragWheel + Math.sign(vDotF) * (hydroDragWheel + steerScrubDrag) + hillEngineBrake;
-      longF = clamp(longF, -lim, lim);
-
-      // Lateral grip: rises with slip angle, peaks, then eases off (tighter low-speed floor grip when idle).
-      const slipMinFwd = (!gas && !brk && _up.y >= 0.925) ? 1.0 : 1.8;
-      const slipA = Math.atan2(vDotS, Math.max(slipMinFwd, Math.abs(vDotF)));
-      const used = Math.min(latLim, Math.abs(longF)) * LONG_GRIP_USE;
-      const latMax = Math.sqrt(Math.max(0, latLim * latLim - used * used));
-      const latF = -Math.sign(slipA) * latMax * computeTireLateralFactor(Math.abs(slipA), wSurf.peakSlip, wSurf.slide);
+      longF = clamp(longF, -Math.max(lim, latGripScale), Math.max(lim, latGripScale));
 
       vSet(_force, _wf.x * longF, _wf.y * longF, _wf.z * longF);
-      applyForceAt(_rc, _force);
-      _rc.x = _r.x - _up.x * TIRE_ROLL_H;
-      _rc.y = _r.y - _up.y * TIRE_ROLL_H;
-      _rc.z = _r.z - _up.z * TIRE_ROLL_H;
-      vSet(_force, _side.x * latF, _side.y * latF, _side.z * latF);
       applyForceAt(_rc, _force);
     }
 
@@ -1586,29 +1730,84 @@ function stepSub(s, input, query, dt) {
   qInvert(_invQ, s.quat);
   applyQuat(_tLocal, _T.x, _T.y, _T.z, _invQ);
 
-  // Mid-air pitch & roll control torques (scaled for heavy chassis inertia)
+  const isGroundedUpright = touching >= 2 && _up.y >= 0.45 && !s.flipped;
+  const turnRateMax = query.turnRateMax !== undefined ? clamp(query.turnRateMax, 0.8, 3.5) : DEFAULT_TURN_RATE_MAX;
+  const slideGripMin = query.slideGripMin !== undefined ? clamp(query.slideGripMin, 1.5, 9.5) : DEFAULT_SLIDE_GRIP;
+  const speedKmh = Math.hypot(s.vel.x, s.vel.z) * 3.6;
+  const speedTopKmh = Math.max(105, vehMaxSpeedMs * 3.6);
+  // Keep 100% hard-turn authority all the way up to 90 km/h, easing gently only above 90 km/h
+  const highEase = 1.0 - 0.22 * smoothstep(MIN_DRIFT_SPEED_KMH, speedTopKmh, speedKmh);
+  // Exact 11 m minimum turning diameter (R_min = 5.5 m) at 50 deg full lock via Ackermann geometry
+  const steerAbs = Math.abs(targetClamped);
+  const ackermannTanRatio = steerAbs > 1e-4 ? (Math.tan(steerAbs * MAX_STEER_RAD) / TAN_MAX_STEER) : 0;
+  const crawlBoost = gas && speedKmh < 12.0 ? (1.0 - smoothstep(4.0, 12.0, speedKmh)) * 0.55 * ackermannTanRatio : 0;
+  const geomYawMag = Math.max((Math.abs(fwdSpeed) / MIN_TURN_RADIUS_M) * ackermannTanRatio, crawlBoost);
+  const maxSafeYawMag = steerAbs * turnRateMax * highEase;
+  const turnSign = fwdSpeed >= -0.4 ? 1 : -1;
+  const steerDir = targetClamped >= 0 ? 1 : -1;
+  const targetYawMag = Math.min(geomYawMag, maxSafeYawMag);
+
+  // Strict 90 km/h zero-drift wall + real-life friction-circle throttle drift:
+  // - Below 90 km/h: ZERO drift, ZERO slide on every surface (100% locked static tire grip + full hard turn).
+  // - At/above 90 km/h: drifting depends on the ground's coefficient of friction (muRaw),
+  //   strengthens when RACE (gas) + TURN are held continuously, and snaps back as soon as RACE is released.
+  const muRaw = Math.max(0.22, (surf.mu || 1.0) * (surf.latScale || 1.0) * stageGripScale * vehGripMult * waterInfo.muMult * s.landGripRecover);
+  const throttleActive = Boolean(gas);
+  // Continuous throttle spends longitudinal tire friction budget, lowering lateral friction circle
+  const throttleLatMult = throttleActive ? 0.62 : 1.0;
+  const maxLatAccel = muRaw * throttleLatMult * 9.81;
+  const demandedLatAccel = Math.abs(fwdSpeed * s.yawRate);
+  const fricRatio = demandedLatAccel / Math.max(1.8, maxLatAccel);
+  const brakeTapActive = speedKmh >= MIN_DRIFT_SPEED_KMH && s.brakeTapTimer > 0 && Math.abs(targetClamped) >= 0.45;
+  const frictionWeakness = clamp((1.14 - muRaw) / 0.98, 0, 1); // road 0.01 < grass 0.54 < rocky 0.61 < gravel 0.68 < mud 0.92 < snow 0.98
+  const turnThreshold = 0.66 - frictionWeakness * 0.22; // very strict on dry road (0.66), earlier on slick mud/snow (0.44)
+  const hardTurn = Math.abs(targetClamped) >= turnThreshold || brakeTapActive;
+  const overFrictionLimit = fricRatio >= 1.12 || (brakeTapActive && fricRatio >= 0.55);
+
+  let slideFactor = 0;
+  if (speedKmh >= MIN_DRIFT_SPEED_KMH && hardTurn && overFrictionLimit) {
+    const spdRamp = smoothstep(MIN_DRIFT_SPEED_KMH, MIN_DRIFT_SPEED_KMH + 22.0, speedKmh);
+    const overRamp = brakeTapActive
+      ? smoothstep(0.50, 1.35, fricRatio)
+      : smoothstep(1.06, 2.00, fricRatio);
+    const strRamp = smoothstep(turnThreshold - 0.08, 0.96, Math.abs(targetClamped));
+    // Surface friction weakness scales slide depth strongly: tarmac grips hard, gravel/mud/snow break wider
+    const surfaceSlideMult = 0.42 + frictionWeakness * 0.58;
+    // Holding RACE continuously drives power-slide; releasing RACE snaps grip back sharply
+    const throttleDriftMult = brakeTapActive ? 1.0 : (throttleActive ? 1.0 : 0.06);
+    slideFactor = clamp(spdRamp * overRamp * strRamp * surfaceSlideMult * throttleDriftMult, 0, 1);
+  }
+
+  let wantGrip = DEFAULT_BASE_GRIP - (DEFAULT_BASE_GRIP - slideGripMin) * slideFactor;
+  if (brakeTapActive && fricRatio >= 0.55) {
+    wantGrip = Math.min(wantGrip, BRAKE_TAP_GRIP);
+  }
+  if (speedKmh < MIN_DRIFT_SPEED_KMH) {
+    wantGrip = DEFAULT_BASE_GRIP;
+    s.targetGrip = DEFAULT_BASE_GRIP;
+    s.grip = DEFAULT_BASE_GRIP;
+  } else {
+    s.targetGrip = wantGrip;
+    // Snap back rapidly when releasing RACE / straightening; break smoothly when entering drift
+    const gripRate = s.targetGrip < s.grip ? 5.6 : (throttleActive ? 4.8 : 10.5);
+    s.grip += (s.targetGrip - s.grip) * (1 - Math.exp(-gripRate * dt));
+  }
+
+  // Mid-air pitch/roll control vs grounded subtle cornering body roll
   if (!touching && !bodyTouching) {
     _tLocal.x += (gas - brk) * 5200 * massWeightMult;          // Gas = nose up, Brake = nose down
     _tLocal.z += -targetClamped * 3800 * massWeightMult;       // Right = roll right, Left = roll left
-  } else if (touching >= 2 && s.hitStun <= 0 && !s.flipped) {
-    // Variable yaw assist coupled strictly to the smoothed steered wheel angle (zero center snap)
-    const steerRatio = clamp(s.st, -1, 1);
-    const absSteer = Math.abs(steerRatio);
-    const steerRaw = clamp(absSteer / 0.36, 0, 1);
-    const steerDemand = steerRaw * steerRaw * (3 - 2 * steerRaw);
-    if (steerDemand > 0.001) {
-      const spdNorm = clamp(Math.abs(fwdSpeed) / 10.5, 0.0, 1.0);
-      const steerDirSign = fwdSpeed >= -0.4 ? 1 : -1;
-      const movingOrGas = Math.abs(fwdSpeed) > 0.35 || !!gas;
-      const targetYawVel = -steerRatio * steerDirSign * (1.76 * spdNorm + (movingOrGas ? 0.24 : 0)) / ((1 + Math.abs(fwdSpeed) * 0.011) * Math.pow(yawInertiaRatio, 0.34));
-      const yawRespGain = 5.8 / Math.pow(yawInertiaRatio, 0.92);
-      const yawTorqueCap = 24000 * Math.pow(yawInertiaRatio, 0.04);
-      const yawAssistTorque = (targetYawVel - s.angVel.y) * effInertiaY * yawRespGain * steerDemand;
-      _tLocal.y += clamp(yawAssistTorque, -yawTorqueCap, yawTorqueCap);
-    }
-    // Gentle pitch/roll damping keeps fast high-speed turns silky and level
+  } else if (isGroundedUpright) {
+    // Subtle cornering body roll torque driven by centripetal acceleration & lateral slip
+    const centripetalLat = fwdSpeed * s.yawRate;
+    const rollTorque = effMass * clamp(centripetalLat, -18, 18) * 0.50;
+    _tLocal.z += rollTorque;
+    // Pitch/roll damping keeps suspension planted through fast switches
     _tLocal.x -= s.angVel.x * effInertiaX * 1.4;
-    _tLocal.z -= s.angVel.z * effInertiaZ * 2.2;
+    _tLocal.z -= s.angVel.z * effInertiaZ * 2.0;
+    // Grounded heading yaw is handled directly below via yawRate
+    _tLocal.y = 0;
+    s.angVel.y = 0;
   }
 
   // Integrate angular velocity & damping
@@ -1626,6 +1825,83 @@ function stepSub(s, input, query, dt) {
   s.vel.y += _F.y * invM * dt;
   s.vel.z += _F.z * invM * dt;
 
+  // Separated Heading + Velocity Sliding Solver (grounded & upright)
+  if (isGroundedUpright) {
+    const targetYaw = s.hitStun <= 0 ? (turnSign * steerDir * targetYawMag) : 0;
+    s.yawRate += (targetYaw - s.yawRate) * (1 - Math.exp(-9.5 * dt));
+    const headingDelta = s.yawRate * dt;
+    if (Math.abs(headingDelta) > 1e-8) {
+      qSetFromAxisAngle(_dq, 0, 1, 0, -headingDelta);
+      qMul(_tmpQ, _dq, s.quat);
+      s.quat.x = _tmpQ.x;
+      s.quat.y = _tmpQ.y;
+      s.quat.z = _tmpQ.z;
+      s.quat.w = _tmpQ.w;
+      qNormalize(s.quat);
+      applyQuat(_up, 0, 1, 0, s.quat);
+      applyQuat(_fwd, 0, 0, -1, s.quat);
+      applyQuat(_right, 1, 0, 0, s.quat);
+    }
+
+    // Recompute horizontal heading & right basis after yaw step
+    const hLen = Math.hypot(_fwd.x, _fwd.z) || 1;
+    const hfx = _fwd.x / hLen;
+    const hfz = _fwd.z / hLen;
+    const hrx = -hfz;
+    const hrz = hfx;
+
+    const steepCrossSlopeIdle = !gas && !brk && Math.abs(targetClamped) < 0.05 && _up.y < 0.925;
+    if (!steepCrossSlopeIdle) {
+      let vFwd = s.vel.x * hfx + s.vel.z * hfz;
+      const vSideRaw = s.vel.x * hrx + s.vel.z * hrz;
+      const preSpd = Math.hypot(vFwd, vSideRaw);
+      let vSide = 0;
+      if (speedKmh < MIN_DRIFT_SPEED_KMH && s.hitStun <= 0) {
+        // Hard zero-drift / zero-slide lock below 60 km/h: 100% tire-to-ground tracking along heading
+        // (preserve pure external broadside motion such as side-shove impacts where |vSide| >> |vFwd|)
+        if (Math.abs(vFwd) >= Math.abs(vSideRaw) * 0.5) {
+          vSide = 0;
+          if (preSpd > 0.01) vFwd = Math.sign(vFwd || (fwdSpeed >= 0 ? 1 : -1)) * preSpd;
+        } else {
+          vSide = vSideRaw * Math.exp(-DEFAULT_BASE_GRIP * 0.5 * dt);
+        }
+      } else {
+        const alreadySideSlipping = Math.abs(vSideRaw) > 2.2 && speedKmh >= MIN_DRIFT_SPEED_KMH;
+        const inKineticSlide = slideFactor > 0.01 || s.grip < DEFAULT_BASE_GRIP - 1.5 || alreadySideSlipping;
+        const effGrip = inKineticSlide
+          ? (s.grip * (surf.latScale || 1.0) * stageGripScale * vehGripMult * waterInfo.muMult * s.landGripRecover)
+          : Math.max(24.0, s.grip * Math.max(0.95, surf.latScale || 1.0) * Math.max(0.95, stageGripScale) * vehGripMult * s.landGripRecover);
+        vSide = vSideRaw * Math.exp(-effGrip * dt);
+      }
+
+      // Soft cap lateral slip around 38–45 deg at driving speeds
+      const absFwd = Math.abs(vFwd);
+      if (preSpd > 3.5 && absFwd > 1.0) {
+        const curSlipAbs = Math.atan2(Math.abs(vSide), absFwd);
+        const softStart = (38 * Math.PI) / 180;
+        if (curSlipAbs > softStart) {
+          const span = MAX_SLIP_RAD - softStart;
+          const cappedAngle = softStart + span * Math.tanh((curSlipAbs - softStart) / Math.max(0.01, span));
+          const maxSide = absFwd * Math.tan(Math.min(cappedAngle, MAX_SLIP_RAD - 0.004));
+          const capBlend = 1 - Math.exp(-22.0 * dt);
+          vSide += (Math.sign(vSide) * maxSide - vSide) * capBlend;
+          const hardMaxSide = absFwd * Math.tan(MAX_SLIP_RAD - 0.003);
+          if (Math.abs(vSide) > hardMaxSide) vSide = Math.sign(vSide) * hardMaxSide;
+        }
+      }
+
+      // Preserve most speed while sliding (lose only a modest tire scrub fraction)
+      const postSpd = Math.hypot(vFwd, vSide);
+      if (preSpd > 1.5 && postSpd < preSpd && absFwd > 0.5) {
+        const scrubLoss = preSpd - postSpd;
+        vFwd += Math.sign(vFwd) * scrubLoss * 0.72;
+      }
+
+      s.vel.x = vFwd * hfx + vSide * hrx;
+      s.vel.z = vFwd * hfz + vSide * hrz;
+    }
+  }
+
   // Idle hill-hold parking brake so the car stays planted at 0 km/h on normal slopes when controls are released
   // (preserves natural gravity slide on extreme steep cross-slopes where groundNormY < 0.925)
   if (!gas && !brk && !wasAirborne && touching >= 2 && s.hitStun <= 0 && _up.y >= 0.925) {
@@ -1634,11 +1910,11 @@ function stepSub(s, input, query, dt) {
       const holdDamp = Math.exp(-dt * 18.0);
       s.vel.x *= holdDamp;
       s.vel.z *= holdDamp;
-      s.angVel.y *= holdDamp;
+      s.yawRate *= holdDamp;
       if (curHorizSpd < 0.14) {
         s.vel.x = 0;
         s.vel.z = 0;
-        s.angVel.y *= Math.exp(-dt * 24.0);
+        s.yawRate *= Math.exp(-dt * 24.0);
       }
     }
   }
@@ -1656,10 +1932,11 @@ function stepSub(s, input, query, dt) {
   s.pos.y += s.vel.y * dt;
   s.pos.z = clamp(s.pos.z + s.vel.z * dt, -345, 345);
 
-  // Quaternion integration (Reference Code 1 line 94)
-  const wLen = Math.hypot(s.angVel.x, s.angVel.y, s.angVel.z);
+  // Quaternion pitch/roll integration (and full 3-axis spin integration when airborne / flipped)
+  const wyInt = isGroundedUpright ? 0 : s.angVel.y;
+  const wLen = Math.hypot(s.angVel.x, wyInt, s.angVel.z);
   if (wLen > 1e-6) {
-    qSetFromAxisAngle(_dq, s.angVel.x / wLen, s.angVel.y / wLen, s.angVel.z / wLen, wLen * dt);
+    qSetFromAxisAngle(_dq, s.angVel.x / wLen, wyInt / wLen, s.angVel.z / wLen, wLen * dt);
     qMul(_tmpQ, s.quat, _dq);
     s.quat.x = _tmpQ.x;
     s.quat.y = _tmpQ.y;
@@ -1710,17 +1987,20 @@ function stepSub(s, input, query, dt) {
   s.vy = s.vel.y;
   s.vz = s.vel.z;
   s.a = Math.atan2(_fwd.x, -_fwd.z);
+  s.heading = s.a;
   s.pitch = Math.asin(clamp(_fwd.y, -1, 1));
   s.roll = Math.atan2(_right.y, _up.y);
   s.pitchVel = s.angVel.x;
   s.rollVel = s.angVel.z;
   s.airPitchVel = s.angVel.x;
   s.airRollVel = s.angVel.z;
-  s.airYawVel = -s.angVel.y;
+  s.airYawVel = isGroundedUpright ? s.yawRate : -s.angVel.y;
 
-  const dyaw = s.a - prevA;
-  const wrappedDyaw = dyaw > Math.PI ? dyaw - Math.PI * 2 : dyaw < -Math.PI ? dyaw + Math.PI * 2 : dyaw;
-  s.yawRate = wrappedDyaw / Math.max(dt, 1e-4);
+  if (!isGroundedUpright) {
+    const dyaw = s.a - prevA;
+    const wrappedDyaw = dyaw > Math.PI ? dyaw - Math.PI * 2 : dyaw < -Math.PI ? dyaw + Math.PI * 2 : dyaw;
+    s.yawRate = wrappedDyaw / Math.max(dt, 1e-4);
+  }
 
   const fx = Math.sin(s.a), fz = -Math.cos(s.a);
   const rx = -fz, rz = fx;
@@ -1731,7 +2011,8 @@ function stepSub(s, input, query, dt) {
   s.braking = !!(brk && curFwdSpeed > 0.5 && !s.airborne);
   s.reversing = !!(brk && curFwdSpeed <= 0.5 && !s.airborne);
   s.slipAngle = Math.atan2(curLatSpeed, Math.max(1.5, Math.abs(curFwdSpeed)));
-  s.drifting = !s.airborne && Math.abs(curFwdSpeed) > 6.5 && (Math.abs(s.slipAngle) > 0.16 || Math.abs(curLatSpeed) > 2.4);
+  const curSpeedKmh = Math.hypot(s.vx, s.vz) * 3.6;
+  s.drifting = !s.airborne && curSpeedKmh >= MIN_DRIFT_SPEED_KMH && Math.abs(s.slipAngle) > 0.22 && (Math.abs(curLatSpeed) > 3.0 || s.targetGrip < 15.0);
 
   // Flip detection & resting timer for Self-Right button
   if (!s.airborne && _up.y < 0.34) {
@@ -1781,10 +2062,11 @@ function stepSub(s, input, query, dt) {
 
   // Slip, water spray & dust telemetry
   const wet = waterDepth > 0.04;
+  const latSlipTerm = curSpeedKmh >= MIN_DRIFT_SPEED_KMH ? Math.abs(curLatSpeed) / 4.2 : 0;
   s.slip = s.airborne
     ? 0
     : clamp(
-        Math.abs(curLatSpeed) / 4.2 + s.wheelSlip * 0.85 + (s.braking && Math.abs(curFwdSpeed) > 5.5 ? 0.72 * s.brakePressure : 0),
+        latSlipTerm + s.wheelSlip * 0.85 + (s.braking && Math.abs(curFwdSpeed) > 5.5 ? 0.72 * s.brakePressure : 0),
         0,
         1.5
       );

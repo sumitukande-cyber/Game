@@ -17,7 +17,17 @@ import {
 } from './textures.js';
 import { createRealisticJeep } from './jeepModel.js';
 import { loadExtraVehicles } from './vehicleLibrary.js';
-import { createVehicleState, stepVehiclePhysics, rightVehicleInPlace, WHEEL_OFFSETS, buildObstacleGrid, COM_LOCAL_Y } from './vehiclePhysics.js';
+import {
+  createVehicleState,
+  stepVehiclePhysics,
+  rightVehicleInPlace,
+  createVehiclePose,
+  captureVehiclePose,
+  interpolateVehiclePose,
+  WHEEL_OFFSETS,
+  buildObstacleGrid,
+  COM_LOCAL_Y,
+} from './vehiclePhysics.js';
 import { createCockpitInterior } from './cockpitInterior.js';
 import {
   createCollapseBody,
@@ -137,7 +147,14 @@ import {
   computeCuratedPlacements,
   buildLevelCourseSpec,
 } from './levelCourse.js';
-import { resolvePedalKind, resolvePedalInputs } from './pedalInput.js';
+import {
+  resolvePedalKind,
+  resolvePedalInputs,
+  updateDragAnchor,
+  computePointerSteerTarget,
+  stepRadialWheelDrag,
+  smoothSteerAsymmetric,
+} from './pedalInput.js';
 import { LARGE_ROCK_MIN_RADIUS } from './materialPhysics.js';
 import {
   loadGarageState,
@@ -1574,6 +1591,8 @@ function syncVehicleSpecsToQueries(){
     obbHalfL:car&&car.obbHalfL!==undefined?car.obbHalfL:undefined,
     groundClearance:car&&car.groundClearance!==undefined?car.groundClearance:undefined,
     substeps:isMobile?4:8,
+    turnRateMax:1.85,
+    slideGripMin:5.2,
   };
   Object.assign(physQuery,specFields);
   Object.assign(forestMap.physQuery,specFields);
@@ -1701,6 +1720,29 @@ const findNearestRoadPoint=(px,pz)=>{
 };
 
 const vs=createVehicleState(0,124,gnd(0,124),0);
+const FIXED_DT=1/60;
+const _prevPose=createVehiclePose();
+const _currPose=createVehiclePose();
+const _renderPose=createVehiclePose();
+const _physInput={gas:0,brk:0,steerTarget:0};
+const _roadParticleInput={
+  active:true,airborne:false,speed:0,throttle:0,braking:false,
+  slip:0,slipAngle:0,surface:'road',inWater:false,
+  carX:0,carY:0,carZ:0,fx:0,fz:-1,rx:1,rz:0,
+  wheels:_roadWheels,groundAt:null,qualityMult:1.0,
+};
+const _mbRawInput={speed:0,turnRate:0,slip:0,impact:0};
+const _mbParams={strength:0,panX:0,chroma:0,focalRadius:1.0};
+const _navInput={dt:0,visible:false,carX:0,carZ:0,fwdX:0,fwdZ:-1,targetX:0,targetZ:0,isFinal:false};
+const _trackPose={x:0,y:0,z:0,v:0,airborne:false,slip:0,slipAngle:0,braking:false,throttle:false,surface:'road'};
+let _physAcc=0,_smoothSteer=0;
+function snapPoseBuffers(){
+  _physAcc=0;
+  captureVehiclePose(_prevPose,vs);
+  captureVehiclePose(_currPose,vs);
+  captureVehiclePose(_renderPose,vs);
+}
+snapPoseBuffers();
 const mini=$('map'),mg=mini.getContext('2d');const mp=(px,pz)=>[(px+350)/700*130,(pz+350)/700*130];
 // Pre-render static minimap terrain/rivers/roads once into an offscreen bitmap (eliminates 1,500+ vector strokes/frame on Android!)
 const mapBg=document.createElement('canvas');mapBg.width=130;mapBg.height=130;
@@ -1877,6 +1919,7 @@ function toggleCameraMode(){
 const lobbyTierTag=$('lobbyTierTag'),lobbyStageName=$('lobbyStageName'),lobbyPlayBtn=$('lobbyPlayBtn'),lobbyLevelsBtn=$('lobbyLevelsBtn'),lobbyProgressVal=$('lobbyProgressVal');
 const dmgBarEl=$('dmgBar'),hitVigEl=$('hitVig'),overEl=$('over'),overTitle=$('t'),overMsg=$('m'),goBtn=$('go'),replayBtn=$('replayBtn'),allLvBtn=$('allLvBtn'),toLobbyBtn=$('toLobbyBtn'),lvlGridEl=$('lvlGrid'),timerEl=$('timer');
 const twistStatusEl=$('twistStatus'),radioBarEl=$('radioBar'),radioTextEl=$('radioText'),twistBannerEl=$('twistBanner'),stormFlashEl=$('stormFlash'),sectorBtn=$('sectorBtn'),wreckSectorBtn=$('wreckSectorBtn');
+let _lastHitVigOp='',_lastStormOp='',_lastLamp4x4=null,_lastLampBrk=null,_lastLampDmg='';
 if(radioBarEl)radioBarEl.onclick=e=>{e.stopPropagation();if(stageState&&stageState.radio)stageState.radio.ttl=0;radioBarEl.classList.add('hidden')};
 const cinemaBarsEl=$('cinemaBars'),wreckBarEl=$('wreckBar'),wreckTitleEl=$('wreckTitle'),wreckMetaEl=$('wreckMeta'),wreckRestartBtn=$('wreckRestartBtn'),wreckStagesBtn=$('wreckStagesBtn');
 function triggerGameOver(title,detail,cue='timeUp'){
@@ -1919,6 +1962,9 @@ function restoreFromSavedSector(){
   _prevCrashMode=CRASH_MODES.NONE;
   syncCinemaUi();
   clearDetachedParts();
+  snapPoseBuffers();
+  _smoothSteer=0;
+  _wasCrashCamActive=false;_prevCamCarValid=false;_driftCamDirValid=false;_visBodyRoll=0;_visBodyPitch=0;_visDriftFactor=0;
   updateDamageHud(vs.carDamage);
   if(overEl){overEl.style.display='none';overEl.classList.remove('is-gameover','is-win')}
   if(sectorBtn)sectorBtn.style.display='none';
@@ -2244,7 +2290,7 @@ function setRaceUiVisible(visible){
     if(twistStatusEl)twistStatusEl.classList.add('hidden');
     if(radioBarEl)radioBarEl.classList.add('hidden');
     if(twistBannerEl)twistBannerEl.classList.add('hidden');
-    if(stormFlashEl)stormFlashEl.style.opacity='0';
+    if(stormFlashEl&&_lastStormOp!=='0'){_lastStormOp='0';stormFlashEl.style.opacity='0';}
   }
   syncCameraModeUI();
 }
@@ -2438,11 +2484,12 @@ function reset(){
   applyVehicleVisualTuning(car,activeVehicleId,getVehicleVisuals(garageState,activeVehicleId));
   updateMissionHud();
   syncStageDirectorHud();
-  touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;fingers.clear();
+  touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;drag=null;_smoothSteer=0;fingers.clear();
   if(gasBtn)gasBtn.classList.remove('on');
   if(brkBtn)brkBtn.classList.remove('on');
+  snapPoseBuffers();
   updateBeacon();
-  if(hitVigEl)hitVigEl.style.opacity='0';
+  if(hitVigEl&&_lastHitVigOp!=='0'){_lastHitVigOp='0';hitVigEl.style.opacity='0';}
   clearDetachedParts();
   updateDamageHud(0);
   // Restore every multi-part destructible cottage & temple
@@ -2493,6 +2540,8 @@ function recoverVehicle(){
   vs.vx=0;vs.vz=0;vs.vy=0;vs.v=0;vs.roll=0;vs.pitch=0;vs.rollVel=0;vs.pitchVel=0;
   vs.airPitchVel=0;vs.airRollVel=0;vs.airYawVel=0;vs.flipped=false;vs.flipRestTimer=0;vs.airborne=false;
   missionRecoveredFlag=true;
+  snapPoseBuffers();
+  _smoothSteer=0;
   waterFX.reset();navArrow.reset();wasWet=false;
   msg=2;$('dist').textContent='Recovered to road (-5s)';
   camPos.set(vs.x-Math.sin(heading)*10,vs.y+5,vs.z+Math.cos(heading)*10);
@@ -2763,10 +2812,27 @@ goBtn.onclick=()=>{
   }
 };
 const wh=$('wheel');
+const STEER_DRAG_PX=82;
+const WHEEL_LOCK_DEG=120;
 const sx=t=>tall?t.clientY:t.clientX,sy=t=>tall?innerWidth-t.clientX:t.clientY,width=()=>tall?innerHeight:innerWidth;
+let _lastGasOn=false,_lastBrkOn=false;
 function ensurePedalRects(){
   if(!cachedGasRect||cachedGasRect.width<=0)cachedGasRect=gasBtn?gasBtn.getBoundingClientRect():null;
   if(!cachedBrkRect||cachedBrkRect.width<=0)cachedBrkRect=brkBtn?brkBtn.getBoundingClientRect():null;
+  if(!cachedWhRect||cachedWhRect.width<=0)cachedWhRect=wheelEl?wheelEl.getBoundingClientRect():null;
+}
+function isInsideWheelRect(cx,cy,pad=20){
+  ensurePedalRects();
+  if(!cachedWhRect||cachedWhRect.width<=0)return false;
+  return cx>=cachedWhRect.left-pad&&cx<=cachedWhRect.right+pad&&cy>=cachedWhRect.top-pad&&cy<=cachedWhRect.bottom+pad;
+}
+function getWheelCenterStage(){
+  ensurePedalRects();
+  const r=cachedWhRect;
+  if(!r||r.width<=0)return{x:width()-110,y:(tall?innerWidth:innerHeight)-98};
+  const midX=r.left+r.width*0.5;
+  const midY=r.top+r.height*0.5;
+  return tall?{x:midY,y:innerWidth-midX}:{x:midX,y:midY};
 }
 function hitPedalKind(cx,cy,pad=26){
   ensurePedalRects();
@@ -2778,18 +2844,53 @@ function update(){
   drag=res.steerDrag;
   brk=res.brk;
   gas=res.gas;
-  if(gasBtn)gasBtn.classList.toggle('on',!!gas);
-  if(brkBtn)brkBtn.classList.toggle('on',!!brk);
+  const gOn=!!gas,bOn=!!brk;
+  if(gasBtn&&gOn!==_lastGasOn){_lastGasOn=gOn;gasBtn.classList.toggle('on',gOn);}
+  if(brkBtn&&bOn!==_lastBrkOn){_lastBrkOn=bOn;brkBtn.classList.toggle('on',bOn);}
 }
-const angle=t=>{
-  if(!cachedWhRect||cachedWhRect.width<=0)cachedWhRect=wh.getBoundingClientRect();
-  return Math.atan2(t.clientY-cachedWhRect.top-cachedWhRect.height/2,t.clientX-cachedWhRect.left-cachedWhRect.width/2)*180/Math.PI;
-};
-const down=(id,t,forcedKind=null)=>{
+function updateControlState(dt){
+  let steerFinger=null;
+  for(const f of fingers.values()){
+    if(f.kind==='steer')steerFinger=f;
+  }
+  let rawTarget=R-L;
+  if(steerFinger){
+    if(steerFinger.mode==='wheel'){
+      steerFinger.steerTarget=stepRadialWheelDrag(
+        steerFinger,
+        steerFinger.x,
+        steerFinger.y,
+        WHEEL_LOCK_DEG,
+        20,
+        STEER_DRAG_PX,
+        0.05
+      );
+    }else{
+      steerFinger.anchorX=updateDragAnchor(steerFinger.anchorX,steerFinger.x,STEER_DRAG_PX);
+      steerFinger.steerTarget=computePointerSteerTarget(steerFinger.anchorX,steerFinger.x,STEER_DRAG_PX,0.05,1.18);
+    }
+    rawTarget=steerFinger.steerTarget;
+    drag=rawTarget;
+  }else if(drag!==null){
+    drag=null;
+  }
+  const activeTarget=run&&!wrecked?rawTarget:0;
+  _smoothSteer=smoothSteerAsymmetric(_smoothSteer,activeTarget,dt,9.5,12.5);
+  return _smoothSteer;
+}
+function clearAllInputs(){
+  lobbyDrag=null;
+  fingers.clear();
+  touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;
+  drag=null;
+  _smoothSteer=0;
+  update();
+}
+const down=(id,e,forcedKind=null)=>{
   if(inLobby){
-    const tgt=t&&t.target;
+    const tgt=e&&e.target;
     if(tgt&&tgt.closest&&tgt.closest('#garagePanel,#garageTopBar,#lobbyTop,#lobbyDock'))return;
-    lobbyDrag={id,lastX:sx(t),lastY:sy(t)};
+    lobbyDrag={id,lastX:sx(e),lastY:sy(e)};
     audio.unlock();
     return;
   }
@@ -2798,101 +2899,125 @@ const down=(id,t,forcedKind=null)=>{
     return;
   }
   if(!run||wrecked)return;
-  const x=sx(t);
-  let kind=forcedKind||hitPedalKind(t.clientX,t.clientY,26);
-  if(kind==='none'&&x>width()*0.48)kind='steer';
+  const x=sx(e),y=sy(e);
+  const onWheel=!forcedKind&&isInsideWheelRect(e.clientX,e.clientY,22);
+  let kind=forcedKind||(onWheel?'steer':hitPedalKind(e.clientX,e.clientY,26));
+  if(kind==='none'&&x>width()*0.42)kind='steer';
   if(kind==='none')return;
-  // Commit control + visual state synchronously FIRST before touching audio/fullscreen
-  fingers.set(id,{kind,x,cx:t.clientX,cy:t.clientY,turn:vs.st*180,ang:kind==='steer'?angle(t):0});
+  if(kind==='steer'){
+    // Allow only one active steering pointer at a time so stale fingers never lock steering
+    for(const[fid,ff]of fingers){
+      if(ff.kind==='steer')fingers.delete(fid);
+    }
+    if(onWheel){
+      const wc=getWheelCenterStage();
+      const rx=x-wc.x,ry=y-wc.y;
+      const dist=Math.hypot(rx,ry);
+      const hasAng=dist>=20;
+      const lastAng=hasAng?Math.atan2(ry,rx)*(180/Math.PI):0;
+      fingers.set(id,{
+        kind:'steer',
+        mode:'wheel',
+        x,y,cx:wc.x,cy:wc.y,
+        lastX:x,lastAng,hasAng,
+        wheelDeg:_smoothSteer*WHEEL_LOCK_DEG,
+        steerTarget:_smoothSteer,
+      });
+    }else{
+      const initAnchor=x-_smoothSteer*STEER_DRAG_PX;
+      fingers.set(id,{
+        kind:'steer',
+        mode:'drag',
+        x,y,cx:e.clientX,cy:e.clientY,
+        anchorX:initAnchor,
+        steerTarget:_smoothSteer,
+      });
+    }
+  }else{
+    fingers.set(id,{kind,x,y,cx:e.clientX,cy:e.clientY});
+  }
   update();
   audio.unlock();
 };
-const move=(id,t)=>{
+const move=(id,e)=>{
   if(inLobby&&lobbyDrag&&lobbyDrag.id===id){
-    const cx=sx(t),cy=sy(t);
+    const cx=sx(e),cy=sy(e);
     lobbyTargetAngle-=(cx-lobbyDrag.lastX)*0.0085;
     lobbyPitch=clamp(lobbyPitch+(cy-lobbyDrag.lastY)*0.0035,0.08,0.52);
     lobbyDrag.lastX=cx;lobbyDrag.lastY=cy;
     return;
   }
   if(!run)return;
-  let f=fingers.get(id);
+  const f=fingers.get(id);
   if(!f)return;
-  f.x=sx(t);f.cx=t.clientX;f.cy=t.clientY;
-  if(f.kind==='steer'){
-    const n=angle(t),d=((n-f.ang+540)%360)-180;f.ang=n;f.turn=clamp(f.turn+d,-180,180);
-  }else if(f.kind==='gas'||f.kind==='brk'){
-    const pk=hitPedalKind(t.clientX,t.clientY,24);
-    if(pk==='gas'||pk==='brk')f.kind=pk;
+  // Pointer move only stores coordinates; steering/pedal state is sampled once per game loop frame
+  f.x=sx(e);f.y=sy(e);
+  if(f.kind==='gas'||f.kind==='brk'){
+    f.cx=e.clientX;f.cy=e.clientY;
+    const pk=hitPedalKind(e.clientX,e.clientY,24);
+    if((pk==='gas'||pk==='brk')&&pk!==f.kind){f.kind=pk;update();}
   }
-  update();
 };
 const up=id=>{
   if(lobbyDrag&&lobbyDrag.id===id)lobbyDrag=null;
   if(fingers.delete(id))update();
 };
 const ignoreTarget=t=>!t||!t.closest||t.closest('#over')||t.closest('#wreckBar')||t.closest('.hBtn')||t.closest('#hud')||t.closest('#lobbyDock')||t.closest('#lobbyBrand')||t.closest('#lobbyTopRight')||t.closest('#garagePanel')||t.closest('#garageTopBar')||t.closest('#selfRightBar')||t.closest('#splashScreen');
-const touchKey=t=>'t:'+t.identifier;
-const onPedalTouchStart=forcedKind=>e=>{
-  if(e.cancelable)e.preventDefault();
-  e.stopPropagation();
-  for(const t of e.changedTouches)down(touchKey(t),t,forcedKind);
-};
-if(gasBtn)gasBtn.addEventListener('touchstart',onPedalTouchStart('gas'),{passive:false});
-if(brkBtn)brkBtn.addEventListener('touchstart',onPedalTouchStart('brk'),{passive:false});
-const eachDown=fn=>e=>{
-  if(ignoreTarget(e.target))return;
-  if(e.cancelable)e.preventDefault();
-  for(const t of e.changedTouches){
-    const k=touchKey(t);
-    if(!fingers.has(k))fn(k,t,null);
-  }
-};
-const eachEnd=fn=>e=>{
-  let any=false;
-  for(const t of e.changedTouches){
-    const k=touchKey(t);
-    if(fingers.has(k)||(lobbyDrag&&lobbyDrag.id===k)){any=true;fn(k,t)}
-  }
-  if(any&&e.cancelable)e.preventDefault();
-};
-const eachMove=fn=>e=>{
-  if(!inLobby&&!run)return;
-  let any=false;
-  for(const t of e.changedTouches){
-    const k=touchKey(t);
-    if(fingers.has(k)||(lobbyDrag&&lobbyDrag.id===k)){
-      any=true;fn(k,t);
-    }
-  }
-  if(any&&e.cancelable)e.preventDefault();
-};
-stage.addEventListener('touchstart',eachDown(down),{passive:false});
-window.addEventListener('touchmove',eachMove(move),{passive:false});
-for(const n of['touchend','touchcancel'])window.addEventListener(n,eachEnd(up),{passive:false});
-// Unified pointer support for mouse / stylus / external controllers (non-touch pointers never duplicate TouchEvents)
 const ptrKey=e=>'p:'+e.pointerId;
+const tryCapture=(el,pointerId)=>{try{if(el&&el.setPointerCapture)el.setPointerCapture(pointerId)}catch(_){}};
+const tryRelease=(el,pointerId)=>{try{if(el&&el.hasPointerCapture&&el.hasPointerCapture(pointerId))el.releasePointerCapture(pointerId)}catch(_){}};
 const onPedalPointerDown=forcedKind=>e=>{
-  if(e.pointerType==='touch')return;
   if(e.cancelable)e.preventDefault();
   e.stopPropagation();
+  tryCapture(e.currentTarget,e.pointerId);
   down(ptrKey(e),e,forcedKind);
 };
-if(gasBtn)gasBtn.addEventListener('pointerdown',onPedalPointerDown('gas'));
-if(brkBtn)brkBtn.addEventListener('pointerdown',onPedalPointerDown('brk'));
+const onPedalPointerMove=e=>{
+  const k=ptrKey(e);
+  if(!fingers.has(k))return;
+  if(e.cancelable)e.preventDefault();
+  move(k,e);
+};
+const onPedalPointerUp=e=>{
+  tryRelease(e.currentTarget,e.pointerId);
+  up(ptrKey(e));
+};
+if(gasBtn){
+  gasBtn.addEventListener('pointerdown',onPedalPointerDown('gas'));
+  gasBtn.addEventListener('pointermove',onPedalPointerMove);
+  gasBtn.addEventListener('pointerup',onPedalPointerUp);
+  gasBtn.addEventListener('pointercancel',onPedalPointerUp);
+  gasBtn.addEventListener('lostpointercapture',e=>up(ptrKey(e)));
+}
+if(brkBtn){
+  brkBtn.addEventListener('pointerdown',onPedalPointerDown('brk'));
+  brkBtn.addEventListener('pointermove',onPedalPointerMove);
+  brkBtn.addEventListener('pointerup',onPedalPointerUp);
+  brkBtn.addEventListener('pointercancel',onPedalPointerUp);
+  brkBtn.addEventListener('lostpointercapture',e=>up(ptrKey(e)));
+}
 stage.addEventListener('pointerdown',e=>{
-  if(e.pointerType==='touch'||ignoreTarget(e.target))return;
+  if(ignoreTarget(e.target))return;
+  if(e.cancelable)e.preventDefault();
+  tryCapture(stage,e.pointerId);
   down(ptrKey(e),e,null);
 });
-window.addEventListener('pointermove',e=>{
-  if(e.pointerType==='touch')return;
-  if(e.buttons===0&&!fingers.has(ptrKey(e))&&!(lobbyDrag&&lobbyDrag.id===ptrKey(e)))return;
-  move(ptrKey(e),e);
+stage.addEventListener('pointermove',e=>{
+  const k=ptrKey(e);
+  if(!fingers.has(k)&&!(lobbyDrag&&lobbyDrag.id===k))return;
+  if(e.cancelable)e.preventDefault();
+  move(k,e);
 });
 for(const n of['pointerup','pointercancel']){
-  window.addEventListener(n,e=>{if(e.pointerType!=='touch')up(ptrKey(e))});
+  stage.addEventListener(n,e=>{
+    tryRelease(stage,e.pointerId);
+    up(ptrKey(e));
+  });
+  window.addEventListener(n,e=>up(ptrKey(e)));
 }
-addEventListener('blur',()=>{lobbyDrag=null;fingers.clear();touchGas=touchBrk=keyGas=keyBrk=gas=brk=L=R=0;update()});
+stage.addEventListener('lostpointercapture',e=>up(ptrKey(e)));
+addEventListener('blur',clearAllInputs);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearAllInputs();});
 stage.oncontextmenu=e=>e.preventDefault();
 const key=on=>e=>{
   const k=e.key;
@@ -3001,7 +3126,7 @@ function loop(now=performance.now()){
    else frameId=requestAnimationFrame(loop);
    return;
  }
- const steerTarget=run&&!wrecked?(drag!==null?drag:R-L):0;
+ const steerTarget=updateControlState(simDt);
  msg-=realDt;
  if(run&&!wrecked&&!levelComplete&&!timeUp){
    const curWaterD=activeWaterDepth(vs.x,vs.z);
@@ -3046,6 +3171,7 @@ function loop(now=performance.now()){
      vs.quat.x=0;vs.quat.y=Math.sin(-vs.a*0.5);vs.quat.z=0;vs.quat.w=Math.cos(-vs.a*0.5);
      camPos.set(vs.x-wfx*10,vs.y+5,vs.z-wfz*10);
      _lookTarget.set(vs.x+wfx*5.2,vs.y+1.55,vs.z+wfz*5.2);
+     snapPoseBuffers();
      _driftCamDirValid=false;
      impactFlash=Math.max(impactFlash,0.45);
      drawMap(true,now);
@@ -3073,7 +3199,21 @@ function loop(now=performance.now()){
    if(preFail.failed&&preFail.code!=='wrecked'){
      triggerGameOver(preFail.title,preFail.detail,preFail.code==='time_up'?'timeUp':'crash');
    }
-   if(!timeUp)stepVehiclePhysics(vs,{gas,brk,steerTarget},pqNow,simDt);
+   if(!timeUp){
+     _physInput.gas=gas;
+     _physInput.brk=brk;
+     _physInput.steerTarget=steerTarget;
+     _physAcc=Math.min(_physAcc+simDt,FIXED_DT*4);
+     while(_physAcc>=FIXED_DT){
+       captureVehiclePose(_prevPose,vs);
+       stepVehiclePhysics(vs,_physInput,pqNow,FIXED_DT);
+       captureVehiclePose(_currPose,vs);
+       _physAcc-=FIXED_DT;
+     }
+     interpolateVehiclePose(_renderPose,_prevPose,_currPose,_physAcc/FIXED_DT);
+   }else{
+     snapPoseBuffers();
+   }
    // Keep the sun shadow box centred on the car
    if(sun.castShadow){
      ren.shadowMap.autoUpdate=true;
@@ -3240,8 +3380,18 @@ function loop(now=performance.now()){
    // Decelerate and come to a complete halt at the crash spot within <= 10.0 seconds even on steep slopes
    const wreckStopped=applyWreckStopControl(vs,crashDirector.totalWreckElapsed,realDt);
    if(!wreckStopped||vs.airborne){
-     stepVehiclePhysics(vs,{gas:0,brk:1,steerTarget:0},activePhysQuery(),simDt);
-     applyWreckStopControl(vs,crashDirector.totalWreckElapsed,realDt);
+     _physInput.gas=0;_physInput.brk=1;_physInput.steerTarget=0;
+     _physAcc=Math.min(_physAcc+simDt,FIXED_DT*4);
+     while(_physAcc>=FIXED_DT){
+       captureVehiclePose(_prevPose,vs);
+       stepVehiclePhysics(vs,_physInput,activePhysQuery(),FIXED_DT);
+       applyWreckStopControl(vs,crashDirector.totalWreckElapsed,FIXED_DT);
+       captureVehiclePose(_currPose,vs);
+       _physAcc-=FIXED_DT;
+     }
+     interpolateVehiclePose(_renderPose,_prevPose,_currPose,_physAcc/FIXED_DT);
+   }else{
+     snapPoseBuffers();
    }
  }
  let detachedThisFrame=0;
@@ -3390,9 +3540,10 @@ function loop(now=performance.now()){
      }
    }
  }
- const wDeg=Math.round((drag!==null?drag:vs.st)*180);
+ const rp=_renderPose;
+ const wDeg=Math.round((run&&!wrecked?steerTarget:rp.st)*WHEEL_LOCK_DEG);
  if(wDeg!==_lastWheelDeg){_lastWheelDeg=wDeg;wh.style.transform='rotate('+wDeg+'deg)';}
- const fx=Math.sin(vs.a),fz=-Math.cos(vs.a),rx=-fz,rz=fx;
+ const fx=Math.sin(rp.a),fz=-Math.cos(rp.a),rx=-fz,rz=fx;
 
  // Sync realistic composite 4x4 jeep, articulated damage panels, windshield cracks (static, no live pulsing)
  const dv=computeDamageVisualState(vs.carDamage||0,vs.damageSide||0,0,vs.zoneDamage);
@@ -3400,17 +3551,18 @@ function loop(now=performance.now()){
  if(hitVigEl){
    hitVigAmt*=Math.exp(-realDt*3.2);
    const baseVig=!wrecked&&dv.dmg>0.72?(dv.dmg-0.72)*0.55:0;
-   hitVigEl.style.opacity=Math.min(0.95,Math.max(hitVigAmt,baseVig)).toFixed(3);
+   const hitOp=Math.min(0.95,Math.max(hitVigAmt,baseVig)).toFixed(3);
+   if(hitOp!==_lastHitVigOp){_lastHitVigOp=hitOp;hitVigEl.style.opacity=hitOp;}
  }
- car.root.position.set(vs.pos.x,vs.pos.y,vs.pos.z);
- car.root.quaternion.set(vs.quat.x,vs.quat.y,vs.quat.z,vs.quat.w);
+ car.root.position.set(rp.pos.x,rp.pos.y,rp.pos.z);
+ car.root.quaternion.set(rp.quat.x,rp.quat.y,rp.quat.z,rp.quat.w);
  car.body.position.y=car.bodyRestY-COM_LOCAL_Y+(car.liftOffsetY||0)-dv.chassisDropY;
  {
    const vMassRatio=clamp((activeVehicleSpecs.massKg||1850)/1850,0.75,1.85);
    const leanScale=0.80+(vMassRatio-0.75)*0.48;
    const airDamp=vs.airborne?0.12:1.0;
-   const wantVisRoll=clamp(-(vs.latAccel||0)*0.0044-(vs.slipAngle||0)*0.115,-0.12,0.12)*leanScale*airDamp;
-   const wantVisPitch=clamp((vs.longAccel||0)*0.0036,-0.065,0.065)*leanScale*airDamp;
+   const wantVisRoll=clamp(-(rp.latAccel||0)*0.0044-(rp.slipAngle||0)*0.115,-0.12,0.12)*leanScale*airDamp;
+   const wantVisPitch=clamp((rp.longAccel||0)*0.0036,-0.065,0.065)*leanScale*airDamp;
    const bodyDampRate=clamp(9.2/Math.pow(vMassRatio,0.45),5.2,11.2);
    const bodyLerp=1-Math.exp(-realDt*bodyDampRate);
    _visBodyRoll+=(wantVisRoll-_visBodyRoll)*bodyLerp;
@@ -3435,55 +3587,55 @@ function loop(now=performance.now()){
    else car.paintMat.color.setHex(car.baseColorHex).multiplyScalar(sc);
  }
  // Fully still world: hood smoke/fire particle bursts disabled
- for(const key of['FL','FR','RL','RR']){
+ for(let wi=0;wi<4;wi++){
+   const key=_roadWheelKeys[wi];
    const w=car.wheels[key];
-   w.mount.position.y=(w.baseY-COM_LOCAL_Y)+vs.wheelY[key];
-   w.mount.rotation.z=(key==='FL'||key==='RL'?-1:1)*dv.wheelCamber*(key==='FL'||key==='FR'?1:0.55);
-   w.spinGroup.rotation.x=-vs.wheelSpin;
-   if(key==='FL'||key==='FR')w.steerPivot.rotation.y=vs.wheelSteerRad;
+   w.mount.position.y=(w.baseY-COM_LOCAL_Y)+rp.wheelY[key];
+   w.mount.rotation.z=(wi===0||wi===2?-1:1)*dv.wheelCamber*(wi<2?1:0.55);
+   w.spinGroup.rotation.x=-rp.wheelSpin;
+   if(wi<2)w.steerPivot.rotation.y=rp.wheelSteerRad;
  }
  if(car.axles){
-   const fY=(vs.wheelY.FL+vs.wheelY.FR)*0.5,rY=(vs.wheelY.RL+vs.wheelY.RR)*0.5;
+   const fY=(rp.wheelY.FL+rp.wheelY.FR)*0.5,rY=(rp.wheelY.RL+rp.wheelY.RR)*0.5;
    car.axles.front.position.y=0.52-COM_LOCAL_Y+fY;
-   car.axles.front.rotation.z=Math.atan2(vs.wheelY.FR-vs.wheelY.FL,1.96);
+   car.axles.front.rotation.z=Math.atan2(rp.wheelY.FR-rp.wheelY.FL,1.96);
    car.axles.rear.position.y=0.52-COM_LOCAL_Y+rY;
-   car.axles.rear.rotation.z=Math.atan2(vs.wheelY.RR-vs.wheelY.RL,1.96);
+   car.axles.rear.rotation.z=Math.atan2(rp.wheelY.RR-rp.wheelY.RL,1.96);
  }
- car.antennaPivot.rotation.x=-vs.antZ;
- car.antennaPivot.rotation.z=-vs.antX;
+ car.antennaPivot.rotation.x=-rp.antZ;
+ car.antennaPivot.rotation.z=-rp.antX;
  car.brakeLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.braking?2.6:0.45;
  car.reverseLightMat.emissiveIntensity=dv.isWrecked?0.0:vs.reversing?2.2:0.0;
 
  // Grounded chassis contact shadow & 4 individual tyre contact AO patches so car never floats
  {
-   const cgY=activeHAt(vs.x,vs.z);
-   const airGap=Math.max(0,vs.y-cgY);
+   const cgY=activeHAt(rp.x,rp.z);
+   const airGap=Math.max(0,rp.y-cgY);
    const cgFade=Math.exp(-airGap*0.85);
    jeepAO.visible=cgFade>0.03;
    if(jeepAO.visible){
-     const hx=activeHAt(vs.x+1.2,vs.z)-activeHAt(vs.x-1.2,vs.z);
-     const hz=activeHAt(vs.x,vs.z+1.2)-activeHAt(vs.x,vs.z-1.2);
+     const hx=activeHAt(rp.x+1.2,rp.z)-activeHAt(rp.x-1.2,rp.z);
+     const hz=activeHAt(rp.x,rp.z+1.2)-activeHAt(rp.x,rp.z-1.2);
      _aoNrm.set(-hx,2.4,-hz).normalize();
-     jeepAO.position.set(vs.x,cgY+0.045,vs.z);
+     jeepAO.position.set(rp.x,cgY+0.045,rp.z);
      _aoQuat.setFromUnitVectors(_aoUp,_aoNrm);
-     _aoYawQuat.setFromAxisAngle(_aoUp,vs.a);
+     _aoYawQuat.setFromAxisAngle(_aoUp,rp.a);
      jeepAO.quaternion.copy(_aoQuat).multiply(_aoYawQuat);
      const vScale=car.visualScale||1.0;
      const scPad=1+Math.min(0.45,airGap*0.25);
      jeepAO.scale.set(3.15*vScale*scPad,1,5.15*vScale*scPad);
      jeepAOMat.opacity=0.52*cgFade;
    }
-   const wKeys=['FL','FR','RL','RR'];
    for(let wi=0;wi<4;wi++){
-     const wKey=wKeys[wi];
+     const wKey=_roadWheelKeys[wi];
      const wo=WHEEL_OFFSETS[wKey];
      const wObj=car.wheels&&car.wheels[wKey];
-     const wxBase=wObj?wObj.mount.position.x:wo.x;
-     const wzBase=wObj?wObj.mount.position.z:wo.z;
-     const wx=vs.x+rx*wxBase-fx*wzBase;
-     const wz=vs.z+rz*wxBase-fz*wzBase;
+     const wxBase=wObj?wObj.mount.position.x:wo.right;
+     const wzBase=wObj?wObj.mount.position.z:-wo.fwd;
+     const wx=rp.x+rx*wxBase-fx*wzBase;
+     const wz=rp.z+rz*wxBase-fz*wzBase;
      const wgY=activeHAt(wx,wz);
-     const wLift=Math.max(0,(vs.y+(vs.wheelY?vs.wheelY[wKey]:0))-wgY);
+     const wLift=Math.max(0,(rp.y+rp.wheelY[wKey])-wgY);
      const wFade=Math.exp(-wLift*2.2);
      const wao=wheelAOs[wi];
      wao.m.visible=wFade>0.04;
@@ -3493,7 +3645,7 @@ function loop(now=performance.now()){
        _aoNrm.set(-whx,1.0,-whz).normalize();
        wao.m.position.set(wx,wgY+0.055,wz);
        _aoQuat.setFromUnitVectors(_aoUp,_aoNrm);
-       const stYaw=vs.a+(wi<2?(vs.wheelSteerRad||0):0);
+       const stYaw=rp.a+(wi<2?(rp.wheelSteerRad||0):0);
        _aoYawQuat.setFromAxisAngle(_aoUp,stYaw);
        wao.m.quaternion.copy(_aoQuat).multiply(_aoYawQuat);
        wao.m.scale.set(0.76*(car.visualScale||1.0),1,1.10*(car.visualScale||1.0));
@@ -3505,30 +3657,33 @@ function loop(now=performance.now()){
  // Live 2D top navigation arrow pointing toward next checkpoint with live metre distance
  const navCp=currentLevel&&currentLevel.checkpoints[cpIndex];
  const showNavArrow=run&&!inLobby&&!levelComplete&&!timeUp&&!wrecked&&Boolean(navCp);
- navArrow.update({
-   dt:realDt,
-   visible:showNavArrow,
-   carX:vs.x,
-   carZ:vs.z,
-   fwdX:fx,
-   fwdZ:fz,
-   targetX:navCp?navCp.x:0,
-   targetZ:navCp?navCp.z:0,
-   isFinal:Boolean(navCp&&cpIndex===currentLevel.checkpoints.length-1),
- });
+ _navInput.dt=realDt;
+ _navInput.visible=showNavArrow;
+ _navInput.carX=rp.x;
+ _navInput.carZ=rp.z;
+ _navInput.fwdX=fx;
+ _navInput.fwdZ=fz;
+ _navInput.targetX=navCp?navCp.x:0;
+ _navInput.targetZ=navCp?navCp.z:0;
+ _navInput.isFinal=Boolean(navCp&&cpIndex===currentLevel.checkpoints.length-1);
+ navArrow.update(_navInput);
 
- // Persistent 4-wheel tire scratching & skid marks across road, grass, mud, and snow
- if(run)tracks.update(vs,fx,fz,rx,rz,activePhysQuery());
+ // Persistent 4-wheel tire scratching & skid marks across road, grass, mud, and snow (faded by slipAngle)
+ if(run){
+   _trackPose.x=rp.x;_trackPose.y=rp.y;_trackPose.z=rp.z;_trackPose.v=rp.v;
+   _trackPose.airborne=vs.airborne;_trackPose.slip=vs.slip;_trackPose.slipAngle=rp.slipAngle;
+   _trackPose.braking=vs.braking;_trackPose.throttle=vs.throttle;_trackPose.surface=vs.surface;
+   tracks.update(_trackPose,fx,fz,rx,rz,activePhysQuery());
+ }
 
  // Water splashes, circular entry waves & spreading V-wake via WaterFX + water audio
- const curDepth=activeWaterDepth(vs.x,vs.z);
+ const curDepth=activeWaterDepth(rp.x,rp.z);
  const curWaterY=activeWaterY();
- const curWaterObj=activeWaterRef();
  const isWet=curDepth>0.04;
- const isInWater=isWet&&(!vs.airborne||vs.y<=curWaterY+0.15);
- const absSpd=Math.abs(vs.v);
+ const isInWater=isWet&&(!vs.airborne||rp.y<=curWaterY+0.15);
+ const absSpd=Math.abs(rp.v);
  waterFX.waterY=curWaterY;
- _jeepVel.set(vs.vx,vs.vy,vs.vz);
+ _jeepVel.set(rp.vx,rp.vy,rp.vz);
  waterFX.update(simDt,car.root,_jeepVel,isInWater);
  if(run&&vs.waterEntryImpact>0.08){
    const imp=clamp(vs.waterEntryImpact,0.18,1.7);
@@ -3550,7 +3705,7 @@ function loop(now=performance.now()){
    car.setEnvironmentState(carWetness,carMud);
  }
 
- // Rear-tire road particles (dust plumes + ballistic dirt/gravel/mud/snow/water clods thrown backward)
+ // Rear-tire road particles (dust/smoke plumes fading in with slipAngle + ballistic clods)
  if(run&&!inLobby&&!levelComplete&&!timeUp){
    for(let wi=0;wi<4;wi++){
      const wKey=_roadWheelKeys[wi];
@@ -3558,29 +3713,31 @@ function loop(now=performance.now()){
      const wObj=car.wheels&&car.wheels[wKey];
      const wxBase=wObj?wObj.mount.position.x:(wo?wo.right:0);
      const wzBase=wObj?wObj.mount.position.z:(wo?-wo.fwd:0);
-     const wx=vs.x+rx*wxBase-fx*wzBase;
-     const wz=vs.z+rz*wxBase-fz*wzBase;
+     const wx=rp.x+rx*wxBase-fx*wzBase;
+     const wz=rp.z+rz*wxBase-fz*wzBase;
      _roadWheels[wi].x=wx;
      _roadWheels[wi].z=wz;
      _roadWheels[wi].y=activeGnd(wx,wz);
    }
-   emitRoadParticles(roadParticleState,simDt,{
-     active:true,
-     airborne:Boolean(vs.airborne),
-     speed:vs.v,
-     throttle:vs.throttle,
-     braking:Boolean(vs.braking),
-     slip:vs.slip,
-     surface:vs.surface||activePhysQuery().surfaceAt(vs.x,vs.z,vs.y),
-     inWater:isInWater,
-     carX:vs.x,
-     carY:vs.y,
-     carZ:vs.z,
-     fx,fz,rx,rz,
-     wheels:_roadWheels,
-     groundAt:activeGnd,
-     qualityMult:_roadQualityMult[qualityPreset]||1.0,
-   },roadParticles.spawn);
+   _roadParticleInput.active=true;
+   _roadParticleInput.airborne=Boolean(vs.airborne);
+   _roadParticleInput.speed=rp.v;
+   _roadParticleInput.throttle=vs.throttle;
+   _roadParticleInput.braking=Boolean(vs.braking);
+   _roadParticleInput.slip=vs.slip;
+   _roadParticleInput.slipAngle=rp.slipAngle;
+   _roadParticleInput.surface=vs.surface||activePhysQuery().surfaceAt(rp.x,rp.z,rp.y);
+   _roadParticleInput.inWater=isInWater;
+   _roadParticleInput.carX=rp.x;
+   _roadParticleInput.carY=rp.y;
+   _roadParticleInput.carZ=rp.z;
+   _roadParticleInput.fx=fx;
+   _roadParticleInput.fz=fz;
+   _roadParticleInput.rx=rx;
+   _roadParticleInput.rz=rz;
+   _roadParticleInput.groundAt=activeGnd;
+   _roadParticleInput.qualityMult=_roadQualityMult[qualityPreset]||1.0;
+   emitRoadParticles(roadParticleState,simDt,_roadParticleInput,roadParticles.spawn);
  }
  roadParticles.update(simDt,activeGnd);
 
@@ -3601,17 +3758,17 @@ function loop(now=performance.now()){
    cam.lookAt(vs.x,vs.y+(garageOpen?0.52:1.32),vs.z);
    if(Math.abs(cam.fov-50)>0.1){cam.fov+=(50-cam.fov)*(1-Math.exp(-realDt*4));cam.updateProjectionMatrix()}
  }else{
-   _smoothCamSpd+=(Math.abs(vs.v)-_smoothCamSpd)*(1-Math.exp(-realDt*3.5));
+   _smoothCamSpd+=(Math.abs(rp.v)-_smoothCamSpd)*(1-Math.exp(-realDt*3.5));
    // Velocity-blended drift camera: tracks travel direction during sideways slides so drift tail-out motion reads clearly
-   const velHoriz=Math.hypot(vs.vx||0,vs.vz||0);
-   const absSlip=Math.abs(vs.slipAngle||0);
+   const velHoriz=Math.hypot(rp.vx||0,rp.vz||0);
+   const absSlip=Math.abs(rp.slipAngle||0);
    const driftTarget=(!vs.airborne&&!vs.reversing&&velHoriz>4.5)
      ?clamp((absSlip-0.06)/0.28,0,1)
      :0;
    _visDriftFactor+=(driftTarget-_visDriftFactor)*(1-Math.exp(-realDt*(driftTarget>_visDriftFactor?7.0:4.0)));
    let wantDirX=fx,wantDirZ=fz;
    if(!vs.airborne&&!vs.reversing&&velHoriz>4.0){
-     const vxN=(vs.vx||0)/velHoriz,vzN=(vs.vz||0)/velHoriz;
+     const vxN=(rp.vx||0)/velHoriz,vzN=(rp.vz||0)/velHoriz;
      const align=vxN*fx+vzN*fz;
      if(align>0.15){
        const velBlend=clamp(0.18+_visDriftFactor*0.46,0,0.64);
@@ -3624,7 +3781,7 @@ function loop(now=performance.now()){
    if(!_driftCamDirValid){
      _driftCamDirX=wantDirX;_driftCamDirZ=wantDirZ;_driftCamDirValid=true;
    }else{
-     const dirRate=clamp(7.4-_visDriftFactor*2.8,4.0,7.8);
+     const dirRate=clamp(6.8-_visDriftFactor*2.4,3.8,7.2);
      const dirLerp=1-Math.exp(-realDt*dirRate);
      _driftCamDirX+=(wantDirX-_driftCamDirX)*dirLerp;
      _driftCamDirZ+=(wantDirZ-_driftCamDirZ)*dirLerp;
@@ -3633,25 +3790,24 @@ function loop(now=performance.now()){
    }
    const chaseWantFov=55+Math.min(7.5,_smoothCamSpd*0.22)+_visDriftFactor*2.0;
    const pullback=9.8+Math.min(2.2,_smoothCamSpd*0.065)+(vs.airborne?1.0:0)+_visDriftFactor*0.75;
-   _chasePose.camX=vs.x-_driftCamDirX*pullback;
-   _chasePose.camY=vs.y+4.65+vs.sus*0.32+(vs.airborne?0.55:0)+_visDriftFactor*0.22;
-   _chasePose.camZ=vs.z-_driftCamDirZ*pullback;
+   _chasePose.camX=rp.x-_driftCamDirX*pullback;
+   _chasePose.camY=rp.y+4.65+rp.sus*0.32+(vs.airborne?0.55:0)+_visDriftFactor*0.22;
+   _chasePose.camZ=rp.z-_driftCamDirZ*pullback;
    // Multi-point ray clearance keeps chase camera from EVER clipping through hills/crests
-   const midG1=activeHAt(mix(vs.x,_chasePose.camX,0.4),mix(vs.z,_chasePose.camZ,0.4))+2.0;
-   const midG2=activeHAt(mix(vs.x,_chasePose.camX,0.75),mix(vs.z,_chasePose.camZ,0.75))+2.2;
+   const midG1=activeHAt(mix(rp.x,_chasePose.camX,0.4),mix(rp.z,_chasePose.camZ,0.4))+2.0;
+   const midG2=activeHAt(mix(rp.x,_chasePose.camX,0.75),mix(rp.z,_chasePose.camZ,0.75))+2.2;
    _chasePose.camY=Math.max(_chasePose.camY,activeHAt(_chasePose.camX,_chasePose.camZ)+2.45,midG1,midG2);
    const lookDirX=mix(fx,_driftCamDirX,0.55);
    const lookDirZ=mix(fz,_driftCamDirZ,0.55);
-   _chasePose.lookX=vs.x+lookDirX*5.2;
-   _chasePose.lookY=vs.y+1.55+vs.sus*0.45;
-   _chasePose.lookZ=vs.z+lookDirZ*5.2;
+   _chasePose.lookX=rp.x+lookDirX*5.2;
+   _chasePose.lookY=rp.y+1.55+rp.sus*0.45;
+   _chasePose.lookZ=rp.z+lookDirZ*5.2;
    _chasePose.fov=chaseWantFov;
 
    computeCrashCameraPose(crashDirector,vs,_chasePose,_crashPose);
    let targetCamX=_chasePose.camX,targetCamY=_chasePose.camY,targetCamZ=_chasePose.camZ;
    let targetLookX=_chasePose.lookX,targetLookY=_chasePose.lookY,targetLookZ=_chasePose.lookZ;
    let wantFov=_chasePose.fov;
-   let camRate=5.8;
 
    const isInteriorNow=cameraMode==='interior'&&!wrecked&&!_crashPose.active;
    const showFlagshipCabin=activeVehicleId==='flagship';
@@ -3659,7 +3815,7 @@ function loop(now=performance.now()){
    if(cockpitInterior.setInteriorView)cockpitInterior.setInteriorView(isInteriorNow);
    syncCockpitGlass(car,isInteriorNow);
    if(isInteriorNow||showFlagshipCabin){
-     const intKmh=Math.abs(vs.v||0)*3.6;
+     const intKmh=Math.abs(rp.v||0)*3.6;
      const intMaxK=activeVehicleSpecs.maxSpeedKmh||230;
      const intGNum=Math.max(1,Math.abs(vs.gear||1));
      const intGSpan=intMaxK/5;
@@ -3669,7 +3825,7 @@ function loop(now=performance.now()){
      const intOdoKm=baseOdometerKm+((vs.odometerM||0)/1000);
      const intTripKm=(vs.tripM||0)/1000;
      const intCp=currentLevel&&currentLevel.checkpoints[cpIndex];
-     const intDistM=intCp?Math.hypot(intCp.x-vs.x,intCp.z-vs.z):-1;
+     const intDistM=intCp?Math.hypot(intCp.x-rp.x,intCp.z-rp.z):-1;
      const intIsFinal=Boolean(intCp&&cpIndex===currentLevel.checkpoints.length-1);
      cockpitInterior.update(realDt,steerTarget,vs,activeMapId==='forest',{
        kmh:intKmh,rpmK:intRpmK,gearTxt:intGearTxt,
@@ -3683,31 +3839,29 @@ function loop(now=performance.now()){
      car.root.updateMatrixWorld(true);
      const cal=cockpitInterior.getCalibration();
      // Longitudinal acceleration & lateral cornering G-force head feel + suspension bounce
-     const accelG=clamp((vs.v-_prevSpdForG)/Math.max(realDt,0.016),-18,18);
-     const steerRate=clamp((vs.st-_prevSteerForG)/Math.max(realDt,0.016),-8,8);
-     _prevSpdForG=vs.v;_prevSteerForG=vs.st;
-     const wantBob=clamp((vs.sus||0)*0.24, -0.045, 0.045);
-     const wantPitchG=clamp(-accelG*0.0038, -0.05, 0.05);
-     const wantRollG=clamp(-(vs.v*vs.st*0.0020+steerRate*0.005), -0.065, 0.065);
+     const accelG=clamp((rp.v-_prevSpdForG)/Math.max(realDt,0.016),-18,18);
+     const steerRate=clamp((rp.st-_prevSteerForG)/Math.max(realDt,0.016),-8,8);
+     _prevSpdForG=rp.v;_prevSteerForG=rp.st;
+     const wantBob=clamp((rp.sus||0)*0.24,-0.045,0.045);
+     const wantPitchG=clamp(-accelG*0.0038,-0.05,0.05);
+     const wantRollG=clamp(-(rp.v*rp.st*0.0020+steerRate*0.005),-0.065,0.065);
      const hLerp=1-Math.exp(-realDt*11.0);
      _headBobY+=(wantBob-_headBobY)*hLerp;
      _headLeanPitch+=(wantPitchG-_headLeanPitch)*hLerp;
      _headLeanRoll+=(wantRollG-_headLeanRoll)*hLerp;
 
      const engShake=prefersReducedMotion?0:(cockpitInterior.getShakeAmount?cockpitInterior.getShakeAmount():0);
-     const tNowMs=performance.now();
      _intEyeWorld.set(
-       cal.eye.x+Math.sin(tNowMs*0.09)*engShake,
-       cal.eye.y+_headBobY+Math.sin(tNowMs*0.07)*engShake,
+       cal.eye.x+Math.sin(now*0.09)*engShake,
+       cal.eye.y+_headBobY+Math.sin(now*0.07)*engShake,
        cal.eye.z
      );
      car.body.localToWorld(_intEyeWorld);
-     // Keep eye above terrain if car clips deep during wild tumble
      const intGnd=activeHAt(_intEyeWorld.x,_intEyeWorld.z)+0.22;
      if(_intEyeWorld.y<intGnd)_intEyeWorld.y=intGnd;
 
      car.body.getWorldQuaternion(_intBodyQuat);
-     _intLeanEuler.set(_headLeanPitch+(cal.pitchOffset||-0.14),-vs.st*0.07,_headLeanRoll,'YXZ');
+     _intLeanEuler.set(_headLeanPitch+(cal.pitchOffset||-0.14),-rp.st*0.07,_headLeanRoll,'YXZ');
      _intLeanQuat.setFromEuler(_intLeanEuler);
      _intBodyQuat.multiply(_intLeanQuat);
 
@@ -3724,19 +3878,18 @@ function loop(now=performance.now()){
      }
      cam.quaternion.copy(_intBodyQuat);
      const baseIntFov=cam.aspect<1?76:60;
-     const intFov=baseIntFov+Math.min(7,Math.abs(vs.v)*0.15);
+     const intFov=baseIntFov+Math.min(7,Math.abs(rp.v)*0.15);
      camFov+=(intFov-camFov)*(1-Math.exp(-realDt*6.5));
      if(Math.abs(cam.fov-camFov)>0.18){cam.fov=camFov;cam.updateProjectionMatrix();}
      if(Math.abs(cam.near-0.15)>0.01){cam.near=0.15;cam.updateProjectionMatrix();}
      _wasCrashCamActive=false;
-     _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
+     _prevCamCarX=rp.x;_prevCamCarY=rp.y;_prevCamCarZ=rp.z;_prevCamCarValid=true;
    }else{
      if(Math.abs(cam.near-0.5)>0.01){cam.near=0.5;cam.updateProjectionMatrix();}
-     _prevSpdForG=vs.v;_prevSteerForG=vs.st;
+     _prevSpdForG=rp.v;_prevSteerForG=rp.st;
      if(_crashPose.active){
-       // Multi-point terrain & embankment clearance for low cinematic crash & orbit angles
-       const cMid1=activeHAt(mix(vs.x,_crashPose.camX,0.45),mix(vs.z,_crashPose.camZ,0.45))+1.25;
-       const cMid2=activeHAt(mix(vs.x,_crashPose.camX,0.80),mix(vs.z,_crashPose.camZ,0.80))+1.35;
+       const cMid1=activeHAt(mix(rp.x,_crashPose.camX,0.45),mix(rp.z,_crashPose.camZ,0.45))+1.25;
+       const cMid2=activeHAt(mix(rp.x,_crashPose.camX,0.80),mix(rp.z,_crashPose.camZ,0.80))+1.35;
        targetCamX=_crashPose.camX;
        targetCamY=Math.max(_crashPose.camY,activeHAt(_crashPose.camX,_crashPose.camZ)+1.35,cMid1,cMid2);
        targetCamZ=_crashPose.camZ;
@@ -3748,46 +3901,28 @@ function loop(now=performance.now()){
          const minVfov=2*Math.atan(Math.tan(31*Math.PI/180)/Math.max(0.55,cam.aspect))*180/Math.PI;
          wantFov=Math.max(wantFov,Math.min(72,minVfov));
        }
-       camRate=18.0;
-
        if(!_wasCrashCamActive){
-         // Clean impact cut onto exterior crash angle so camera never chords across the car
          camPos.set(targetCamX,targetCamY,targetCamZ);
          _lookTarget.set(targetLookX,targetLookY,targetLookZ);
          camFov=wantFov;
          cam.fov=camFov;
          cam.updateProjectionMatrix();
-       }else if(_prevCamCarValid){
-         // Carry camera & look target 1:1 with vehicle motion so sliding/driving never lags car out of frame
-         const dvx=vs.x-_prevCamCarX,dvy=vs.y-_prevCamCarY,dvz=vs.z-_prevCamCarZ;
-         camPos.x+=dvx;camPos.y+=dvy;camPos.z+=dvz;
-         _lookTarget.x+=dvx;_lookTarget.y+=dvy;_lookTarget.z+=dvz;
-       }
-     }else if(_prevCamCarValid){
-       // Carry chase camera & look target 1:1 with vehicle translation to eliminate back-and-forth rubber-banding!
-       const dvx=vs.x-_prevCamCarX,dvy=vs.y-_prevCamCarY,dvz=vs.z-_prevCamCarZ;
-       if(dvx*dvx+dvy*dvy+dvz*dvz<100){
-         camPos.x+=dvx;camPos.y+=dvy;camPos.z+=dvz;
-         _lookTarget.x+=dvx;_lookTarget.y+=dvy;_lookTarget.z+=dvz;
-       }else{
-         camPos.set(targetCamX,targetCamY,targetCamZ);
-         _lookTarget.set(targetLookX,targetLookY,targetLookZ);
        }
      }
      _wasCrashCamActive=_crashPose.active;
-     _prevCamCarX=vs.x;_prevCamCarY=vs.y;_prevCamCarZ=vs.z;_prevCamCarValid=true;
+     _prevCamCarX=rp.x;_prevCamCarY=rp.y;_prevCamCarZ=rp.z;_prevCamCarValid=true;
 
-     // Use actual realDt (never lagged _smoothDt) so damped relative offset stays locked with zero pulsing
+     // Smooth exponential lag-follow camera around interpolated pose (never snaps in normal driving)
      const cDt=realDt;
      camFov+=(wantFov-camFov)*(1-Math.exp(-cDt*6.0));
      if(Math.abs(cam.fov-camFov)>0.18){cam.fov=camFov;cam.updateProjectionMatrix()}
 
      _want.set(targetCamX,targetCamY,targetCamZ);
-     const camPosLerpRate=_crashPose.active?18.0:(9.4-_visDriftFactor*1.8);
+     const camPosLerpRate=_crashPose.active?18.0:(7.8-_visDriftFactor*1.4);
      camPos.lerp(_want,1-Math.exp(-cDt*camPosLerpRate));
      camPos.y=Math.max(camPos.y,activeHAt(camPos.x,camPos.z)+(_crashPose.active?1.25:1.85));
 
-     const lookLerp=1-Math.exp(-cDt*(_crashPose.active?24.0:(13.5-_visDriftFactor*2.0)));
+     const lookLerp=1-Math.exp(-cDt*(_crashPose.active?24.0:(12.0-_visDriftFactor*1.8)));
      _lookTarget.x+=(targetLookX-_lookTarget.x)*lookLerp;
      _lookTarget.y+=(targetLookY-_lookTarget.y)*lookLerp;
      _lookTarget.z+=(targetLookZ-_lookTarget.z)*lookLerp;
@@ -3929,7 +4064,8 @@ function loop(now=performance.now()){
  hemiLight.intensity=baseHemiI*(1-ecl*0.72)+lFlash*0.65;
  if(stormFlashEl){
    const sOp=stMod&&stMod.stormActive&&stageState.stormTouching?0.68:lFlash*0.42;
-   stormFlashEl.style.opacity=sOp>0.02?sOp.toFixed(2):'0';
+   const sOpStr=sOp>0.02?sOp.toFixed(2):'0';
+   if(sOpStr!==_lastStormOp){_lastStormOp=sOpStr;stormFlashEl.style.opacity=sOpStr;}
  }
  tracks.mesh.material.uniforms.uFogColor.value.copy(scene.fog.color);
  tracks.mesh.material.uniforms.uFogDensity.value=scene.fog.density;
@@ -4039,32 +4175,36 @@ function loop(now=performance.now()){
    if(tripStr!==_lastDashTrip){_lastDashTrip=tripStr;if(dashTripEl)dashTripEl.textContent=tripStr;}
    if(lamp4x4El){
      const low=activeVehicleSpecs.driveLabel==='4×4'||activeVehicleSpecs.driveLabel==='AWD';
-     lamp4x4El.classList.toggle('on-green',low);
+     if(low!==_lastLamp4x4){_lastLamp4x4=low;lamp4x4El.classList.toggle('on-green',low);}
    }
-   if(lampBrkEl)lampBrkEl.classList.toggle('on-red',Boolean(vs.braking));
+   if(lampBrkEl){
+     const bLit=Boolean(vs.braking);
+     if(bLit!==_lastLampBrk){_lastLampBrk=bLit;lampBrkEl.classList.toggle('on-red',bLit);}
+   }
    if(lampDmgEl){
      const cd=vs.carDamage||0;
-     lampDmgEl.classList.toggle('on-red',cd>=0.65);
-     lampDmgEl.classList.toggle('on-amber',cd>=0.28&&cd<0.65);
+     const dState=cd>=0.65?'red':cd>=0.28?'amber':'';
+     if(dState!==_lastLampDmg){
+       _lastLampDmg=dState;
+       lampDmgEl.classList.toggle('on-red',dState==='red');
+       lampDmgEl.classList.toggle('on-amber',dState==='amber');
+     }
    }
  }
  impactFlash*=Math.exp(-realDt*4.5);
  drawMap(false,now);
  // ── Phase 7: Render ──
  skyDome.position.copy(cam.position);
- const rawMb=computeMotionBlurParams({
-   speed:run&&!inLobby?vs.v:0,
-   turnRate:run&&!inLobby?turnRate:0,
-   slip:run&&!inLobby?vs.slip:0,
-   impact:impactFlash,
- });
- const mbParams={
-   strength:rawMb.strength*0.56,
-   panX:rawMb.panX*0.56,
-   chroma:qualityPreset==='high'?rawMb.chroma*0.42:0,
-   focalRadius:Math.max(0.20,rawMb.focalRadius),
- };
- post.render(scene,cam,mbParams,impactFlash*0.38);
+ _mbRawInput.speed=run&&!inLobby?rp.v:0;
+ _mbRawInput.turnRate=run&&!inLobby?turnRate:0;
+ _mbRawInput.slip=run&&!inLobby?vs.slip:0;
+ _mbRawInput.impact=impactFlash;
+ const rawMb=computeMotionBlurParams(_mbRawInput);
+ _mbParams.strength=rawMb.strength*0.56;
+ _mbParams.panX=rawMb.panX*0.56;
+ _mbParams.chroma=qualityPreset==='high'?rawMb.chroma*0.42:0;
+ _mbParams.focalRadius=Math.max(0.20,rawMb.focalRadius);
+ post.render(scene,cam,_mbParams,impactFlash*0.38);
  prevFrameWorkMs=performance.now()-workStartMs;
  if(isSoftwareGl)afterDraw(()=>loop(performance.now()));
  else frameId=requestAnimationFrame(loop)}

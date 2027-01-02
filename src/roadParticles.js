@@ -140,26 +140,31 @@ export function resetRoadParticleEmitterState(state) {
   state.wheelToggle = 0;
 }
 
+const _emitResult = { dustSpawned: 0, clodsSpawned: 0 };
+
+function smoothstep01(e0, e1, x) {
+  const t = clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * Emit surface-matched dust plumes & ballistic dirt clods backward off spinning tires.
- *
- * @param {object} state          Mutable accumulator object from createRoadParticleEmitterState()
- * @param {number} dt             Simulation delta time in seconds
- * @param {object} p              Vehicle & ground parameters
- * @param {Function} spawnFn      Particle pool spawn function
- * @param {Function} [randFn]     Deterministic RNG [0..1) (defaults to Math.random)
- * @returns {{ dustSpawned: number, clodsSpawned: number }}
+ * Blends tire smoke & dust smoothly with `p.slipAngle` while staying zero-allocation.
  */
 export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
+  _emitResult.dustSpawned = 0;
+  _emitResult.clodsSpawned = 0;
   if (!state || !spawnFn || !p || !p.active || p.airborne) {
-    return { dustSpawned: 0, clodsSpawned: 0 };
+    return _emitResult;
   }
   const safeDt = clamp(dt || 0, 0, 0.05);
-  if (safeDt <= 0) return { dustSpawned: 0, clodsSpawned: 0 };
+  if (safeDt <= 0) return _emitResult;
 
   const rawV = p.speed || 0;
   const absSpeed = Math.abs(rawV);
   const slip = clamp(Number(p.slip) || 0, 0, 1.5);
+  const absSlipAngle = Math.abs(Number(p.slipAngle) || 0);
+  const smokeFade = absSpeed >= 25.0 ? smoothstep01(0.22, 0.48, absSlipAngle) : 0;
   const throttle = clamp(Number(p.throttle) || 0, 0, 1);
   const braking = Boolean(p.braking);
   const inWater = Boolean(p.inWater);
@@ -169,12 +174,12 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
   const wheelSpin = (throttle > 0.2 && absSpeed > 0.25) ? throttle * 0.55 : 0;
   const brakeSkid = (braking && absSpeed > 2.0) ? 0.72 : 0;
   const driveEnergy = absSpeed > 0.65 ? clamp((absSpeed - 0.5) / 12.0, 0, 1.55) : 0;
-  const intensity = clamp(driveEnergy + slip * 0.9 + brakeSkid + wheelSpin * 0.55, 0, 2.3);
+  const intensity = clamp(driveEnergy + slip * 0.75 + smokeFade * 1.15 + brakeSkid + wheelSpin * 0.55, 0, 2.5);
 
   if (intensity < 0.08) {
     state.dustAcc *= 0.85;
     state.clodAcc *= 0.85;
-    return { dustSpawned: 0, clodsSpawned: 0 };
+    return _emitResult;
   }
 
   const prof = getSurfaceParticleProfile(surface, inWater);
@@ -189,43 +194,42 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
   const groundAt = p.groundAt;
 
   // Rear wheels always lead the roostertail; include fronts during strong slip, mud, snow, or splashing
-  const includeFront = slip > 0.26 || surface === 'mud' || surface === 'snow' || inWater;
+  const includeFront = slip > 0.26 || smokeFade > 0.45 || surface === 'mud' || surface === 'snow' || inWater;
   const wheels = p.wheels;
   const maxDust = Math.max(1, Math.round(5 * qMult));
   const maxClods = Math.max(2, Math.round(8 * qMult));
 
-  const dustRate = prof.dustRate * intensity * qMult;
+  const dustRate = prof.dustRate * (intensity + smokeFade * 0.65) * qMult;
   const clodRate = prof.clodRate * intensity * qMult;
   state.dustAcc = Math.min(state.dustAcc + dustRate * safeDt, maxDust);
   state.clodAcc = Math.min(state.clodAcc + clodRate * safeDt, maxClods);
 
   let dustSpawned = 0;
   let clodsSpawned = 0;
-
-  const pickWheel = (idx) => {
-    if (wheels && wheels.length) {
-      if (includeFront || wheels.length <= 2) return wheels[idx % wheels.length];
-      // Prefer rear tires (convention: [FL, FR, RL, RR])
-      return wheels[wheels.length - 2 + (idx % 2)];
-    }
-    const side = (idx % 2 === 0 ? -1 : 1) * 0.98;
-    const fwdOff = (includeFront && (idx % 4 >= 2)) ? 1.18 : -1.16;
-    return {
-      x: (p.carX || 0) + rx * side + fx * fwdOff,
-      z: (p.carZ || 0) + rz * side + fz * fwdOff,
-      y: p.carY || 0,
-    };
-  };
+  const carX = p.carX || 0;
+  const carY = p.carY || 0;
+  const carZ = p.carZ || 0;
+  const useSmokeTint = !inWater && (surface === 'road' || surface === 'rocky' || surface === 'gravel');
 
   while (state.clodAcc >= 1.0 && clodsSpawned < maxClods) {
     state.clodAcc -= 1.0;
     const wIdx = state.wheelToggle++;
-    const w = pickWheel(wIdx);
+    let wx, wy, wz;
+    if (wheels && wheels.length) {
+      const w = (includeFront || wheels.length <= 2) ? wheels[wIdx % wheels.length] : wheels[wheels.length - 2 + (wIdx % 2)];
+      wx = w.x; wy = w.y; wz = w.z;
+    } else {
+      const side = (wIdx % 2 === 0 ? -1 : 1) * 0.98;
+      const fwdOff = (includeFront && (wIdx % 4 >= 2)) ? 1.18 : -1.16;
+      wx = carX + rx * side + fx * fwdOff;
+      wz = carZ + rz * side + fz * fwdOff;
+      wy = carY;
+    }
     const sideBias = (wIdx % 2 === 0 ? -1 : 1);
-    const gy = Number.isFinite(w.y) ? w.y : (groundAt ? groundAt(w.x, w.z) : 0);
+    const gy = Number.isFinite(wy) ? wy : (groundAt ? groundAt(wx, wz) : 0);
     const latOff = (randFn() - 0.5) * 0.42 + sideBias * 0.08;
-    const sx = w.x + backX * (0.34 + randFn() * 0.24) + rx * latOff;
-    const sz = w.z + backZ * (0.34 + randFn() * 0.24) + rz * latOff;
+    const sx = wx + backX * (0.34 + randFn() * 0.24) + rx * latOff;
+    const sz = wz + backZ * (0.34 + randFn() * 0.24) + rz * latOff;
     const sy = gy + 0.14 + randFn() * 0.22;
 
     // Ballistic arc kicked decisively backward, slightly outward, and upward off tire lugs
@@ -267,30 +271,46 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
   while (state.dustAcc >= 1.0 && dustSpawned < maxDust) {
     state.dustAcc -= 1.0;
     const wIdx = state.wheelToggle++;
-    const w = pickWheel(wIdx);
+    let wx, wy, wz;
+    if (wheels && wheels.length) {
+      const w = (includeFront || wheels.length <= 2) ? wheels[wIdx % wheels.length] : wheels[wheels.length - 2 + (wIdx % 2)];
+      wx = w.x; wy = w.y; wz = w.z;
+    } else {
+      const side = (wIdx % 2 === 0 ? -1 : 1) * 0.98;
+      const fwdOff = (includeFront && (wIdx % 4 >= 2)) ? 1.18 : -1.16;
+      wx = carX + rx * side + fx * fwdOff;
+      wz = carZ + rz * side + fz * fwdOff;
+      wy = carY;
+    }
     const sideBias = (wIdx % 2 === 0 ? -1 : 1);
-    const gy = Number.isFinite(w.y) ? w.y : (groundAt ? groundAt(w.x, w.z) : 0);
+    const gy = Number.isFinite(wy) ? wy : (groundAt ? groundAt(wx, wz) : 0);
     const latOff = (randFn() - 0.5) * 0.54 + sideBias * 0.12;
-    const sx = w.x + backX * (0.48 + randFn() * 0.36) + rx * latOff;
-    const sz = w.z + backZ * (0.48 + randFn() * 0.36) + rz * latOff;
+    const sx = wx + backX * (0.48 + randFn() * 0.36) + rx * latOff;
+    const sz = wz + backZ * (0.48 + randFn() * 0.36) + rz * latOff;
     const sy = gy + 0.24 + randFn() * 0.30;
 
     // Soft wake billowing backward behind the tires with outward curl and gentle upward lift
-    const drift = clamp(1.4 + absSpeed * 0.16 + slip * 1.6, 1.1, 5.8) * (0.68 + randFn() * 0.6);
+    const drift = clamp(1.4 + absSpeed * 0.16 + slip * 1.6 + smokeFade * 1.2, 1.1, 6.4) * (0.68 + randFn() * 0.6);
     const latFan = (randFn() - 0.5) * (1.25 + intensity * 1.3) + sideBias * (0.35 + randFn() * 0.55);
     const vx = backX * drift + rx * latFan;
     const vz = backZ * drift + rz * latFan;
-    const vy = (0.78 + absSpeed * 0.065 + slip * 0.72) * (0.74 + randFn() * 0.56);
+    const vy = (0.78 + absSpeed * 0.065 + slip * 0.72 + smokeFade * 0.55) * (0.74 + randFn() * 0.56);
 
     const mixT = randFn();
-    const dr = lerp(prof.dustRgb[0], prof.dustRgbAlt[0], mixT);
-    const dg = lerp(prof.dustRgb[1], prof.dustRgbAlt[1], mixT);
-    const db = lerp(prof.dustRgb[2], prof.dustRgbAlt[2], mixT);
+    let dr = lerp(prof.dustRgb[0], prof.dustRgbAlt[0], mixT);
+    let dg = lerp(prof.dustRgb[1], prof.dustRgbAlt[1], mixT);
+    let db = lerp(prof.dustRgb[2], prof.dustRgbAlt[2], mixT);
+    if (useSmokeTint && smokeFade > 0.01) {
+      const st = smokeFade * 0.65;
+      dr = lerp(dr, 0.88, st);
+      dg = lerp(dg, 0.88, st);
+      db = lerp(db, 0.89, st);
+    }
 
-    const ttl = 0.72 + randFn() * 0.52;
-    const size = prof.dustSize * (0.78 + randFn() * 0.54) * (0.74 + Math.min(0.62, intensity * 0.36));
-    const endGrow = prof.dustGrow * (0.78 + randFn() * 0.52) * (0.78 + Math.min(0.55, intensity * 0.28));
-    const opacity = clamp(prof.dustOpacity * (0.68 + Math.min(0.52, intensity * 0.34)), 0.24, 0.72);
+    const ttl = 0.72 + randFn() * 0.52 + smokeFade * 0.28;
+    const size = prof.dustSize * (0.78 + randFn() * 0.54) * (0.74 + Math.min(0.68, intensity * 0.36 + smokeFade * 0.22));
+    const endGrow = prof.dustGrow * (0.78 + randFn() * 0.52) * (0.78 + Math.min(0.65, intensity * 0.28 + smokeFade * 0.24));
+    const opacity = clamp(prof.dustOpacity * (0.68 + Math.min(0.58, intensity * 0.34 + smokeFade * 0.24)), 0.24, 0.80);
 
     spawnFn(
       sx, sy, sz,
@@ -309,5 +329,7 @@ export function emitRoadParticles(state, dt, p, spawnFn, randFn = Math.random) {
     dustSpawned++;
   }
 
-  return { dustSpawned, clodsSpawned };
+  _emitResult.dustSpawned = dustSpawned;
+  _emitResult.clodsSpawned = clodsSpawned;
+  return _emitResult;
 }

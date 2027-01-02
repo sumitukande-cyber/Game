@@ -176,3 +176,41 @@ test('quality scaling increases emitted particle count monotonically and reset c
   const high = runPreset(1.3);
   assert.ok(low < med && med < high, `expected low(${low}) < med(${med}) < high(${high})`);
 });
+
+test('high slipAngle fades in more billowing smoke particles on dry road', () => {
+  const runSlip = (slipAngle) => {
+    const st = createRoadParticleEmitterState();
+    const cap = makeCapture();
+    for (let i = 0; i < 15; i++) {
+      emitRoadParticles(
+        st,
+        1 / 60,
+        {
+          active: true,
+          airborne: false,
+          speed: 28,
+          throttle: 1,
+          braking: false,
+          slip: 0.1,
+          slipAngle,
+          surface: 'road',
+          fx: 0,
+          fz: -1,
+          rx: 1,
+          rz: 0,
+          qualityMult: 1.0,
+          groundAt: () => 0,
+        },
+        cap.spawn,
+        makeRng(99)
+      );
+    }
+    return cap.list.filter((p) => p.sharp < 0.5);
+  };
+
+  const straight = runSlip(0.0);
+  const sliding = runSlip(0.52);
+  assert.ok(sliding.length > straight.length, `expected more smoke when sliding (${sliding.length}) than straight (${straight.length})`);
+  const avgOpacity = (arr) => arr.reduce((s, p) => s + p.opacity, 0) / Math.max(1, arr.length);
+  assert.ok(avgOpacity(sliding) > avgOpacity(straight), 'expected higher smoke opacity during slide');
+});

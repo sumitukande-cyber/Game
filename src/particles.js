@@ -1,62 +1,65 @@
 /**
- * Motion-reactive pooled particle system with custom GLSL soft-billboard shader (Three.js r128).
- * Every particle smoothly expands, drifts with drag/gravity/thermal curl, and fades in/out over its life:
- * - Tire dust plumes & gravel roostertails proportional to speed, wheel-spin & drift slip
- * - Dark dirt clods/pebbles kicked backward off spinning tires
- * - Bright white braking/drift tire smoke
- * - High-altitude snow powder billows
- * - Fanned white water-spray arcs & rear froth mist in rivers/lakes
- * - Velocity-aware exhaust smoke wisps, collision sparks & landmark discovery bursts
+ * GPU-animated pooled particle system with custom GLSL soft-billboard shader (Three.js r128).
+ * - Soft puffs (dust plumes, tire smoke, snow powder, water mist, exhaust wisps) run 100%
+ *   on the GPU vertex shader via closed-form drag + gravity + fade + growth using a single uTime uniform.
+ * - Only crisp bouncing dirt/gravel clods (sharpness > 0.5) use lightweight CPU ground-bounce checks.
  */
 import * as THREE from 'three';
 
 export function createMotionParticles(scene, particleTex, { maxParticles = 420, maxPointSize = 84.0 } = {}) {
   const pos = new Float32Array(maxParticles * 3);
+  const vel = new Float32Array(maxParticles * 3);
   const col = new Float32Array(maxParticles * 3);
-  const size = new Float32Array(maxParticles);
-  const alpha = new Float32Array(maxParticles);
+  const birth = new Float32Array(maxParticles * 4); // [birthTime, maxLife, baseSize, growRate]
+  const phys = new Float32Array(maxParticles * 4);  // [dragRate, gravScale, baseAlpha, spinRate]
   const sharp = new Float32Array(maxParticles);
   const seed = new Float32Array(maxParticles);
 
-  const vel = new Float32Array(maxParticles * 3);
-  const life = new Float32Array(maxParticles);
-  const maxLife = new Float32Array(maxParticles);
-  const baseSize = new Float32Array(maxParticles);
-  const growRate = new Float32Array(maxParticles);
-  const gravScale = new Float32Array(maxParticles);
-  const dragRate = new Float32Array(maxParticles);
-  const baseAlpha = new Float32Array(maxParticles);
-  const spinRate = new Float32Array(maxParticles);
+  // CPU bounce tracking ONLY for solid clods (sharp > 0.5)
+  const cpuVel = new Float32Array(maxParticles * 3);
+  const cpuLife = new Float32Array(maxParticles);
+  const cpuAge = new Float32Array(maxParticles);
   const bounced = new Uint8Array(maxParticles);
+  const isClod = new Uint8Array(maxParticles);
 
   for (let i = 0; i < maxParticles; i++) {
     pos[i * 3 + 1] = -999;
-    alpha[i] = 0;
-    size[i] = 1;
-    sharp[i] = 0;
-    seed[i] = 0;
+    birth[i * 4] = -1000;
+    birth[i * 4 + 1] = 0;
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1).setUsage(THREE.DynamicDrawUsage));
-  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
-  geo.setAttribute('aSharp', new THREE.BufferAttribute(sharp, 1));
-  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1).setUsage(THREE.DynamicDrawUsage));
+  const posAttr = new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage);
+  const velAttr = new THREE.BufferAttribute(vel, 3).setUsage(THREE.DynamicDrawUsage);
+  const colAttr = new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage);
+  const birthAttr = new THREE.BufferAttribute(birth, 4).setUsage(THREE.DynamicDrawUsage);
+  const physAttr = new THREE.BufferAttribute(phys, 4).setUsage(THREE.DynamicDrawUsage);
+  const sharpAttr = new THREE.BufferAttribute(sharp, 1).setUsage(THREE.DynamicDrawUsage);
+  const seedAttr = new THREE.BufferAttribute(seed, 1).setUsage(THREE.DynamicDrawUsage);
+
+  geo.setAttribute('position', posAttr);
+  geo.setAttribute('aVel', velAttr);
+  geo.setAttribute('aColor', colAttr);
+  geo.setAttribute('aBirth', birthAttr);
+  geo.setAttribute('aPhys', physAttr);
+  geo.setAttribute('aSharp', sharpAttr);
+  geo.setAttribute('aSeed', seedAttr);
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: particleTex },
+      uTime: { value: 0 },
       uPixelScale: { value: 691.5 },
       uMaxPointSize: { value: maxPointSize },
     },
     vertexShader: /* glsl */ `
+      attribute vec3 aVel;
       attribute vec3 aColor;
-      attribute float aSize;
-      attribute float aAlpha;
+      attribute vec4 aBirth; // birthTime, maxLife, baseSize, growRate
+      attribute vec4 aPhys;  // dragRate, gravScale, baseAlpha, spinRate
       attribute float aSharp;
       attribute float aSeed;
+      uniform float uTime;
       uniform float uPixelScale;
       uniform float uMaxPointSize;
       varying vec3 vColor;
@@ -64,13 +67,41 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
       varying float vSharp;
       varying float vSeed;
       void main() {
+        float maxLife = aBirth.y;
+        float age = uTime - aBirth.x;
+        if (maxLife <= 0.0 || age < 0.0 || age >= maxLife) {
+          vAlpha = 0.0;
+          gl_PointSize = 0.0;
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float p = age / maxLife;
+        vec3 wp = position;
+        if (aSharp <= 0.5) {
+          // Closed-form GPU drag + vertical gravity integration (matches CPU exp-drag ODE)
+          float k = aPhys.x;
+          float hDisp = k > 0.001 ? ((1.0 - exp(-k * age)) / k) : age;
+          float kv = 0.35;
+          float eV = exp(-kv * age);
+          float vDisp = aVel.y * ((1.0 - eV) / kv) - aPhys.y * ((age / kv) - ((1.0 - eV) / (kv * kv)));
+          wp.x += aVel.x * hDisp;
+          wp.z += aVel.z * hDisp;
+          wp.y += vDisp;
+          float fadeIn = min(1.0, p / 0.14);
+          float fadeOut = pow(1.0 - p, 1.65);
+          vAlpha = aPhys.z * fadeIn * fadeOut;
+        } else {
+          // Clod positions are updated on CPU when bouncing off ground
+          float fadeOut = p < 0.68 ? 1.0 : pow(1.0 - (p - 0.68) / 0.32, 1.35);
+          vAlpha = aPhys.z * fadeOut;
+        }
+        float sz = aBirth.z + aBirth.w * p;
         vColor = aColor;
-        vAlpha = aAlpha;
         vSharp = aSharp;
-        vSeed = aSeed;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vSeed = aSeed + aPhys.w * age;
+        vec4 mv = modelViewMatrix * vec4(wp, 1.0);
         float dist = max(-mv.z, 0.5);
-        gl_PointSize = clamp(aSize * uPixelScale / dist, 1.5, uMaxPointSize);
+        gl_PointSize = clamp(sz * uPixelScale / dist, 1.5, uMaxPointSize);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -120,11 +151,13 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
   points.visible = false;
   geo.setDrawRange(0, 0);
 
-  let activeCount = 0;
+  let simTime = 0;
   let head = 0;
-  let colorsDirty = false;
-  let sharpDirty = false;
-  let seedDirty = false;
+  let liveUntil = -1;
+  let usedSlots = 0;
+  let dirtyMin = maxParticles;
+  let dirtyMax = -1;
+  let clodCount = 0;
 
   function setDrawingHeight(heightPx = 720) {
     const h = Math.max(240, heightPx || 720);
@@ -147,171 +180,151 @@ export function createMotionParticles(scene, particleTex, { maxParticles = 420, 
     initSeed = 0.0,
     spin = 0.0
   ) {
-    let i;
-    if (activeCount < maxParticles) {
-      i = activeCount++;
-    } else {
-      i = head;
-      head = (head + 1) % maxParticles;
-    }
+    const i = head;
+    head = (head + 1) % maxParticles;
+    if (usedSlots < maxParticles) usedSlots++;
+
     const o = i * 3;
-    pos[o] = px;
-    pos[o + 1] = py;
-    pos[o + 2] = pz;
-    vel[o] = vx;
-    vel[o + 1] = vy;
-    vel[o + 2] = vz;
-    col[o] = r;
-    col[o + 1] = g;
-    col[o + 2] = b;
-    life[i] = ttl;
-    maxLife[i] = ttl;
-    baseSize[i] = startSize;
-    growRate[i] = endGrow;
-    gravScale[i] = gravity;
-    dragRate[i] = drag;
-    baseAlpha[i] = opacity;
+    const b4 = i * 4;
+    pos[o] = px; pos[o + 1] = py; pos[o + 2] = pz;
+    vel[o] = vx; vel[o + 1] = vy; vel[o + 2] = vz;
+    col[o] = r; col[o + 1] = g; col[o + 2] = b;
+    birth[b4] = simTime;
+    birth[b4 + 1] = ttl;
+    birth[b4 + 2] = startSize;
+    birth[b4 + 3] = endGrow;
+    phys[b4] = drag;
+    phys[b4 + 1] = gravity;
+    phys[b4 + 2] = opacity;
+    phys[b4 + 3] = spin;
     sharp[i] = sharpness;
     seed[i] = initSeed;
-    spinRate[i] = spin;
-    bounced[i] = 0;
-    size[i] = startSize;
-    alpha[i] = sharpness > 0.5 ? opacity * 0.85 : opacity * 0.25;
-    colorsDirty = true;
-    sharpDirty = true;
-    seedDirty = true;
+
+    const wasClod = isClod[i];
+    if (sharpness > 0.5) {
+      isClod[i] = 1;
+      if (!wasClod) clodCount++;
+      cpuVel[o] = vx; cpuVel[o + 1] = vy; cpuVel[o + 2] = vz;
+      cpuLife[i] = ttl;
+      cpuAge[i] = 0;
+      bounced[i] = 0;
+    } else {
+      isClod[i] = 0;
+      if (wasClod) clodCount = Math.max(0, clodCount - 1);
+      cpuLife[i] = 0;
+    }
+
+    if (simTime + ttl > liveUntil) liveUntil = simTime + ttl;
+    if (i < dirtyMin) dirtyMin = i;
+    if (i > dirtyMax) dirtyMax = i;
   }
 
   function clear() {
-    for (let i = 0; i < activeCount; i++) {
-      life[i] = 0;
-      alpha[i] = 0;
-      sharp[i] = 0;
-      bounced[i] = 0;
+    for (let i = 0; i < usedSlots; i++) {
+      birth[i * 4] = -1000;
+      birth[i * 4 + 1] = 0;
       pos[i * 3 + 1] = -999;
+      isClod[i] = 0;
+      cpuLife[i] = 0;
+      bounced[i] = 0;
     }
-    activeCount = 0;
     head = 0;
-    colorsDirty = false;
-    sharpDirty = false;
-    seedDirty = false;
+    usedSlots = 0;
+    liveUntil = -1;
+    clodCount = 0;
+    dirtyMin = maxParticles;
+    dirtyMax = -1;
+    birthAttr.updateRange.offset = 0;
+    birthAttr.updateRange.count = maxParticles * 4;
+    birthAttr.needsUpdate = true;
     points.visible = false;
     geo.setDrawRange(0, 0);
   }
 
-  function swapRemove(i, last) {
-    if (i !== last) {
-      const o = i * 3;
-      const lo = last * 3;
-      pos[o] = pos[lo]; pos[o + 1] = pos[lo + 1]; pos[o + 2] = pos[lo + 2];
-      vel[o] = vel[lo]; vel[o + 1] = vel[lo + 1]; vel[o + 2] = vel[lo + 2];
-      col[o] = col[lo]; col[o + 1] = col[lo + 1]; col[o + 2] = col[lo + 2];
-      life[i] = life[last];
-      maxLife[i] = maxLife[last];
-      baseSize[i] = baseSize[last];
-      growRate[i] = growRate[last];
-      gravScale[i] = gravScale[last];
-      dragRate[i] = dragRate[last];
-      baseAlpha[i] = baseAlpha[last];
-      sharp[i] = sharp[last];
-      seed[i] = seed[last];
-      spinRate[i] = spinRate[last];
-      bounced[i] = bounced[last];
-      size[i] = size[last];
-      alpha[i] = alpha[last];
-      colorsDirty = true;
-      sharpDirty = true;
-      seedDirty = true;
-    }
-    life[last] = 0;
-    alpha[last] = 0;
-    pos[last * 3 + 1] = -999;
-  }
-
   function update(dt, groundYAt = null) {
-    if (activeCount === 0) {
-      if (points.visible) points.visible = false;
-      return;
-    }
-    for (let i = activeCount - 1; i >= 0; i--) {
-      life[i] -= dt;
-      if (life[i] <= 0) {
-        swapRemove(i, --activeCount);
-        continue;
-      }
-      const o = i * 3;
-      const p = 1.0 - life[i] / maxLife[i]; // 0 -> 1 over lifetime
-      const dFactor = Math.exp(-dt * dragRate[i]);
-      vel[o] *= dFactor;
-      vel[o + 2] *= dFactor;
-      vel[o + 1] = vel[o + 1] * Math.exp(-dt * 0.35) - gravScale[i] * dt;
-      pos[o] += vel[o] * dt;
-      pos[o + 1] += vel[o + 1] * dt;
-      pos[o + 2] += vel[o + 2] * dt;
+    simTime += dt;
 
-      // Single crisp ground bounce for flying dirt clods / gravel chips
-      if (groundYAt && sharp[i] > 0.5) {
+    // Upload ONLY newly spawned particle slices (GPU handles all puff physics/fade/size/spin)
+    if (dirtyMax >= dirtyMin) {
+      const start = dirtyMin;
+      const count = dirtyMax - start + 1;
+      posAttr.updateRange.offset = start * 3; posAttr.updateRange.count = count * 3; posAttr.needsUpdate = true;
+      velAttr.updateRange.offset = start * 3; velAttr.updateRange.count = count * 3; velAttr.needsUpdate = true;
+      colAttr.updateRange.offset = start * 3; colAttr.updateRange.count = count * 3; colAttr.needsUpdate = true;
+      birthAttr.updateRange.offset = start * 4; birthAttr.updateRange.count = count * 4; birthAttr.needsUpdate = true;
+      physAttr.updateRange.offset = start * 4; physAttr.updateRange.count = count * 4; physAttr.needsUpdate = true;
+      sharpAttr.updateRange.offset = start; sharpAttr.updateRange.count = count; sharpAttr.needsUpdate = true;
+      seedAttr.updateRange.offset = start; seedAttr.updateRange.count = count; seedAttr.needsUpdate = true;
+      dirtyMin = maxParticles;
+      dirtyMax = -1;
+    }
+
+    // Lightweight CPU terrain bounce ONLY for active solid clods (sharp > 0.5)
+    if (clodCount > 0 && groundYAt) {
+      let cMin = maxParticles;
+      let cMax = -1;
+      let clodSpinDirty = false;
+      for (let i = 0; i < usedSlots; i++) {
+        if (!isClod[i]) continue;
+        cpuAge[i] += dt;
+        if (cpuAge[i] >= cpuLife[i]) {
+          isClod[i] = 0;
+          cpuLife[i] = 0;
+          clodCount = Math.max(0, clodCount - 1);
+          continue;
+        }
+        const o = i * 3;
+        const b4 = i * 4;
+        const dFactor = Math.exp(-dt * phys[b4]);
+        cpuVel[o] *= dFactor;
+        cpuVel[o + 2] *= dFactor;
+        cpuVel[o + 1] = cpuVel[o + 1] * Math.exp(-dt * 0.35) - phys[b4 + 1] * dt;
+        pos[o] += cpuVel[o] * dt;
+        pos[o + 1] += cpuVel[o + 1] * dt;
+        pos[o + 2] += cpuVel[o + 2] * dt;
         const gy = groundYAt(pos[o], pos[o + 2]) + 0.04;
         if (pos[o + 1] < gy) {
           pos[o + 1] = gy;
-          if (!bounced[i] && Math.abs(vel[o + 1]) > 0.6) {
-            vel[o + 1] = Math.abs(vel[o + 1]) * 0.28;
-            vel[o] *= 0.56;
-            vel[o + 2] *= 0.56;
-            spinRate[i] *= 0.45;
+          if (!bounced[i] && Math.abs(cpuVel[o + 1]) > 0.6) {
+            cpuVel[o + 1] = Math.abs(cpuVel[o + 1]) * 0.28;
+            cpuVel[o] *= 0.56;
+            cpuVel[o + 2] *= 0.56;
+            phys[b4 + 3] *= 0.45;
             bounced[i] = 1;
+            clodSpinDirty = true;
           } else {
-            vel[o + 1] = 0;
-            vel[o] *= 0.42;
-            vel[o + 2] *= 0.42;
-            spinRate[i] = 0;
+            cpuVel[o + 1] = 0;
+            cpuVel[o] *= 0.42;
+            cpuVel[o + 2] *= 0.42;
+            if (phys[b4 + 3] !== 0) {
+              phys[b4 + 3] = 0;
+              clodSpinDirty = true;
+            }
           }
         }
+        if (i < cMin) cMin = i;
+        if (i > cMax) cMax = i;
       }
-
-      if (spinRate[i] !== 0) {
-        seed[i] += spinRate[i] * dt;
-        seedDirty = true;
-      }
-
-      if (sharp[i] > 0.5) {
-        const fadeOut = p < 0.68 ? 1.0 : Math.pow(1.0 - (p - 0.68) / 0.32, 1.35);
-        alpha[i] = baseAlpha[i] * fadeOut;
-        size[i] = baseSize[i] + growRate[i] * p;
-      } else {
-        const fadeIn = Math.min(1.0, p / 0.14);
-        const fadeOut = Math.pow(1.0 - p, 1.65);
-        alpha[i] = baseAlpha[i] * fadeIn * fadeOut;
-        size[i] = baseSize[i] + growRate[i] * p;
+      if (cMax >= cMin) {
+        const cCount = cMax - cMin + 1;
+        posAttr.updateRange.offset = cMin * 3;
+        posAttr.updateRange.count = cCount * 3;
+        posAttr.needsUpdate = true;
+        if (clodSpinDirty) {
+          physAttr.updateRange.offset = cMin * 4;
+          physAttr.updateRange.count = cCount * 4;
+          physAttr.needsUpdate = true;
+        }
       }
     }
-    if (activeCount === 0) {
-      points.visible = false;
+
+    const alive = usedSlots > 0 && simTime <= liveUntil;
+    points.visible = alive;
+    if (alive) {
+      geo.setDrawRange(0, usedSlots);
+      mat.uniforms.uTime.value = simTime;
+    } else {
       geo.setDrawRange(0, 0);
-      return;
-    }
-    points.visible = true;
-    geo.setDrawRange(0, activeCount);
-    const posA = geo.attributes.position;
-    const sizeA = geo.attributes.aSize;
-    const alphaA = geo.attributes.aAlpha;
-    posA.updateRange.offset = 0; posA.updateRange.count = activeCount * 3; posA.needsUpdate = true;
-    sizeA.updateRange.offset = 0; sizeA.updateRange.count = activeCount; sizeA.needsUpdate = true;
-    alphaA.updateRange.offset = 0; alphaA.updateRange.count = activeCount; alphaA.needsUpdate = true;
-    if (colorsDirty) {
-      const colA = geo.attributes.aColor;
-      colA.updateRange.offset = 0; colA.updateRange.count = activeCount * 3; colA.needsUpdate = true;
-      colorsDirty = false;
-    }
-    if (sharpDirty) {
-      const shA = geo.attributes.aSharp;
-      shA.updateRange.offset = 0; shA.updateRange.count = activeCount; shA.needsUpdate = true;
-      sharpDirty = false;
-    }
-    if (seedDirty) {
-      const sdA = geo.attributes.aSeed;
-      sdA.updateRange.offset = 0; sdA.updateRange.count = activeCount; sdA.needsUpdate = true;
-      seedDirty = false;
     }
   }
 

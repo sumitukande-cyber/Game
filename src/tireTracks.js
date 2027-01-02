@@ -194,8 +194,11 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
     }
 
     const slip = Math.min(1.5, vs.slip || 0);
-    const skidBoost = (vs.braking ? 0.62 : 0) + (vs.throttle && speed < 14 ? 0.24 : 0) + slip * 0.58;
-    const isSkid = vs.braking || slip > 0.28;
+    const absSlipAngle = Math.abs(vs.slipAngle || 0);
+    const slipT = speed >= 25.0 ? Math.max(0, Math.min(1, (absSlipAngle - 0.22) / (0.48 - 0.22))) : 0;
+    const slipAngleFade = slipT * slipT * (3 - 2 * slipT);
+    const skidBoost = (vs.braking ? 0.62 : 0) + (vs.throttle && speed < 14 ? 0.18 : 0) + slipAngleFade * 0.95 + slip * 0.22;
+    const isSkid = vs.braking || slipAngleFade > 0.20 || slip > 0.42;
 
     const fastGroundAt = query.fastGroundAt || query.groundAt;
     let minSeg = maxSegments;
@@ -235,7 +238,7 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       const isRoad = surfName === 'road' || (!vs.surface && query.onRoadAt(wx, wz));
 
       // Realistic 4x4 tire tread half-width (~30-38cm total width), hugging terrain tightly
-      const halfW = 0.155 + (isSkid ? 0.032 : 0) + (isSnow || isMud ? 0.025 : 0);
+      const halfW = 0.155 + slipAngleFade * 0.036 + (vs.braking ? 0.018 : 0) + (isSnow || isMud ? 0.025 : 0);
       const lx = wx - rx * halfW;
       const lz = wz - rz * halfW;
       const rxp = wx + rx * halfW;
@@ -244,26 +247,26 @@ export function createTireTrackSystem(scene, { wheelOffsets, maxSegments = 2200 
       const yL = fastGroundAt(lx, lz) + trackLift;
       const yR = fastGroundAt(rxp, rzp) + trackLift;
 
-      // Subtle natural surface-matched tread impression (heavier only during actual brake/drift skids)
+      // Subtle natural surface-matched tread impression; darkens & intensifies smoothly with slip angle & braking
       let cr, cg, cb, ca;
       if (isSnow) {
         cr = 0.56; cg = 0.66; cb = 0.78;
-        ca = Math.min(0.62, 0.30 + skidBoost * 0.24);
+        ca = Math.min(0.68, 0.22 + skidBoost * 0.28);
       } else if (isMud) {
         cr = 0.21; cg = 0.15; cb = 0.09;
-        ca = Math.min(0.64, 0.34 + skidBoost * 0.24);
+        ca = Math.min(0.70, 0.26 + skidBoost * 0.28);
       } else if (isGravel) {
-        cr = 0.30; cg = 0.26; cb = 0.20;
-        ca = Math.min(0.54, 0.22 + skidBoost * 0.25);
+        cr = 0.30 - slipAngleFade * 0.10; cg = 0.26 - slipAngleFade * 0.09; cb = 0.20 - slipAngleFade * 0.08;
+        ca = Math.min(0.62, 0.16 + skidBoost * 0.30);
       } else if (isRoad) {
-        const darkT = Math.min(1, skidBoost * 0.85);
-        cr = 0.24 - darkT * 0.10;
-        cg = 0.18 - darkT * 0.08;
-        cb = 0.12 - darkT * 0.06;
-        ca = Math.min(0.58, 0.20 + skidBoost * 0.30);
+        const darkT = Math.min(1, slipAngleFade * 0.85 + (vs.braking ? 0.45 : 0));
+        cr = 0.24 - darkT * 0.14;
+        cg = 0.18 - darkT * 0.11;
+        cb = 0.12 - darkT * 0.08;
+        ca = Math.min(0.68, 0.08 + skidBoost * 0.38);
       } else {
-        cr = 0.22; cg = 0.18; cb = 0.11;
-        ca = Math.min(0.50, 0.18 + skidBoost * 0.24);
+        cr = 0.22 - slipAngleFade * 0.06; cg = 0.18 - slipAngleFade * 0.05; cb = 0.11 - slipAngleFade * 0.04;
+        ca = Math.min(0.56, 0.14 + skidBoost * 0.28);
       }
 
       if (!prev.valid) {

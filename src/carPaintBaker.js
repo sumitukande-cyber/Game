@@ -188,33 +188,125 @@ export function drawMetallicPaintCanvas(canvas, hex) {
  * Reusable baked glossy metallic paint material controller.
  * Keeps shine radiant and fixed on the car even in shadow & under ACESFilmic 0.78 exposure.
  */
-export function createBakedPaintController(n=14703131){let e=n;const t=new THREE.MeshPhysicalMaterial({color:linearColor(n),metalness:.62,roughness:.3,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:1.5});return{mat:t,texture:null,setColor(i){e=i,t.color.copy(linearColor(i))},setDamageTint(i=1){const s=clamp(i,.36,1);t.color.copy(linearColor(e)).multiplyScalar(s),t.roughness=.38+(1-s)*.6,t.clearcoat=s},getBaseHex(){return e}}}
+export function createBakedPaintController(n = 14703131) {
+  let e = n;
+  let canvas = null;
+  let texture = null;
+  if (typeof document !== 'undefined') {
+    canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    drawMetallicPaintCanvas(canvas, n);
+    texture = setupBakedTex(canvas);
+  }
+  const t = new THREE.MeshLambertMaterial({
+    color: texture ? new THREE.Color(0xffffff) : linearColor(n),
+    map: texture || null,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: texture || null,
+    emissiveIntensity: texture ? 0.24 : 0.0,
+  });
+  return {
+    mat: t,
+    texture,
+    setColor(i) {
+      e = i;
+      if (canvas && texture) {
+        drawMetallicPaintCanvas(canvas, i);
+        texture.needsUpdate = true;
+        t.color.setHex(0xffffff);
+      } else {
+        t.color.copy(linearColor(i));
+      }
+    },
+    setDamageTint(i = 1) {
+      const s = clamp(i, 0.36, 1);
+      if (texture) {
+        t.color.setScalar(s);
+        t.emissiveIntensity = 0.24 * s;
+      } else {
+        t.color.copy(linearColor(e)).multiplyScalar(s);
+      }
+    },
+    getBaseHex() { return e; },
+  };
+}
 
 /**
- * Creates a static baked studio chrome material (zero live reflections).
+ * Creates a static baked studio chrome material (zero live PMREM/PBR reflections).
  */
-export function createBakedChromeMaterial(n=16777215,e=1.08){return std(n,1,.12,{envMapIntensity:e})}
+export function createBakedChromeMaterial(n = 16777215, e = 1.08) {
+  return new THREE.MeshPhongMaterial({
+    color: linearColor(n),
+    specular: new THREE.Color(0xeef4ff).multiplyScalar(clamp(e * 0.72, 0.35, 1.0)),
+    shininess: 95,
+  });
+}
 
 /**
  * Creates a static baked brushed-alloy metallic wheel rim material.
  * Tagged with userData.__isWheelRim = true so vehicleVisuals.js rim finishes work smoothly.
  */
-export function createBakedRimMaterial(n=13818080){const e=std(n,.95,.28,{emissiveIntensity:0});return e.userData.__isWheelRim=!0,e.name="baked_alloy_rim",e}
+export function createBakedRimMaterial(n = 13818080) {
+  const e = new THREE.MeshPhongMaterial({
+    color: linearColor(n),
+    specular: new THREE.Color(0xd6e0ec),
+    shininess: 55,
+    emissive: new THREE.Color(0x000000),
+    emissiveIntensity: 0,
+  });
+  e.userData.__isWheelRim = true;
+  e.name = 'baked_alloy_rim';
+  return e;
+}
 
 /**
  * Creates a glossy satin-dark automotive trim material (bumpers, claddings, pillars, arches).
  */
-export function createBakedTrimMaterial(n=1909033,e=.28){return std(n,.1,clamp(.85-e,.35,.8))}
+export function createBakedTrimMaterial(n = 1909033, e = 0.28) {
+  if (e >= 0.38) {
+    return new THREE.MeshPhongMaterial({
+      color: linearColor(n),
+      specular: new THREE.Color(0x4a5260),
+      shininess: Math.round(clamp(e * 48, 12, 42)),
+    });
+  }
+  return new THREE.MeshLambertMaterial({ color: linearColor(n) });
+}
 
 /**
- * Creates a baked glossy automotive tinted window material with fixed diagonal sky glare streaks.
+ * Creates a baked glossy automotive tinted window material (zero live PMREM reflection taps).
  */
-export function createBakedGlassMaterial(){return std(2832962,.6,.04,{transparent:!0,opacity:.55,envMapIntensity:1.5,depthWrite:!1})}
+export function createBakedGlassMaterial() {
+  return new THREE.MeshPhongMaterial({
+    color: linearColor(2832962),
+    specular: new THREE.Color(0xcfe8ff),
+    shininess: 140,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false,
+  });
+}
 
 /**
- * Creates a baked off-road tire rubber material with subtle tread shading.
+ * Creates a baked off-road tire rubber material with CPU-painted tread shading (no live bumpMap derivatives).
  */
-export function createBakedTireMaterial(){let n=null;if(typeof document<"u"){const e=document.createElement("canvas");e.width=128,e.height=64;const t=e.getContext("2d");t.fillStyle="#181b20",t.fillRect(0,0,128,64);for(let i=0;i<128;i+=12)t.fillStyle="#292e36",t.fillRect(i,6,7,22),t.fillRect(i+4,34,7,24),t.fillStyle="#0f1115",t.fillRect(i+7,0,5,64);n=setupBakedTex(e,{repeat:!0}),n.repeat.set(3,1)}return new THREE.MeshStandardMaterial({color:linearColor(3422011),map:n||null,bumpMap:n||null,bumpScale:.045,metalness:0,roughness:.92})}
+export function createBakedTireMaterial() {
+  let n = null;
+  if (typeof document !== 'undefined') {
+    const e = document.createElement('canvas');
+    e.width = 128; e.height = 64;
+    const t = e.getContext('2d');
+    t.fillStyle = '#181b20'; t.fillRect(0, 0, 128, 64);
+    for (let i = 0; i < 128; i += 12) {
+      t.fillStyle = '#323842'; t.fillRect(i, 6, 7, 22); t.fillRect(i + 4, 34, 7, 24);
+      t.fillStyle = '#0c0e12'; t.fillRect(i + 7, 0, 5, 64);
+    }
+    n = setupBakedTex(e, { repeat: true });
+    n.repeat.set(3, 1);
+  }
+  return new THREE.MeshLambertMaterial({ color: linearColor(3422011), map: n || null });
+}
 
 /**
  * Creates a glowing baked projector LED headlight lens texture (round or bar style).
@@ -474,7 +566,18 @@ export function makeSmoothAlloyWheel({ radius = 0.46, width = 0.34, rimMat, chro
 
 /* ---- Tumblehome, detailed wheels and cabin interior ---- */
 const linearColor = (hex) => new THREE.Color(hex).convertSRGBToLinear();
-const std = (color, metalness, roughness, extra = {}) => new THREE.MeshStandardMaterial({ color: linearColor(color), metalness, roughness, envMapIntensity: 1, ...extra });
+const std = (color, metalness, roughness, extra = {}) => {
+  const { envMapIntensity: _ign, ...rest } = extra;
+  if (metalness >= 0.5) {
+    return new THREE.MeshPhongMaterial({
+      color: linearColor(color),
+      specular: new THREE.Color(0xc8d2de).multiplyScalar(clamp(metalness * 0.85, 0.25, 1.0)),
+      shininess: Math.round(clamp((1 - roughness) * 90, 12, 95)),
+      ...rest,
+    });
+  }
+  return new THREE.MeshLambertMaterial({ color: linearColor(color), ...rest });
+};
 /* narrow everything above the waistline so glass, pillars and roof lean inward like a real car */
 export function tumblehome(body,belt,amt){
 body.parent&&body.parent.updateMatrixWorld(!0),body.updateMatrixWorld(!0);
