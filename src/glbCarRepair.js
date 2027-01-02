@@ -542,6 +542,13 @@ export function classifySuvTriangle({ cx, cy, cz, nx, ny, nz, rgb, hubs }) {
     }
   }
 
+  // 4b. Strip coarse internal GLB cabin blobs (baked steering arch/dash/cowl/seats inside greenhouse)
+  //     Preserves hood (cz < -0.64), steep windshield/roof, outer doors/pillars (|cx| >= 0.68), and floor (cy <= 0.68)
+  const windshieldPlaneY = Math.min(1.90, 1.48 + (cz + 0.70) * 1.15);
+  if (Math.abs(cx) < 0.68 && cz >= -0.64 && cz < 1.58 && cy > 0.68 && cy < windshieldPlaneY) {
+    return 'strip';
+  }
+
   // 5. Trim / Bullbar / Roof rack / Bumpers / Fender arches / Underbody / Dark grille
   if (
     cy > 2.12 || // roof rack rails & light pod

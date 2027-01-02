@@ -169,7 +169,14 @@ function buildSculptedVehicle(scene, spec) {
       [-1.90, 0.52, 0.10],
     ];
     const mainHull = new THREE.Mesh(
-      makeProfiledBodyGeo(pickupProfile, W, 0.13, 3, { arches: [[-1.36, 0.3, 0.59], [1.38, 0.3, 0.59]], minY: 0.48, maxY: 1.48, normalWeight: 0.46, heightWeight: 0.30 }),
+      makeProfiledBodyGeo(pickupProfile, W, 0.13, 3, {
+        arches: [[-1.36, 0.3, 0.59], [1.38, 0.3, 0.59]],
+        cabinCut: { z0: -0.80, z1: 0.78, floorY: 0.62 },
+        minY: 0.48,
+        maxY: 1.48,
+        normalWeight: 0.46,
+        heightWeight: 0.30,
+      }),
       paintMat
     );
     body.add(mainHull);
@@ -271,7 +278,14 @@ function buildSculptedVehicle(scene, spec) {
       [-1.92, 0.52, 0.12],
     ];
     const mainHull = new THREE.Mesh(
-      makeProfiledBodyGeo(suvProfile, W, 0.15, 4, { arches: [[-1.38, 0.31, 0.61], [1.4, 0.31, 0.61]], minY: 0.48, maxY: 1.56, normalWeight: 0.48, heightWeight: 0.30 }),
+      makeProfiledBodyGeo(suvProfile, W, 0.15, 4, {
+        arches: [[-1.38, 0.31, 0.61], [1.4, 0.31, 0.61]],
+        cabinCut: { z0: -0.86, z1: 1.74, floorY: 0.64 },
+        minY: 0.48,
+        maxY: 1.56,
+        normalWeight: 0.48,
+        heightWeight: 0.30,
+      }),
       paintMat
     );
     body.add(mainHull);

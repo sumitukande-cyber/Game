@@ -9,7 +9,7 @@ const GARAGE_STORAGE_KEY = 'kashmir_rally_garage_v2';
 export const PICKUP_UNLOCK_PRICE = 3800;
 export const FLAGSHIP_UNLOCK_PRICE = 11500;
 export const BUGGY_UNLOCK_PRICE = 18500;
-export const MONARCH_UNLOCK_PRICE = 22500;
+export const MONARCH_UNLOCK_PRICE = 0;
 export const OVERLANDER_UNLOCK_PRICE = 28000;
 export const MAX_UPGRADE_LEVEL = 5;
 const REPLAY_PAYOUT_RATIO = 0.10;
@@ -98,7 +98,7 @@ export const VEHICLE_BASE_SPECS = {
     gripMult: 1.16,
     armorMult: 0.76, // reinforced steel bullbar & boxed off-road frame resists trail impacts
     unlockPrice: MONARCH_UNLOCK_PRICE,
-    ownedByDefault: false,
+    ownedByDefault: true,
     defaultColor: 0x465242,
   },
 };
@@ -170,7 +170,7 @@ function clampInt(v, min, max) {
 export function createDefaultGarageState() {
   return {
     wallet: 0,
-    ownedVehicles: ['jeep'],
+    ownedVehicles: ['jeep', 'monarch'],
     claimedMissions: {},
     upgrades: {
       jeep: { engine: 0, armor: 0, suspension: 0, tires: 0 },
@@ -202,7 +202,7 @@ export function sanitizeGarageState(raw) {
 
   base.wallet = Math.max(0, Math.floor(Number(raw.wallet) || 0));
 
-  const owned = new Set(['jeep']);
+  const owned = new Set(['jeep', 'monarch']);
   if (Array.isArray(raw.ownedVehicles)) {
     for (const id of raw.ownedVehicles) {
       if (VEHICLE_BASE_SPECS[id]) owned.add(id);

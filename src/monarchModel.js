@@ -200,6 +200,7 @@ function createMonarchCabinInterior(body, bodyYShift) {
 
   batchDirectMeshesByMaterial(interior);
   for (const c of interior.children.slice()) {
+    c.userData.exteriorCabinOnly = true;
     body.add(c);
   }
 }
@@ -553,12 +554,12 @@ export async function loadMonarchVehicle(scene, spec) {
   frontSkid.rotation.x = 0.28;
   frontBumperPivot.add(frontSkid);
 
-  // Sculpted 2-row cabin seats + steering wheel visible inside transparent glass
-  createMonarchCabinInterior(body, bodyYShift);
-
   // Batch static sub-meshes per material inside groups
   const protectedParts = new Set([paintMesh, trimMesh, cabinMesh, hlL, hlR]);
   batchDirectMeshesByMaterial(body, protectedParts);
+
+  // Sculpted 2-row cabin seats + steering wheel visible inside transparent glass (hidden in 1st-person cockpit)
+  createMonarchCabinInterior(body, bodyYShift);
 
   // Mount 4 live spinning & steering 4x4 alloy wheels + solid axles
   const wheelMounts = {

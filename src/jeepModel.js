@@ -97,7 +97,14 @@ export function createRealisticJeep(scene, bodyColor = 0xe05a1b) {
     [-1.54, 0.52, 0.10], // front clearance cut
   ];
   const mainHull = new THREE.Mesh(
-    makeProfiledBodyGeo(hullProfile, 1.92, 0.12, 3, { arches: [[-1.22, 0.37, 0.56], [1.22, 0.37, 0.56]], minY: 0.48, maxY: 1.45, normalWeight: 0.46, heightWeight: 0.30 }),
+    makeProfiledBodyGeo(hullProfile, 1.92, 0.12, 3, {
+      arches: [[-1.22, 0.37, 0.56], [1.22, 0.37, 0.56]],
+      cabinCut: { z0: -0.60, z1: 1.56, floorY: 0.62 },
+      minY: 0.48,
+      maxY: 1.45,
+      normalWeight: 0.46,
+      heightWeight: 0.30,
+    }),
     paintMat
   );
   body.add(mainHull);

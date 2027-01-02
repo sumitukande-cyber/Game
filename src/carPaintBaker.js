@@ -335,9 +335,10 @@ export function makeProfiledBodyGeo(pts,width,t=.1,seg=2,s={}){
 const poly=[],n=pts.length;
 for(let h=0;h<n;h++){const d=pts[(h-1+n)%n],p=pts[h],f=pts[(h+1)%n],ax=d[0]-p[0],ay=d[1]-p[1],al=Math.hypot(ax,ay)||1,bx=f[0]-p[0],by=f[1]-p[1],bl=Math.hypot(bx,by)||1,r=Math.min(p[2]!==void 0?p[2]:.12,al*.46,bl*.46),a=[p[0]+ax/al*r,p[1]+ay/al*r],c=[p[0]+bx/bl*r,p[1]+by/bl*r];for(let k=0;k<=6;k++){const q=k/6,m=1-q;poly.push([m*m*a[0]+2*m*q*p[0]+q*q*c[0],m*m*a[1]+2*m*q*p[1]+q*q*c[1]])}}
 let z0=1e9,z1=-1e9;for(const p of poly)z0=Math.min(z0,p[0]),z1=Math.max(z1,p[0]);
-const arches=s.arches||[],zs=[];
+const arches=s.arches||[],cc=s.cabinCut||null,zs=[];
 for(let i=0;i<=72;i++)zs.push(z0+(z1-z0)*i/72);
 for(const[az,,ar]of arches)for(let i=0;i<=16;i++)zs.push(az-Math.cos(i/16*Math.PI)*ar);
+if(cc)zs.push(cc.z0,cc.z0+.06,cc.z1-.06,cc.z1);
 zs.push(z0+.015,z0+.05,z1-.05,z1-.015),zs.sort((a,b)=>a-b);
 const slice=z=>{let lo=1e9,hi=-1e9;for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length];if((a[0]-z)*(b[0]-z)<=0){if(Math.abs(b[0]-a[0])<1e-9){lo=Math.min(lo,a[1],b[1]),hi=Math.max(hi,a[1],b[1])}else{const y=a[1]+(b[1]-a[1])*(z-a[0])/(b[0]-a[0]);lo=Math.min(lo,y),hi=Math.max(hi,y)}}}return[lo,hi]};
 const rings=[],P=[],half=width*.5+t*.25;
@@ -347,11 +348,13 @@ let[lo,hi]=slice(Math.max(z0+.004,Math.min(z1-.004,z)));if(hi<lo)continue;
 for(const[az,ay,ar]of arches){const d=Math.abs(z-az);d<ar&&(lo=Math.max(lo,Math.min(hi-.14,ay+Math.sqrt(ar*ar-d*d))))}
 const end=Math.min(z-z0,z1-z),R=t*1.9,inset=end<R?R-Math.sqrt(Math.max(0,R*R-(R-end)*(R-end))):0,mid=(z-(z0+z1)/2)/((z1-z0)/2),w=half*(1-.075*Math.pow(Math.abs(mid),5))-inset*.9;
 const ih=Math.min(inset*.55,(hi-lo)*.2),y0=lo+ih,y1=hi-ih,H=y1-y0,rt=Math.min(t*1.5,H*.34,w*.3),rb=Math.min(t*.7,H*.2),crown=Math.min(.035,H*.06);
+let cutT=0;if(cc&&z>=cc.z0&&z<=cc.z1){const fi=Math.min(1,(z-cc.z0)/.06),fo=Math.min(1,(cc.z1-z)/.06);cutT=Math.min(fi,fo);}
+const inWallX=Math.max(.08,(w-rt)*.86),inFloorX=Math.max(.04,inWallX-.07),cutFloor=cc?Math.max(y0+.06,Math.min(y1-.08,cc.floorY)):y1;
 const half2=[[0,y0],[w-rb,y0]];
 for(let k=1;k<=3;k++){const a=-Math.PI/2+k/3*Math.PI/2;half2.push([w-rb+Math.cos(a)*rb,y0+rb+Math.sin(a)*rb])}
 half2.push([w+.012,y0+H*.42],[w+.022,y1-rt-H*.12],[w,y1-rt]);
 for(let k=1;k<=4;k++){const a=k/4*Math.PI/2;half2.push([w-rt+Math.cos(a)*rt,y1-rt+Math.sin(a)*rt])}
-half2.push([(w-rt)*.62,y1+crown*.6],[0,y1+crown]);
+half2.push([inWallX,y1+crown*.25*(1-cutT)],[inFloorX,cutFloor*cutT+(y1+crown*.72)*(1-cutT)],[0,cutFloor*cutT+(y1+crown)*(1-cutT)]);
 const ring=half2.slice();for(let i=half2.length-2;i>0;i--)ring.push([-half2[i][0],half2[i][1]]);
 rings.push({z,ring})}
 const M=rings[0].ring.length,idx=[];
@@ -507,5 +510,5 @@ export function addCabinInterior(body,{y,front,rows,half}){
 const g=new THREE.Group,seat=std(2763567,0,.8,{envMapIntensity:.4}),trim=std(1316636,.1,.6,{envMapIntensity:.4});
 for(const z of rows)for(const x of[-half,half])addRoundedBox(g,.46,.14,.44,.06,seat,x,y+.06,z,0,0,0,2),addRoundedBox(g,.46,.56,.14,.06,seat,x,y+.36,z+.24,-.12,0,0,2),addRoundedBox(g,.24,.16,.1,.045,seat,x,y+.74,z+.29,-.08,0,0,2);
 addRoundedBox(g,half*4,.16,.3,.06,trim,0,y+.2,front,0,0,0,2);
-const w=new THREE.Mesh(new THREE.TorusGeometry(.15,.022,8,28),trim);w.position.set(-half,y+.3,front+.24),w.rotation.x=-.35,g.add(w),batchDirectMeshesByMaterial(g);for(const m of g.children.slice())body.add(m)}
+const w=new THREE.Mesh(new THREE.TorusGeometry(.15,.022,8,28),trim);w.position.set(-half,y+.3,front+.24),w.rotation.x=-.35,g.add(w),batchDirectMeshesByMaterial(g);for(const m of g.children.slice()){m.userData.exteriorCabinOnly=!0;body.add(m)}}
 

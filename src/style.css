@@ -1165,6 +1165,10 @@ body.is-tall #lvlGrid{grid-template-columns:repeat(3,minmax(110px,1fr));max-heig
 /* ── Active Cockpit Camera Toggle ── */
 #camBtn.active{background:var(--accent);border-color:#ffd56a;color:#fff}
 body.cockpit-view #spd,body.cockpit-view #gear{opacity:.25}
+@media (min-width:741px){
+  body.cockpit-view #wheel{width:76px;height:76px;right:14px;bottom:14px;opacity:.68}
+  body.cockpit-view #goalToast{bottom:10px}
+}
 
 /* ── Self-Right Prompt ── */
 #selfRightBar{

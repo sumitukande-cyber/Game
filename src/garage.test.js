@@ -22,19 +22,19 @@ import {
 } from './garage.js';
 import { LEVELS } from './levels.js';
 
-test('default garage starts with 0 CR, only Classic Jeep owned, and Pickup/Flagship/Buggy/Overlander locked with proper prices', () => {
+test('default garage starts with 0 CR, Classic Jeep and Monarch owned, and Pickup/Flagship/Buggy/Overlander locked with proper prices', () => {
   const s = createDefaultGarageState();
   assert.equal(s.wallet, 0);
   assert.equal(isVehicleOwned(s, 'jeep'), true);
+  assert.equal(isVehicleOwned(s, 'monarch'), true);
   assert.equal(isVehicleOwned(s, 'pickup'), false);
   assert.equal(isVehicleOwned(s, 'flagship'), false);
   assert.equal(isVehicleOwned(s, 'buggy'), false);
-  assert.equal(isVehicleOwned(s, 'monarch'), false);
   assert.equal(isVehicleOwned(s, 'overlander'), false);
   assert.equal(PICKUP_UNLOCK_PRICE, 3800);
   assert.equal(FLAGSHIP_UNLOCK_PRICE, 11500);
   assert.equal(BUGGY_UNLOCK_PRICE, 18500);
-  assert.equal(MONARCH_UNLOCK_PRICE, 22500);
+  assert.equal(MONARCH_UNLOCK_PRICE, 0);
   assert.equal(OVERLANDER_UNLOCK_PRICE, 28000);
   assert.ok(OVERLANDER_UNLOCK_PRICE > BUGGY_UNLOCK_PRICE, 'Forest Overlander must be the highest-priced vehicle');
 });
@@ -49,6 +49,7 @@ test('sanitizeGarageState clamps upgrades, prevents negative wallet, and protect
   });
   assert.equal(bad.wallet, 0);
   assert.equal(isVehicleOwned(bad, 'jeep'), true);
+  assert.equal(isVehicleOwned(bad, 'monarch'), true);
   assert.equal(isVehicleOwned(bad, 'pickup'), false);
   assert.equal(isVehicleOwned(bad, 'flagship'), false);
   assert.equal(isVehicleOwned(bad, 'buggy'), false);
@@ -108,7 +109,7 @@ test('Vehicle purchases, upgrades, and visual tuning enforce wallet funds strict
   assert.equal(purchaseUpgrade(s, 'buggy', 'engine').ok, false);
   assert.equal(purchaseUpgrade(s, 'overlander', 'engine').ok, false);
 
-  s.wallet = PICKUP_UNLOCK_PRICE + FLAGSHIP_UNLOCK_PRICE + BUGGY_UNLOCK_PRICE + MONARCH_UNLOCK_PRICE + OVERLANDER_UNLOCK_PRICE + 5000;
+  s.wallet = PICKUP_UNLOCK_PRICE + FLAGSHIP_UNLOCK_PRICE + BUGGY_UNLOCK_PRICE + OVERLANDER_UNLOCK_PRICE + 5000;
   const buyPickup = purchaseVehicle(s, 'pickup');
   assert.equal(buyPickup.ok, true);
   assert.equal(isVehicleOwned(s, 'pickup'), true);
@@ -119,7 +120,8 @@ test('Vehicle purchases, upgrades, and visual tuning enforce wallet funds strict
   assert.equal(buyBuggy.ok, true);
   assert.equal(isVehicleOwned(s, 'buggy'), true);
   const buyMonarch = purchaseVehicle(s, 'monarch');
-  assert.equal(buyMonarch.ok, true);
+  assert.equal(buyMonarch.ok, false);
+  assert.equal(buyMonarch.reason, 'owned');
   assert.equal(isVehicleOwned(s, 'monarch'), true);
   const buyOverlander = purchaseVehicle(s, 'overlander');
   assert.equal(buyOverlander.ok, true);

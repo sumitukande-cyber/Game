@@ -241,6 +241,7 @@ export function buildOverlanderVehicle({
   const mainHull = new THREE.Mesh(
     makeProfiledBodyGeo(mainBodyProfile, W, 0.085, 2, {
       arches: [[-1.44, 0.31, 0.64], [1.4, 0.31, 0.64]],
+      cabinCut: { z0: -0.82, z1: 1.92, floorY: 0.56 },
       minY: 0.40,
       maxY: 1.85,
       normalWeight: 0.34,

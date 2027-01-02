@@ -1405,16 +1405,19 @@ function syncCockpitGlass(veh,isInterior){
   if(!veh)return;
   if(veh.glassMat){
     if(veh._origGlassOp==null)veh._origGlassOp=veh.glassMat.opacity;
-    veh.glassMat.opacity=isInterior?0.10:veh._origGlassOp;
+    if(veh._origGlassSide==null)veh._origGlassSide=veh.glassMat.side;
+    veh.glassMat.opacity=isInterior?0.08:veh._origGlassOp;
+    veh.glassMat.side=isInterior?THREE.FrontSide:veh._origGlassSide;
   }
-  // Hide exterior GLB/jeep body children while inside the dedicated 3D cockpit so zero roofs/pillars clip the view
+  // Keep the real car hood, fenders, A-pillars & mirrors visible! Only hide static placeholder cabin seats/wheel (and buggy canopy shell)
   if(veh.body){
+    const hidePartsForBuggy=veh.id==='buggy'&&veh.parts?new Set([veh.parts.roof,veh.parts.cabin,veh.parts.hood]):null;
     const ch=veh.body.children;
     for(let i=0;i<ch.length;i++){
       const c=ch[i];
       if(c===cockpitInterior.root||c.name==='cockpitInterior'||c.name==='shadowProxy')continue;
-      if(veh.id==='flagship'&&c===veh.hoodPivot&&cockpitInterior.isSuvCockpitLoaded&&cockpitInterior.isSuvCockpitLoaded())continue;
-      if(isInterior){
+      const shouldHide=Boolean((c.userData&&c.userData.exteriorCabinOnly)||(hidePartsForBuggy&&hidePartsForBuggy.has(c)));
+      if(isInterior&&shouldHide){
         if(!c.userData._savedForInt){
           c.userData._origVisInt=c.visible;
           c.userData._savedForInt=true;
