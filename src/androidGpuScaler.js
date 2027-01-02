@@ -8,38 +8,38 @@
 const GPU_TIERS = [
   {
     name: 'eco',
-    dprScale: 0.72,
-    targetHeight: 480, // crisp 480p (854x480) for low-end / thermal-throttled Android GPUs
+    dprScale: 0.70,
+    targetHeight: 480, // crisp 480p for low-end / thermal-throttled mobile GPUs
     blurSamples: 4,
     bloomEnabled: false,
-    postBypass: true,  // direct-to-screen render (skips heavy offscreen RT copy)
-    waterReflEvery: 0, // 0 = skip offscreen planar pass; Fresnel + evening sky dome shine
-    vegDistScale: 0.62,
+    postBypass: true,
+    waterReflEvery: 0, // skip offscreen planar pass on mobile
+    vegDistScale: 0.55,
     shadowRange: 12,
-    shadowStep: 1,     // keep shadow cadence steady every frame to avoid half-rate shadow judder
+    shadowStep: 1,
   },
   {
     name: 'balanced',
-    dprScale: 0.88,
-    targetHeight: 576, // smooth ~576p (1024x576) sweet-spot for Android 45-60 FPS
+    dprScale: 0.82,
+    targetHeight: 576, // balanced sweet-spot for smooth 60 FPS mobile performance
     blurSamples: 6,
     bloomEnabled: true,
-    postBypass: true,  // fast single-pass direct rendering on mobile
-    waterReflEvery: 3, // planar water reflection every 3rd frame when close to water
-    vegDistScale: 0.82,
+    postBypass: true,
+    waterReflEvery: 3,
+    vegDistScale: 0.70,
     shadowRange: 16,
     shadowStep: 1,
   },
   {
     name: 'high',
     dprScale: 1.0,
-    targetHeight: 720, // sharp 720p HD cap (1280x720) — zero wasteful 4K rendering
+    targetHeight: 720,
     blurSamples: 8,
     bloomEnabled: true,
-    postBypass: false,
+    postBypass: true,
     waterReflEvery: 2,
-    vegDistScale: 1.08,
-    shadowRange: 28,
+    vegDistScale: 1.0,
+    shadowRange: 22,
     shadowStep: 1,
   },
 ];
